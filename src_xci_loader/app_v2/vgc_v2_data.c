@@ -1,0 +1,1663 @@
+/*
+ * vgc_v2_data.c — Implementacion de escaneo microSD/USB, extraccion NACP/icon_*.dat,
+ * cache VGCB compartida con v1, hot-plug USB y lanzamiento/montaje de cartucho virtual XCI.
+ */
+#include "vgc_v2_data.h"
+#include "../common/vgc_debug.h"
+#include "../app/nanojpeg.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
+/* Cache binaria v2 ('VGCB') identica byte a byte a xci_loader v1 para compartir portadas */
+#define VGC_COVER_CACHE_MAGIC     0x56474342u /* 'VGCB' */
+#define VGC_CACHE_FLAG_META_V2    0x8000u     /* Indica metadatos Super-XCI guardados en reserved */
+#define VGC_CACHE_FLAG_META_V3    0x4000u     /* Indica escaneo completo de todos los Control NCA (version mas alta) */
+#define VGC_CACHE_FLAG_EMB_PATCH  0x0100u     /* Super-XCI contiene Patch (0x800) embebido */
+#define VGC_CACHE_MASK_EMB_DLC    0x00FFu     /* Cantidad de DLC embebidos en Super-XCI (0..255) */
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t magic;
+    uint64_t package_id;
+    uint64_t title_id;
+    uint8_t  has_real_cover;
+    uint8_t  has_real_nacp;
+    uint16_t reserved;
+    char     title_name[256];
+    char     publisher[128];
+    char     version[32];
+    uint32_t cover_rgba[VGC_V2_COVER_SIZE * VGC_V2_COVER_SIZE];
+} VgcCoverCacheFile;
+#pragma pack(pop)
+
+#ifndef RGBA8
+#define RGBA8(r, g, b, a) ( ((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(r) )
+#endif
+
+static void setStatus(VgcV2Catalog *cat, const char *msg, bool is_err) {
+    if (!cat) return;
+    if (!msg) msg = "";
+    strncpy(cat->status_msg, msg, sizeof(cat->status_msg) - 1);
+    cat->status_msg[sizeof(cat->status_msg) - 1] = '\0';
+    cat->status_is_err = is_err;
+}
+
+/* Limpia caracteres de control y simbolos TM/R preservando UTF-8 valido (incluyendo acentos espanoles) */
+static void cleanUtf8Title(char *dst, size_t dst_sz, const char *src) {
+    if (!dst || dst_sz == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t di = 0;
+    const unsigned char *s = (const unsigned char *)src;
+    while (*s && di + 1 < dst_sz) {
+        if (*s < 0x80) {
+            if (*s >= 32 && *s <= 126) {
+                dst[di++] = (char)(*s);
+            } else if (*s == '\n' || *s == '\r' || *s == '\t') {
+                dst[di++] = ' ';
+            }
+            s++;
+        } else if (s[0] == 0xE2 && s[1] == 0x84 && s[2] == 0xA2) {
+            /* Omitir simbolo TM */
+            s += 3;
+        } else if (s[0] == 0xC2 && (s[1] == 0xAE || s[1] == 0xA9)) {
+            /* Omitir simbolos (R) y (C) */
+            s += 2;
+        } else if (s[0] == 0xE2 && s[1] == 0x80 && (s[2] == 0x98 || s[2] == 0x99)) {
+            dst[di++] = '\'';
+            s += 3;
+        } else if (s[0] == 0xE2 && s[1] == 0x80 && (s[2] == 0x9C || s[2] == 0x9D)) {
+            dst[di++] = '"';
+            s += 3;
+        } else if ((s[0] & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+            if (di + 2 < dst_sz) {
+                dst[di++] = (char)s[0];
+                dst[di++] = (char)s[1];
+            }
+            s += 2;
+        } else if ((s[0] & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+            if (di + 3 < dst_sz) {
+                dst[di++] = (char)s[0];
+                dst[di++] = (char)s[1];
+                dst[di++] = (char)s[2];
+            }
+            s += 3;
+        } else {
+            s++;
+        }
+    }
+    while (di > 0 && dst[di - 1] == ' ') di--;
+    dst[di] = '\0';
+}
+
+static void resampleRgbToRgba256(const uint8_t *src, int src_w, int src_h, int channels, uint32_t *dst) {
+    const int dst_w = VGC_V2_COVER_SIZE;
+    const int dst_h = VGC_V2_COVER_SIZE;
+    if (src_w == dst_w && src_h == dst_h) {
+        int total = dst_w * dst_h;
+        for (int i = 0; i < total; i++) {
+            const uint8_t *p = &src[i * channels];
+            uint8_t r = p[0];
+            uint8_t g = (channels >= 3) ? p[1] : p[0];
+            uint8_t b = (channels >= 3) ? p[2] : p[0];
+            dst[i] = RGBA8(r, g, b, 255);
+        }
+        return;
+    }
+
+    for (int y = 0; y < dst_h; y++) {
+        uint32_t fy = (uint32_t)(((uint64_t)y * (uint64_t)((src_h - 1) << 16)) / (uint64_t)(dst_h - 1));
+        int y0 = (int)(fy >> 16);
+        int y1 = (y0 + 1 < src_h) ? (y0 + 1) : y0;
+        uint32_t wy = (fy >> 8) & 0xFF;
+        uint32_t iwy = 256 - wy;
+
+        for (int x = 0; x < dst_w; x++) {
+            uint32_t fx = (uint32_t)(((uint64_t)x * (uint64_t)((src_w - 1) << 16)) / (uint64_t)(dst_w - 1));
+            int x0 = (int)(fx >> 16);
+            int x1 = (x0 + 1 < src_w) ? (x0 + 1) : x0;
+            uint32_t wx = (fx >> 8) & 0xFF;
+            uint32_t iwx = 256 - wx;
+
+            const uint8_t *p00 = &src[(y0 * src_w + x0) * channels];
+            const uint8_t *p10 = &src[(y0 * src_w + x1) * channels];
+            const uint8_t *p01 = &src[(y1 * src_w + x0) * channels];
+            const uint8_t *p11 = &src[(y1 * src_w + x1) * channels];
+
+            uint32_t w00 = iwx * iwy;
+            uint32_t w10 = wx  * iwy;
+            uint32_t w01 = iwx * wy;
+            uint32_t w11 = wx  * wy;
+
+            uint32_t r = (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11) >> 16;
+            uint32_t g = (channels >= 3)
+                ? ((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11) >> 16) : r;
+            uint32_t b = (channels >= 3)
+                ? ((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11) >> 16) : r;
+            dst[y * dst_w + x] = RGBA8(r, g, b, 255);
+        }
+    }
+}
+
+static nj_result_t decodeJpegToCover(const void *jpeg_data, size_t jpeg_size, uint32_t *out_cover_rgba) {
+    if (!jpeg_data || jpeg_size < 16 || !out_cover_rgba) return NJ_NOT_JPEG;
+    nj_result_t rc = njDecode(jpeg_data, (int)jpeg_size);
+    if (rc != NJ_OK) {
+        njDone();
+        return rc;
+    }
+    int w = njGetWidth();
+    int h = njGetHeight();
+    uint8_t *img = njGetImage();
+    int ch = njIsColor() ? 3 : 1;
+    if (w <= 0 || h <= 0 || !img) {
+        njDone();
+        return NJ_INTERNAL_ERR;
+    }
+    resampleRgbToRgba256(img, w, h, ch, out_cover_rgba);
+    njDone();
+    return NJ_OK;
+}
+
+static bool tryLoadExternalJpegCover(const char *jpg_path, uint32_t *out_cover_rgba) {
+    FILE *f = fopen(jpg_path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 32 || sz > 2 * 1024 * 1024) {
+        fclose(f);
+        return false;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+    size_t rb = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    bool ok = false;
+    if (rb == (size_t)sz) {
+        ok = (decodeJpegToCover(buf, rb, out_cover_rgba) == NJ_OK);
+    }
+    free(buf);
+    return ok;
+}
+
+static bool readUsbStateFile(VgcUsbStateFile *out_state) {
+    if (!out_state) return false;
+    FILE *f = fopen(VGC_USB_STATE_PATH, "rb");
+    if (!f) return false;
+    size_t rb = fread(out_state, 1, sizeof(VgcUsbStateFile), f);
+    fclose(f);
+    return (rb == sizeof(VgcUsbStateFile) &&
+            out_state->magic == VGC_USB_STATE_MAGIC &&
+            out_state->version == VGC_USB_STATE_VERSION);
+}
+
+static bool peekUsbStateGeneration(uint32_t *out_gen) {
+    FILE *f = fopen(VGC_USB_STATE_PATH, "rb");
+    if (!f) return false;
+    uint32_t hdr[3] = { 0, 0, 0 };
+    size_t rb = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    if (rb == sizeof(hdr) && hdr[0] == VGC_USB_STATE_MAGIC && hdr[1] == VGC_USB_STATE_VERSION) {
+        if (out_gen) *out_gen = hdr[2];
+        return true;
+    }
+    return false;
+}
+
+bool vgcV2ReadMountedState(VgcV2MountedState *out_state) {
+    if (!out_state) return false;
+    FILE *f = fopen("sdmc:/atmosphere/vgc_mounted.bin", "rb");
+    if (!f) return false;
+    size_t rb = fread(out_state, 1, sizeof(VgcV2MountedState), f);
+    fclose(f);
+    return (rb == sizeof(VgcV2MountedState) && out_state->magic == 0x5647434D);
+}
+
+static bool isValidAppTitleId(uint64_t tid);
+
+bool vgcV2IsGameMounted(const VgcV2GameEntry *g, uint64_t mounted_tid, const char *mounted_path) {
+    if (!g) return false;
+
+    /* Si conocemos la ruta exacta montada en vgc_mounted.bin, comparar EXCLUSIVAMENTE por ruta
+     * (evita falsos positivos cuando varios Super-XCI comparten package_id o TitleID base). */
+    if (mounted_path && mounted_path[0]) {
+        return (g->path[0] && strcasecmp(g->path, mounted_path) == 0);
+    }
+
+    /* Respaldo solo si mounted_path estuviera vacio: exigir TitleID de aplicacion valido */
+    if (isValidAppTitleId(mounted_tid) && isValidAppTitleId(g->title_id)) {
+        return ((g->title_id & ~0xFFFULL) == (mounted_tid & ~0xFFFULL));
+    }
+    return false;
+}
+
+static bool readStatusPacket(VgcV2StatusPacket *out_status) {
+    FILE *f = fopen("sdmc:/atmosphere/vgc_status.bin", "rb");
+    if (!f) return false;
+    size_t rb = fread(out_status, 1, sizeof(VgcV2StatusPacket), f);
+    fclose(f);
+    return (rb == sizeof(VgcV2StatusPacket) && out_status->magic == 0x56474353);
+}
+
+#ifdef __SWITCH__
+static const NacpLanguageEntry *selectBestNacpLanguage(NacpStruct *nacp) {
+    if (!nacp) return NULL;
+    NacpLanguageEntry *lang = NULL;
+    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &lang)) && lang && lang->name[0]) {
+        return lang;
+    }
+    static const int pref_order[] = { 14, 5, 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15 };
+    for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
+        int idx = pref_order[i];
+        if (nacp->lang[idx].name[0] != '\0') {
+            return &nacp->lang[idx];
+        }
+    }
+    return NULL;
+}
+#endif
+
+static void formatCartridgeCode(VgcV2GameEntry *g) {
+    uint64_t id = (g->title_id != 0) ? g->title_id : g->package_id;
+    uint32_t mid = (uint32_t)((id >> 16) & 0xFFFFu);
+    uint32_t low = (uint32_t)(id & 0xFFFFu);
+    snprintf(g->cart_code, sizeof(g->cart_code), "LA-H-%04X-%04X",
+             (unsigned)mid, (unsigned)low);
+}
+
+static bool isValidAppTitleId(uint64_t tid) {
+    return (tid >= 0x0100000000010000ULL && tid <= 0x01FFFFFFFFFFF000ULL);
+}
+
+static int hexCharVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static uint64_t extractTitleIdFromFilename(const char *filename) {
+    if (!filename) return 0;
+    const char *p = filename;
+    while (*p) {
+        if (*p == '[') {
+            p++;
+            uint64_t val = 0;
+            int digits = 0;
+            while (digits < 16 && p[digits]) {
+                int hv = hexCharVal(p[digits]);
+                if (hv < 0) break;
+                val = (val << 4) | (uint64_t)hv;
+                digits++;
+            }
+            if (digits == 16 && p[16] == ']' && isValidAppTitleId(val)) {
+                return val & ~0xFFFULL;
+            }
+        } else {
+            p++;
+        }
+    }
+    return 0;
+}
+
+static uint64_t getBaseApplicationId(const VgcV2GameEntry *g) {
+    if (!g) return 0;
+    if (isValidAppTitleId(g->title_id)) {
+        return g->title_id & ~0xFFFULL;
+    }
+    return extractTitleIdFromFilename(g->filename);
+}
+
+/* Normaliza una cadena de version NACP ("2.2.0", "v2.2.0", "Ver. 2.2.0") a formato "v2.2.0" */
+static void formatCleanVersionTag(char *dst, size_t dst_sz, const char *raw) {
+    if (!dst || dst_sz == 0) return;
+    char cleaned[32];
+    cleanUtf8Title(cleaned, sizeof(cleaned), raw ? raw : "");
+    const char *s = cleaned;
+    while (*s == ' ') s++;
+    if ((s[0] == 'v' || s[0] == 'V') &&
+        (s[1] == 'e' || s[1] == 'E') &&
+        (s[2] == 'r' || s[2] == 'R')) {
+        s += 3;
+        if (*s == '.') s++;
+        while (*s == ' ') s++;
+    }
+    if (*s == 'v' || *s == 'V') {
+        s++;
+        while (*s == ' ') s++;
+    }
+    if (!s[0]) {
+        snprintf(dst, dst_sz, "v1.0.0");
+    } else {
+        snprintf(dst, dst_sz, "v%.24s", s);
+    }
+}
+
+/* Compara dos etiquetas de version tipo "v4.0.0" vs "v1.0.0" / "v1.10.2" (>0 si a > b, <0 si a < b, 0 si iguales) */
+static int compareVersionTags(const char *a, const char *b) {
+    if (!a) a = "";
+    if (!b) b = "";
+    while (*a == ' ' || *a == 'v' || *a == 'V') a++;
+    while (*b == ' ' || *b == 'v' || *b == 'V') b++;
+
+    for (int part = 0; part < 6; part++) {
+        unsigned long na = 0, nb = 0;
+        bool has_a = false, has_b = false;
+        while (*a >= '0' && *a <= '9') {
+            na = na * 10ul + (unsigned long)(*a - '0');
+            a++;
+            has_a = true;
+        }
+        while (*b >= '0' && *b <= '9') {
+            nb = nb * 10ul + (unsigned long)(*b - '0');
+            b++;
+            has_b = true;
+        }
+        if (na != nb) return (na > nb) ? 1 : -1;
+        if (!has_a && !has_b) break;
+        while (*a && (*a < '0' || *a > '9')) a++;
+        while (*b && (*b < '0' || *b > '9')) b++;
+        if (!*a && !*b) break;
+    }
+    return strcasecmp(a, b);
+}
+
+#ifdef __SWITCH__
+static bool readDisplayVersionFromInstalledPatch(NcmContentMetaDatabase *db,
+                                                 NcmContentStorage *cs,
+                                                 const NcmContentMetaKey *patch_key,
+                                                 NacpStruct *nacp_tmp,
+                                                 char *out_ver,
+                                                 size_t out_ver_sz) {
+    if (!db || !cs || !patch_key || !nacp_tmp || !out_ver || out_ver_sz == 0) return false;
+    NcmContentId ctrl_cid;
+    memset(&ctrl_cid, 0, sizeof(ctrl_cid));
+    if (R_FAILED(ncmContentMetaDatabaseGetContentIdByType(db, &ctrl_cid, patch_key, NcmContentType_Control))) {
+        return false;
+    }
+
+    char nca_path[0x301];
+    memset(nca_path, 0, sizeof(nca_path));
+    if (R_FAILED(ncmContentStorageGetPath(cs, nca_path, sizeof(nca_path), &ctrl_cid)) || !nca_path[0]) {
+        return false;
+    }
+
+    FsFileSystem ctrl_fs;
+    Result rc = fsOpenFileSystemWithId(&ctrl_fs, patch_key->id, FsFileSystemType_ContentControl,
+                                       nca_path, FsContentAttributes_None);
+    if (R_FAILED(rc)) {
+        rc = fsOpenFileSystemWithId(&ctrl_fs, patch_key->id & ~0xFFFULL, FsFileSystemType_ContentControl,
+                                    nca_path, FsContentAttributes_None);
+    }
+    if (R_FAILED(rc)) {
+        rc = fsOpenFileSystemWithId(&ctrl_fs, 0, FsFileSystemType_ContentControl,
+                                    nca_path, FsContentAttributes_None);
+    }
+    if (R_FAILED(rc)) return false;
+
+    bool found = false;
+    FsFile nacp_f;
+    if (R_SUCCEEDED(fsFsOpenFile(&ctrl_fs, "/control.nacp", FsOpenMode_Read, &nacp_f))) {
+        u64 nacp_read = 0;
+        memset(nacp_tmp, 0, sizeof(NacpStruct));
+        if (R_SUCCEEDED(fsFileRead(&nacp_f, 0, nacp_tmp, sizeof(NacpStruct), FsReadOption_None, &nacp_read)) &&
+            nacp_read == sizeof(NacpStruct) &&
+            nacp_tmp->display_version[0] != '\0') {
+            formatCleanVersionTag(out_ver, out_ver_sz, nacp_tmp->display_version);
+            found = true;
+        }
+        fsFileClose(&nacp_f);
+    }
+    fsFsClose(&ctrl_fs);
+    return found;
+}
+
+static void addUniqueDlcId(uint64_t *arr, uint32_t *cnt, uint32_t cap, uint64_t dlc_id) {
+    if (!arr || !cnt || dlc_id == 0) return;
+    for (uint32_t i = 0; i < *cnt; i++) {
+        if (arr[i] == dlc_id) return;
+    }
+    if (*cnt < cap) {
+        arr[*cnt] = dlc_id;
+    }
+    (*cnt)++;
+}
+#endif
+
+/* Enriquece cada juego del catalogo con su version de actualizacion efectiva y estado de DLC instalados */
+static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
+    if (!cat || cat->count <= 0) return;
+
+    for (int i = 0; i < cat->count; i++) {
+        VgcV2GameEntry *g = &cat->games[i];
+        formatCleanVersionTag(g->update_version, sizeof(g->update_version), g->version);
+        /* Preservar has_installed_update / has_dlc / dlc_count si ya provienen de un Super-XCI */
+    }
+
+#ifdef __SWITCH__
+    Result ncm_rc = ncmInitialize();
+    Result ns_rc  = nsInitialize();
+
+    uint64_t base_ids[VGC_V2_MAX_GAMES];
+    bool     best_patch_valid[VGC_V2_MAX_GAMES];
+    uint32_t best_patch_ver[VGC_V2_MAX_GAMES];
+    bool     got_patch_disp_ver[VGC_V2_MAX_GAMES];
+    uint32_t dlc_seen_cnt[VGC_V2_MAX_GAMES];
+
+    memset(base_ids, 0, sizeof(base_ids));
+    memset(best_patch_valid, 0, sizeof(best_patch_valid));
+    memset(best_patch_ver, 0, sizeof(best_patch_ver));
+    memset(got_patch_disp_ver, 0, sizeof(got_patch_disp_ver));
+    memset(dlc_seen_cnt, 0, sizeof(dlc_seen_cnt));
+
+    bool any_valid_tid = false;
+    for (int i = 0; i < cat->count; i++) {
+        base_ids[i] = getBaseApplicationId(&cat->games[i]);
+        if (base_ids[i] != 0) any_valid_tid = true;
+    }
+
+    if (any_valid_tid && R_SUCCEEDED(ncm_rc)) {
+        const s32 kMaxMetaKeys = 2048;
+        const uint32_t kMaxDlcPerGame = 64;
+        NcmApplicationContentMetaKey *meta_keys =
+            (NcmApplicationContentMetaKey *)calloc((size_t)kMaxMetaKeys, sizeof(NcmApplicationContentMetaKey));
+        NacpStruct *nacp_tmp = (NacpStruct *)malloc(sizeof(NacpStruct));
+        uint64_t (*dlc_seen)[64] = (uint64_t (*)[64])calloc(VGC_V2_MAX_GAMES, sizeof(uint64_t) * 64);
+
+        if (meta_keys && nacp_tmp && dlc_seen) {
+            static const NcmStorageId storages[2] = {
+                NcmStorageId_SdCard,
+                NcmStorageId_BuiltInUser
+            };
+            for (int si = 0; si < 2; si++) {
+                NcmContentMetaDatabase db;
+                if (R_FAILED(ncmOpenContentMetaDatabase(&db, storages[si]))) {
+                    continue;
+                }
+                NcmContentStorage cs;
+                bool cs_ok = R_SUCCEEDED(ncmOpenContentStorage(&cs, storages[si]));
+
+                /* 0. Aplicaciones base instaladas en SD/NAND (diagnostico de conflictos eShop/VGC) */
+                s32 total = 0, written = 0;
+                if (R_SUCCEEDED(ncmContentMetaDatabaseListApplication(&db, &total, &written,
+                                                                      meta_keys, kMaxMetaKeys,
+                                                                      NcmContentMetaType_Application))) {
+                    for (s32 k = 0; k < written; k++) {
+                        uint64_t app_id = meta_keys[k].application_id & ~0xFFFULL;
+                        if (app_id == 0) app_id = meta_keys[k].key.id & ~0xFFFULL;
+                        for (int gi = 0; gi < cat->count; gi++) {
+                            if (base_ids[gi] == 0 || base_ids[gi] != app_id) continue;
+                            vgcLog("[XCI-APP-V2][NCM-DIAG] tid=0x%016llX BASE-INSTALADA sid=%u id=0x%016llX ver=%u",
+                                   (unsigned long long)app_id, (unsigned)storages[si],
+                                   (unsigned long long)meta_keys[k].key.id, (unsigned)meta_keys[k].key.version);
+                        }
+                    }
+                }
+
+                /* 1. Parches / Updates instalados (NcmContentMetaType_Patch = 0x81) */
+                total = 0;
+                written = 0;
+                if (R_SUCCEEDED(ncmContentMetaDatabaseListApplication(&db, &total, &written,
+                                                                      meta_keys, kMaxMetaKeys,
+                                                                      NcmContentMetaType_Patch))) {
+                    for (s32 k = 0; k < written; k++) {
+                        uint64_t app_id = meta_keys[k].application_id & ~0xFFFULL;
+                        if (app_id == 0) app_id = meta_keys[k].key.id & ~0xFFFULL;
+                        for (int gi = 0; gi < cat->count; gi++) {
+                            if (base_ids[gi] == 0 || base_ids[gi] != app_id) continue;
+                            vgcLog("[XCI-APP-V2][NCM-DIAG] tid=0x%016llX PATCH sid=%u id=0x%016llX ver=%u",
+                                   (unsigned long long)app_id, (unsigned)storages[si],
+                                   (unsigned long long)meta_keys[k].key.id, (unsigned)meta_keys[k].key.version);
+                            if (!best_patch_valid[gi] || meta_keys[k].key.version >= best_patch_ver[gi]) {
+                                best_patch_valid[gi] = true;
+                                best_patch_ver[gi]   = meta_keys[k].key.version;
+                                cat->games[gi].has_installed_update = true;
+                                if (cs_ok) {
+                                    char pver[32];
+                                    if (readDisplayVersionFromInstalledPatch(&db, &cs, &meta_keys[k].key,
+                                                                             nacp_tmp, pver, sizeof(pver))) {
+                                        /* Solo reemplazar si el parche instalado en SD/NAND es igual o mas reciente que el Super-XCI */
+                                        if (compareVersionTags(pver, cat->games[gi].update_version) >= 0) {
+                                            snprintf(cat->games[gi].update_version,
+                                                     sizeof(cat->games[gi].update_version),
+                                                     "%s", pver);
+                                        }
+                                        got_patch_disp_ver[gi] = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                /* 2. DLC instalados (NcmContentMetaType_AddOnContent = 0x82) */
+                total = 0;
+                written = 0;
+                if (R_SUCCEEDED(ncmContentMetaDatabaseListApplication(&db, &total, &written,
+                                                                      meta_keys, kMaxMetaKeys,
+                                                                      NcmContentMetaType_AddOnContent))) {
+                    for (s32 k = 0; k < written; k++) {
+                        uint64_t app_id = meta_keys[k].application_id & ~0xFFFULL;
+                        if (app_id == 0) app_id = meta_keys[k].key.id & ~0xFFFULL;
+                        for (int gi = 0; gi < cat->count; gi++) {
+                            if (base_ids[gi] == 0 || base_ids[gi] != app_id) continue;
+                            addUniqueDlcId(dlc_seen[gi], &dlc_seen_cnt[gi], kMaxDlcPerGame, meta_keys[k].key.id);
+                        }
+                    }
+                }
+
+                if (cs_ok) ncmContentStorageClose(&cs);
+                ncmContentMetaDatabaseClose(&db);
+            }
+
+            for (int gi = 0; gi < cat->count; gi++) {
+                if (dlc_seen_cnt[gi] > 0) {
+                    cat->games[gi].has_dlc = true;
+                    if (dlc_seen_cnt[gi] > cat->games[gi].dlc_count) {
+                        cat->games[gi].dlc_count = dlc_seen_cnt[gi];
+                    }
+                }
+            }
+        }
+        free(dlc_seen);
+        free(nacp_tmp);
+        free(meta_keys);
+    }
+
+    /* 3. Verificacion cruzada y respaldo via ns (display_version + AddOnContent/Patch status + diagnostico ApplicationRecord) */
+    if (any_valid_tid && R_SUCCEEDED(ns_rc)) {
+        NsApplicationContentMetaStatus *statuses =
+            (NsApplicationContentMetaStatus *)calloc(64, sizeof(NsApplicationContentMetaStatus));
+        NsApplicationRecord *app_recs =
+            (NsApplicationRecord *)calloc(256, sizeof(NsApplicationRecord));
+        s32 rec_cnt = 0;
+        if (app_recs) {
+            if (R_FAILED(nsListApplicationRecord(app_recs, 256, 0, &rec_cnt))) {
+                rec_cnt = 0;
+            }
+        }
+        NsApplicationControlData *ns_ctrl = NULL;
+
+        if (statuses) {
+            for (int gi = 0; gi < cat->count; gi++) {
+                if (base_ids[gi] == 0) continue;
+                VgcV2GameEntry *g = &cat->games[gi];
+                s32 out_cnt = 0;
+                if (R_SUCCEEDED(nsListApplicationContentMetaStatus(base_ids[gi], 0, statuses, 64, &out_cnt))) {
+                    uint32_t ns_dlc = 0;
+                    for (s32 s = 0; s < out_cnt; s++) {
+                        if (statuses[s].meta_type == NcmContentMetaType_Patch) {
+                            g->has_installed_update = true;
+                            if (!best_patch_valid[gi] || statuses[s].version > best_patch_ver[gi]) {
+                                best_patch_valid[gi] = true;
+                                best_patch_ver[gi]   = statuses[s].version;
+                            }
+                        } else if (statuses[s].meta_type == NcmContentMetaType_AddOnContent) {
+                            ns_dlc++;
+                        }
+                    }
+                    if (ns_dlc > 0) {
+                        g->has_dlc = true;
+                        if (ns_dlc > g->dlc_count) g->dlc_count = ns_dlc;
+                    }
+                    if (out_cnt > 0 && (base_ids[gi] == 0x0100152000022000ULL || out_cnt >= 2)) {
+                        int rec_ev = -1, rec_attr = -1;
+                        if (app_recs) {
+                            for (s32 r = 0; r < rec_cnt; r++) {
+                                if (app_recs[r].application_id == base_ids[gi]) {
+                                    rec_ev   = (int)app_recs[r].last_event;
+                                    rec_attr = (int)app_recs[r].attributes;
+                                    break;
+                                }
+                            }
+                        }
+                        char diag_buf[220];
+                        int pos = snprintf(diag_buf, sizeof(diag_buf),
+                                           "tid=0x%016llX rec(ev=%d,attr=0x%02X) cnt=%d:",
+                                           (unsigned long long)base_ids[gi], rec_ev,
+                                           rec_attr >= 0 ? (unsigned)rec_attr : 0xFFu, (int)out_cnt);
+                        s32 show_n = (out_cnt > 6) ? 6 : out_cnt;
+                        for (s32 s = 0; s < show_n && pos > 0 && pos < (int)sizeof(diag_buf) - 36; s++) {
+                            pos += snprintf(diag_buf + pos, sizeof(diag_buf) - (size_t)pos,
+                                            " [t=0x%02X sid=%u v=%u rc=%u]",
+                                            (unsigned)statuses[s].meta_type,
+                                            (unsigned)statuses[s].storageID,
+                                            (unsigned)statuses[s].version,
+                                            (unsigned)statuses[s].rights_check);
+                        }
+                        vgcLog("[XCI-APP-V2][NS-DIAG] %s", diag_buf);
+                    }
+                }
+
+                /* Solo consultar nsGetApplicationControlData si hay un parche REAL instalado en SD/NAND sin version
+                 * NCM o si falta NACP real; nunca degradar la version mas alta ya extraida de un Super-XCI (ej. MK8 v4.0.0 -> v1.0.0). */
+                if ((best_patch_valid[gi] && !got_patch_disp_ver[gi]) || !g->has_real_nacp) {
+                    if (!ns_ctrl) {
+                        ns_ctrl = (NsApplicationControlData *)malloc(sizeof(NsApplicationControlData));
+                    }
+                    if (ns_ctrl) {
+                        u64 actual_sz = 0;
+                        Result crc = 1;
+                        if (hosversionAtLeast(19, 0, 0)) {
+                            u32 unk = 0;
+                            crc = nsGetApplicationControlData2(NsApplicationControlSource_Storage,
+                                                               base_ids[gi], ns_ctrl, sizeof(*ns_ctrl),
+                                                               0xFF, 0, &actual_sz, &unk);
+                        }
+                        if (R_FAILED(crc)) {
+                            crc = nsGetApplicationControlData(NsApplicationControlSource_Storage,
+                                                              base_ids[gi], ns_ctrl, sizeof(*ns_ctrl),
+                                                              &actual_sz);
+                        }
+                        if (R_SUCCEEDED(crc) && actual_sz >= sizeof(NacpStruct) &&
+                            ns_ctrl->nacp.display_version[0] != '\0') {
+                            char ns_ver[32];
+                            formatCleanVersionTag(ns_ver, sizeof(ns_ver), ns_ctrl->nacp.display_version);
+                            if (!g->has_real_nacp || compareVersionTags(ns_ver, g->update_version) > 0) {
+                                snprintf(g->update_version, sizeof(g->update_version), "%s", ns_ver);
+                            }
+                            got_patch_disp_ver[gi] = true;
+                        }
+                    }
+                }
+
+                if (best_patch_valid[gi] && !got_patch_disp_ver[gi] && best_patch_ver[gi] >= 0x10000u) {
+                    if (strcmp(g->update_version, "v1.0.0") == 0) {
+                        snprintf(g->update_version, sizeof(g->update_version),
+                                 "v%u", (unsigned)(best_patch_ver[gi] >> 16));
+                    }
+                }
+            }
+        }
+        free(ns_ctrl);
+        free(app_recs);
+        free(statuses);
+    }
+
+    for (int gi = 0; gi < cat->count; gi++) {
+        const VgcV2GameEntry *g = &cat->games[gi];
+        vgcLog("[XCI-APP-V2][META] '%s' tid=0x%016llX base='%s' upd='%s' inst_upd=%d dlc=%d(%u)",
+               g->title_name, (unsigned long long)base_ids[gi], g->version, g->update_version,
+               g->has_installed_update ? 1 : 0, g->has_dlc ? 1 : 0, (unsigned)g->dlc_count);
+    }
+
+    if (R_SUCCEEDED(ns_rc))  nsExit();
+    if (R_SUCCEEDED(ncm_rc)) ncmExit();
+#endif
+}
+
+static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEntry *g, bool force_refresh_cache) {
+    if (!ctx || !g || !ctx->has_secure_partition || !g->cover_rgba) return;
+
+    mkdir("sdmc:/atmosphere", 0777);
+    mkdir("sdmc:/atmosphere/vgc_cache", 0777);
+    mkdir("sdmc:/atmosphere/vgc_cache/covers", 0777);
+
+    const VgcPartitionInfo *sec = &ctx->partitions[ctx->secure_partition_idx];
+    if (!sec->files || sec->num_files == 0) return;
+
+    uint32_t cnmt_count = 0;
+    for (uint32_t i = 0; i < sec->num_files; i++) {
+        if (strstr(sec->files[i].name, ".cnmt.nca") != NULL) cnmt_count++;
+    }
+    bool is_multi_content = (cnmt_count >= 2);
+
+    /* Clave unica derivada del contenido XCI (evita colisiones cuando Super-XCIs fusionados comparten package_id) */
+    uint64_t cache_key = vgcComputeContentCacheKey(ctx);
+    char cache_path[256];
+    snprintf(cache_path, sizeof(cache_path), "sdmc:/atmosphere/vgc_cache/covers/K%016llX.vgcc",
+             (unsigned long long)cache_key);
+
+    /* 1. Leer cache VGCB compartida con xci_loader v1 */
+    if (!force_refresh_cache) {
+        FILE *cf = fopen(cache_path, "rb");
+        if (cf) {
+            VgcCoverCacheFile *cached = (VgcCoverCacheFile *)malloc(sizeof(VgcCoverCacheFile));
+            if (cached) {
+                size_t rb = fread(cached, 1, sizeof(VgcCoverCacheFile), cf);
+                if (rb == sizeof(VgcCoverCacheFile) &&
+                    cached->magic == VGC_COVER_CACHE_MAGIC &&
+                    cached->package_id == cache_key &&
+                    cached->has_real_cover) {
+                    if (cached->title_id != 0) g->title_id = cached->title_id;
+                    if (cached->title_name[0]) cleanUtf8Title(g->title_name, sizeof(g->title_name), cached->title_name);
+                    if (cached->publisher[0])  cleanUtf8Title(g->publisher,  sizeof(g->publisher),  cached->publisher);
+                    if (cached->version[0])    cleanUtf8Title(g->version,    sizeof(g->version),    cached->version);
+                    g->has_real_nacp  = (cached->has_real_nacp != 0);
+                    memcpy(g->cover_rgba, cached->cover_rgba, VGC_V2_COVER_SIZE * VGC_V2_COVER_SIZE * sizeof(uint32_t));
+                    g->has_real_cover = true;
+
+                    bool has_meta_v2 = ((cached->reserved & VGC_CACHE_FLAG_META_V2) != 0);
+                    bool has_meta_v3 = ((cached->reserved & VGC_CACHE_FLAG_META_V3) != 0);
+                    if (has_meta_v2) {
+                        if (cached->reserved & VGC_CACHE_FLAG_EMB_PATCH) {
+                            g->has_installed_update = true;
+                        }
+                        uint32_t emb_dlc = (uint32_t)(cached->reserved & VGC_CACHE_MASK_EMB_DLC);
+                        if (emb_dlc > 0) {
+                            g->has_dlc   = true;
+                            g->dlc_count = emb_dlc;
+                        }
+                    }
+
+                    free(cached);
+                    fclose(cf);
+                    /* Si es un Super-XCI (2+ CNMT) cacheado antes de META_V3, re-escanear una sola vez todos los Control NCA para garantizar la version mas alta */
+                    if (!is_multi_content || has_meta_v3) {
+                        return;
+                    }
+                } else {
+                    free(cached);
+                    fclose(cf);
+                }
+            } else {
+                fclose(cf);
+            }
+        }
+    }
+
+    /* 2. Portada .jpg externa opcional (misma ruta que v1) */
+    char ext_jpg[540];
+    size_t plen = strlen(g->path);
+    if (!g->has_real_cover && !g->is_usb && plen > 4) {
+        snprintf(ext_jpg, sizeof(ext_jpg), "%.*s.jpg", (int)(plen - 4), g->path);
+        if (tryLoadExternalJpegCover(ext_jpg, g->cover_rgba)) {
+            g->has_real_cover = true;
+        }
+    }
+    if (!g->has_real_cover) {
+        snprintf(ext_jpg, sizeof(ext_jpg), "sdmc:/switch/xci_loader/covers/%s.jpg", g->title_name);
+        if (tryLoadExternalJpegCover(ext_jpg, g->cover_rgba)) {
+            g->has_real_cover = true;
+        }
+    }
+
+#ifdef __SWITCH__
+    /* 3. Extraer control.nacp + icon_*.dat desde Control NCA via fsp-srv (fs.mitm nativo) */
+    const char *probe_sd_path  = "sdmc:/atmosphere/vgc_cache/_probe_ctrl.nca";
+    const char *probe_fsp_path = "@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca";
+
+    uint8_t *io_buf = (uint8_t *)malloc(0x20000);
+    if (io_buf) {
+        bool have_best_ver = false;
+        char best_ver[32];
+        best_ver[0] = '\0';
+        uint32_t ctrl_ncas_found = 0;
+        uint64_t emb_dlc_seen[256];
+        uint32_t emb_dlc_cnt = 0;
+        memset(emb_dlc_seen, 0, sizeof(emb_dlc_seen));
+
+        for (uint32_t i = 0; i < sec->num_files; i++) {
+            const VgcFileEntryInfo *fe = &sec->files[i];
+            if (fe->size < 1024 || fe->size > (32ULL * 1024ULL * 1024ULL)) continue;
+            bool is_cnmt = (strstr(fe->name, ".cnmt.nca") != NULL);
+
+            if (!is_cnmt) {
+                if (!is_multi_content && g->has_real_nacp && g->has_real_cover) continue;
+                /* En Super-XCI, todos los Control NCA reales son <= 8 MB (evita copiar HtmlDoc grandes de 10-32 MB). */
+                if (is_multi_content && g->has_real_nacp && g->has_real_cover && fe->size > (8ULL * 1024ULL * 1024ULL)) continue;
+            }
+
+            FILE *pf = fopen(probe_sd_path, "wb");
+            if (!pf) continue;
+            uint64_t copied = 0;
+            bool copy_ok = true;
+            while (copied < fe->size) {
+                size_t chunk = (fe->size - copied > 0x20000) ? 0x20000 : (size_t)(fe->size - copied);
+                if (vgcReadAbsoluteBytes(ctx, fe->offset + copied, io_buf, chunk) != VGC_OK ||
+                    fwrite(io_buf, 1, chunk, pf) != chunk) {
+                    copy_ok = false;
+                    break;
+                }
+                copied += chunk;
+            }
+            fflush(pf);
+            fclose(pf);
+            if (!copy_ok) {
+                remove(probe_sd_path);
+                continue;
+            }
+
+            u64 real_prog_id = 0;
+            Result pid_rc = fsGetProgramId(&real_prog_id, probe_fsp_path, FsContentAttributes_None);
+            bool valid_pid = (R_SUCCEEDED(pid_rc) && isValidAppTitleId(real_prog_id));
+            uint64_t pid_low = real_prog_id & 0xFFFULL;
+            bool is_patch_nca = (valid_pid && pid_low == 0x800ULL);
+            bool is_dlc_nca   = (valid_pid && pid_low != 0x000ULL && pid_low != 0x800ULL);
+
+            if (valid_pid) {
+                if (pid_low == 0x000ULL) {
+                    g->title_id = real_prog_id;
+                } else if (!isValidAppTitleId(g->title_id)) {
+                    g->title_id = real_prog_id & ~0xFFFULL;
+                }
+            }
+
+            if (is_cnmt) {
+                if (is_patch_nca) {
+                    g->has_installed_update = true;
+                } else if (is_dlc_nca) {
+                    addUniqueDlcId(emb_dlc_seen, &emb_dlc_cnt, 256, real_prog_id);
+                    g->has_dlc = true;
+                    if (emb_dlc_cnt > g->dlc_count) g->dlc_count = emb_dlc_cnt;
+                }
+                remove(probe_sd_path);
+                continue;
+            }
+
+            /* Omitir montaje de ContentControl sobre NCAs de DLC o si es XCI simple y ya tenemos NACP+portada.
+             * En Super-XCI, los Control NCA del Update llevan Base ProgramId (...000), NO ...800, asi que debemos
+             * inspeccionar todos los candidatos para quedarnos con la version mas reciente (ej. TotK v1.4.2, MK8 v4.0.0). */
+            if (is_dlc_nca || (!is_multi_content && g->has_real_nacp && g->has_real_cover)) {
+                remove(probe_sd_path);
+                continue;
+            }
+
+            FsFileSystem ctrl_fs;
+            Result mount_rc = fsOpenFileSystemWithId(&ctrl_fs, real_prog_id, FsFileSystemType_ContentControl,
+                                                     probe_fsp_path, FsContentAttributes_None);
+            if (R_FAILED(mount_rc) && real_prog_id != 0) {
+                mount_rc = fsOpenFileSystemWithId(&ctrl_fs, 0, FsFileSystemType_ContentControl,
+                                                  probe_fsp_path, FsContentAttributes_None);
+            }
+
+            if (R_SUCCEEDED(mount_rc)) {
+                ctrl_ncas_found++;
+                bool is_newer_ctrl = (!have_best_ver);
+                FsFile nacp_f;
+                if (R_SUCCEEDED(fsFsOpenFile(&ctrl_fs, "/control.nacp", FsOpenMode_Read, &nacp_f))) {
+                    NacpStruct *nacp = (NacpStruct *)malloc(sizeof(NacpStruct));
+                    if (nacp) {
+                        u64 nacp_read = 0;
+                        if (R_SUCCEEDED(fsFileRead(&nacp_f, 0, nacp, sizeof(NacpStruct), FsReadOption_None, &nacp_read)) &&
+                            nacp_read == sizeof(NacpStruct)) {
+                            char cand_ver[32];
+                            formatCleanVersionTag(cand_ver, sizeof(cand_ver), nacp->display_version);
+                            is_newer_ctrl = (!have_best_ver || compareVersionTags(cand_ver, best_ver) > 0);
+                            if (is_newer_ctrl) {
+                                snprintf(best_ver, sizeof(best_ver), "%s", cand_ver);
+                                snprintf(g->version, sizeof(g->version), "%s", cand_ver);
+                                have_best_ver = true;
+                            }
+                            const NacpLanguageEntry *lang = selectBestNacpLanguage(nacp);
+                            if (lang && lang->name[0] && (!g->has_real_nacp || is_newer_ctrl)) {
+                                cleanUtf8Title(g->title_name, sizeof(g->title_name), lang->name);
+                                if (lang->author[0]) {
+                                    cleanUtf8Title(g->publisher, sizeof(g->publisher), lang->author);
+                                }
+                                g->has_real_nacp = true;
+                            }
+                            if (is_multi_content && (ctrl_ncas_found >= 2 || compareVersionTags(best_ver, "v1.0.0") > 0)) {
+                                g->has_installed_update = true;
+                            }
+                            if (nacp->save_data_owner_id != 0 && isValidAppTitleId(nacp->save_data_owner_id)) {
+                                g->title_id = nacp->save_data_owner_id & ~0xFFFULL;
+                            } else if (nacp->presence_group_id != 0 && isValidAppTitleId(nacp->presence_group_id)) {
+                                g->title_id = nacp->presence_group_id & ~0xFFFULL;
+                            }
+                        }
+                        free(nacp);
+                    }
+                    fsFileClose(&nacp_f);
+                }
+
+                char found_icon_path[300] = "";
+                s64 found_icon_sz = 0;
+                nj_result_t nj_rc = NJ_NOT_JPEG;
+                if (!g->has_real_cover || is_newer_ctrl) {
+                    static const char *icon_candidates[] = {
+                        "/icon_LatinAmericanSpanish.dat",
+                        "/icon_Spanish.dat",
+                        "/icon_AmericanEnglish.dat",
+                        "/icon_BritishEnglish.dat",
+                        "/icon_Japanese.dat",
+                        "/icon_French.dat",
+                        "/icon_German.dat",
+                        "/icon_Italian.dat"
+                    };
+                    for (size_t ic = 0; ic < sizeof(icon_candidates) / sizeof(icon_candidates[0]); ic++) {
+                        FsFile tf;
+                        if (R_SUCCEEDED(fsFsOpenFile(&ctrl_fs, icon_candidates[ic], FsOpenMode_Read, &tf))) {
+                            fsFileClose(&tf);
+                            strncpy(found_icon_path, icon_candidates[ic], sizeof(found_icon_path) - 1);
+                            break;
+                        }
+                    }
+                    if (!found_icon_path[0]) {
+                        FsDir root_dir;
+                        if (R_SUCCEEDED(fsFsOpenDirectory(&ctrl_fs, "/", FsDirOpenMode_ReadFiles, &root_dir))) {
+                            FsDirectoryEntry dent;
+                            s64 total_ent = 0;
+                            while (R_SUCCEEDED(fsDirRead(&root_dir, &total_ent, 1, &dent)) && total_ent == 1) {
+                                if (strncmp(dent.name, "icon_", 5) == 0 && strstr(dent.name, ".dat") != NULL) {
+                                    snprintf(found_icon_path, sizeof(found_icon_path), "/%.290s", dent.name);
+                                    break;
+                                }
+                            }
+                            fsDirClose(&root_dir);
+                        }
+                    }
+                    if (found_icon_path[0]) {
+                        FsFile icf;
+                        if (R_SUCCEEDED(fsFsOpenFile(&ctrl_fs, found_icon_path, FsOpenMode_Read, &icf))) {
+                            if (R_SUCCEEDED(fsFileGetSize(&icf, &found_icon_sz)) && found_icon_sz > 32 && found_icon_sz <= 1024 * 1024) {
+                                uint8_t *jpg_buf = (uint8_t *)malloc((size_t)found_icon_sz);
+                                if (jpg_buf) {
+                                    u64 jread = 0;
+                                    if (R_SUCCEEDED(fsFileRead(&icf, 0, jpg_buf, (size_t)found_icon_sz, FsReadOption_None, &jread)) &&
+                                        jread == (u64)found_icon_sz) {
+                                        nj_rc = decodeJpegToCover(jpg_buf, (size_t)jread, g->cover_rgba);
+                                        if (nj_rc == NJ_OK) {
+                                            g->has_real_cover = true;
+                                        }
+                                    }
+                                    free(jpg_buf);
+                                }
+                            }
+                            fsFileClose(&icf);
+                        }
+                    }
+                }
+
+                vgcLog("[XCI-APP-V2][COVER] %s: pid=0x%016llX patch=%d nacp=%d ver='%s' title='%s' icon='%s' sz=%lld nj_rc=%d cover=%d",
+                       fe->name, (unsigned long long)real_prog_id, is_patch_nca ? 1 : 0, g->has_real_nacp ? 1 : 0,
+                       g->version, g->title_name, found_icon_path, (long long)found_icon_sz, (int)nj_rc, g->has_real_cover ? 1 : 0);
+
+                fsFsClose(&ctrl_fs);
+            }
+
+            remove(probe_sd_path);
+            if (!is_multi_content && g->has_real_nacp && g->has_real_cover) {
+                break;
+            }
+        }
+        free(io_buf);
+    }
+#endif
+
+    /* 4. Guardar en cache SD v2 ('VGCB') compartida si se extrajo caratula real */
+    if (g->has_real_cover) {
+        VgcCoverCacheFile *out_cache = (VgcCoverCacheFile *)calloc(1, sizeof(VgcCoverCacheFile));
+        if (out_cache) {
+            uint16_t meta_flags = VGC_CACHE_FLAG_META_V2 | VGC_CACHE_FLAG_META_V3;
+            if (g->has_installed_update) meta_flags |= VGC_CACHE_FLAG_EMB_PATCH;
+            uint32_t emb_dlc_clamped = (g->dlc_count > 255u) ? 255u : g->dlc_count;
+            meta_flags |= (uint16_t)(emb_dlc_clamped & VGC_CACHE_MASK_EMB_DLC);
+
+            out_cache->magic          = VGC_COVER_CACHE_MAGIC;
+            out_cache->package_id     = cache_key;
+            out_cache->title_id       = g->title_id;
+            out_cache->has_real_cover = 1;
+            out_cache->has_real_nacp  = g->has_real_nacp ? 1 : 0;
+            out_cache->reserved       = meta_flags;
+            strncpy(out_cache->title_name, g->title_name, sizeof(out_cache->title_name) - 1);
+            strncpy(out_cache->publisher,  g->publisher,  sizeof(out_cache->publisher) - 1);
+            strncpy(out_cache->version,    g->version,    sizeof(out_cache->version) - 1);
+            memcpy(out_cache->cover_rgba, g->cover_rgba, VGC_V2_COVER_SIZE * VGC_V2_COVER_SIZE * sizeof(uint32_t));
+            FILE *wf = fopen(cache_path, "wb");
+            if (wf) {
+                fwrite(out_cache, 1, sizeof(VgcCoverCacheFile), wf);
+                fflush(wf);
+                fclose(wf);
+            }
+            free(out_cache);
+        }
+    }
+}
+
+void vgcV2CatalogInit(VgcV2Catalog *cat) {
+    if (!cat) return;
+    memset(cat, 0, sizeof(VgcV2Catalog));
+}
+
+void vgcV2CatalogFree(VgcV2Catalog *cat) {
+    if (!cat) return;
+    for (int i = 0; i < cat->count; i++) {
+        free(cat->games[i].cover_rgba);
+        free(cat->games[i].cart_sprite);
+        cat->games[i].cover_rgba  = NULL;
+        cat->games[i].cart_sprite = NULL;
+    }
+    cat->count     = 0;
+    cat->sd_count  = 0;
+    cat->usb_count = 0;
+}
+
+static bool isDuplicatePath(const VgcV2Catalog *cat, const char *path) {
+    for (int i = 0; i < cat->count; i++) {
+        if (strcasecmp(cat->games[i].path, path) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int compareGamesByTitle(const void *a, const void *b) {
+    const VgcV2GameEntry *ga = (const VgcV2GameEntry *)a;
+    const VgcV2GameEntry *gb = (const VgcV2GameEntry *)b;
+    return strcasecmp(ga->title_name, gb->title_name);
+}
+
+static void addGameEntryFromPath(VgcV2Catalog *cat, const char *full_path, const char *display_filename,
+                                 bool is_xc0, bool is_usb, uint8_t usb_fs_type,
+                                 const char *usb_vol_label, uint64_t fallback_size,
+                                 bool force_refresh_cache, VgcV2ProgressCb cb, void *userdata) {
+    if (cat->count >= VGC_V2_MAX_GAMES || isDuplicatePath(cat, full_path)) return;
+
+    VgcV2GameEntry *g = &cat->games[cat->count];
+    memset(g, 0, sizeof(VgcV2GameEntry));
+    strncpy(g->path, full_path, sizeof(g->path) - 1);
+    cleanUtf8Title(g->filename, sizeof(g->filename), display_filename);
+    g->is_usb      = is_usb;
+    g->usb_fs_type = usb_fs_type;
+    if (usb_vol_label && usb_vol_label[0]) {
+        cleanUtf8Title(g->usb_vol_label, sizeof(g->usb_vol_label), usb_vol_label);
+    }
+    g->is_split = (!is_usb && is_xc0);
+
+    cleanUtf8Title(g->title_name, sizeof(g->title_name), display_filename);
+    size_t tlen = strlen(g->title_name);
+    if (tlen > 4) g->title_name[tlen - 4] = '\0';
+
+    strncpy(g->publisher, "Nintendo Switch", sizeof(g->publisher) - 1);
+    strncpy(g->version,   "v1.0.0", sizeof(g->version) - 1);
+
+    g->cover_rgba = (uint32_t *)calloc(VGC_V2_COVER_SIZE * VGC_V2_COVER_SIZE, sizeof(uint32_t));
+
+    if (cb) {
+        char prog_msg[200];
+        snprintf(prog_msg, sizeof(prog_msg), "Cargando %s (%d): %s...",
+                 is_usb ? "USB" : "microSD", cat->count + 1, g->title_name);
+        cb(prog_msg, userdata);
+    }
+
+    VgcContext ctx;
+    VgcResult open_res = vgcOpen(&ctx, g->path);
+    g->parse_error = (int)open_res;
+    if (open_res == VGC_OK) {
+        VgcGameMetadata meta;
+        vgcExtractMetadata(&ctx, &meta);
+        g->size_bytes      = ctx.total_xci_size;
+        g->package_id      = meta.package_id;
+        g->title_id        = meta.title_id;
+        g->partition_count = meta.partition_count;
+        g->nca_count       = meta.nca_count;
+        g->rom_size_code   = meta.rom_size_code;
+        g->valid_xci       = ctx.has_secure_partition;
+
+        extractControlNcaMetadataAndCover(&ctx, g, force_refresh_cache);
+        vgcClose(&ctx);
+    } else {
+        g->valid_xci = false;
+        if (!is_usb) {
+            struct stat st;
+            if (stat(g->path, &st) == 0) {
+                g->size_bytes = (uint64_t)st.st_size;
+            }
+        } else {
+            g->size_bytes = fallback_size;
+        }
+        vgcLog("[XCI-APP-V2][WARN] No se pudo abrir XCI [%s] '%s' (err=%d)",
+               is_usb ? "USB" : "SD", g->path, g->parse_error);
+    }
+
+    formatCartridgeCode(g);
+    cat->count++;
+}
+
+static void scanGamesDirectory(VgcV2Catalog *cat, const char *dir_path, bool force_refresh_cache,
+                               VgcV2ProgressCb cb, void *userdata) {
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && cat->count < VGC_V2_MAX_GAMES) {
+        if (ent->d_name[0] == '.') continue;
+
+        size_t len = strlen(ent->d_name);
+        bool is_xci = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xci") == 0);
+        bool is_xc0 = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xc0") == 0);
+
+        if (is_xci || is_xc0) {
+            char full_path[512];
+            if (strcmp(dir_path, "sdmc:/") == 0) {
+                snprintf(full_path, sizeof(full_path), "sdmc:/%s", ent->d_name);
+            } else {
+                snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
+            }
+            addGameEntryFromPath(cat, full_path, ent->d_name, is_xc0, false,
+                                 VGC_USB_FS_NONE, NULL, 0, force_refresh_cache, cb, userdata);
+        }
+    }
+    closedir(d);
+}
+
+static void scanUsbGamesFromState(VgcV2Catalog *cat, bool force_refresh_cache,
+                                  VgcV2ProgressCb cb, void *userdata) {
+    memset(&cat->usb_state, 0, sizeof(cat->usb_state));
+    cat->usb_state_valid = readUsbStateFile(&cat->usb_state);
+    if (!cat->usb_state_valid) {
+        vgcLog("[XCI-APP-V2][USB] vgc_usb_state.bin aun no disponible.");
+        return;
+    }
+
+    cat->last_usb_gen = cat->usb_state.generation;
+    vgcLog("[XCI-APP-V2][USB] Snapshot gen=%u ready=%u conn=%u usable=%u fat32=%u vols=%u xcis=%u",
+           cat->usb_state.generation, cat->usb_state.usb_service_ready, cat->usb_state.device_connected,
+           cat->usb_state.has_usable_usb, cat->usb_state.has_fat32_usb,
+           cat->usb_state.volume_count, cat->usb_state.file_count);
+
+    if (!cat->usb_state.has_usable_usb) {
+        return;
+    }
+
+    uint32_t fcnt = cat->usb_state.file_count;
+    if (fcnt > VGC_USB_MAX_FILES) fcnt = VGC_USB_MAX_FILES;
+    for (uint32_t i = 0; i < fcnt && cat->count < VGC_V2_MAX_GAMES; i++) {
+        const VgcUsbFileEntry *fe = &cat->usb_state.files[i];
+        if (fe->fs_type != VGC_USB_FS_EXFAT && fe->fs_type != VGC_USB_FS_NTFS) continue;
+        size_t flen = strlen(fe->filename);
+        if (flen <= 4 || strcasecmp(fe->filename + flen - 4, ".xci") != 0) continue;
+
+        const char *vol_lbl = NULL;
+        if (fe->vol_index < VGC_USB_MAX_VOLUMES && cat->usb_state.volumes[fe->vol_index].label[0]) {
+            vol_lbl = cat->usb_state.volumes[fe->vol_index].label;
+        }
+        addGameEntryFromPath(cat, fe->path, fe->filename, false, true,
+                             fe->fs_type, vol_lbl, fe->size_bytes, force_refresh_cache, cb, userdata);
+    }
+}
+
+static bool queryPathStatvfsSafe(const char *path, uint64_t *out_total, uint64_t *out_free) {
+    if (!path || !path[0] || !out_total || !out_free) return false;
+    struct statvfs stv;
+    memset(&stv, 0, sizeof(stv));
+    if (statvfs(path, &stv) != 0) return false;
+
+    uint64_t block_sz = (stv.f_frsize > 0) ? (uint64_t)stv.f_frsize : (uint64_t)stv.f_bsize;
+    uint64_t blocks   = (uint64_t)stv.f_blocks;
+    uint64_t free_blk = (stv.f_bavail > 0) ? (uint64_t)stv.f_bavail : (uint64_t)stv.f_bfree;
+    if (block_sz == 0 || blocks == 0) return false;
+    if (blocks > UINT64_MAX / block_sz) return false;
+
+    uint64_t total = blocks * block_sz;
+    uint64_t avail = (free_blk <= blocks) ? (free_blk * block_sz) : total;
+    *out_total = total;
+    *out_free  = avail;
+    return true;
+}
+
+static void populateStorageInfo(VgcV2StorageInfo *out, bool connected, uint64_t total_bytes, uint64_t used_bytes) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->connected = connected;
+    if (!connected || total_bytes == 0) {
+        return;
+    }
+    if (used_bytes > total_bytes) used_bytes = total_bytes;
+    out->has_space_info = true;
+    out->total_bytes    = total_bytes;
+    out->used_bytes     = used_bytes;
+    out->free_bytes     = total_bytes - used_bytes;
+    double ratio = (double)used_bytes / (double)total_bytes;
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    out->used_ratio = (float)ratio;
+}
+
+bool vgcV2CanAccessUsb(const VgcV2Catalog *cat) {
+    if (!cat) return false;
+    if (!cat->usb_state_valid) return false;
+    if (!cat->usb_state.device_connected || !cat->usb_state.has_usable_usb) return false;
+
+    uint32_t vcnt = cat->usb_state.volume_count;
+    if (vcnt > VGC_USB_MAX_VOLUMES) vcnt = VGC_USB_MAX_VOLUMES;
+    for (uint32_t i = 0; i < vcnt; i++) {
+        const VgcUsbVolumeInfo *v = &cat->usb_state.volumes[i];
+        if (v->usable && v->mount_name[0] != '\0' &&
+            (v->fs_type == VGC_USB_FS_EXFAT || v->fs_type == VGC_USB_FS_NTFS)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void vgcV2RefreshStorageStats(VgcV2Catalog *cat) {
+    if (!cat) return;
+
+    /* 1. Consulta segura de espacio en microSD (sdmc:/) */
+    {
+        uint64_t sd_total = 0;
+        uint64_t sd_free  = 0;
+        bool sd_ok = queryPathStatvfsSafe("sdmc:/", &sd_total, &sd_free);
+#ifdef __SWITCH__
+        if (!sd_ok) {
+            FsFileSystem *sd_fs = fsdevGetDeviceFileSystem("sdmc");
+            if (sd_fs) {
+                s64 t_sz = 0, f_sz = 0;
+                if (R_SUCCEEDED(fsFsGetTotalSpace(sd_fs, "/", &t_sz)) &&
+                    R_SUCCEEDED(fsFsGetFreeSpace(sd_fs, "/", &f_sz)) &&
+                    t_sz > 0) {
+                    sd_total = (uint64_t)t_sz;
+                    sd_free  = (f_sz > 0 && (uint64_t)f_sz <= sd_total) ? (uint64_t)f_sz : 0;
+                    sd_ok = true;
+                }
+            }
+        }
+#endif
+        if (sd_ok && sd_total > 0) {
+            uint64_t sd_used = (sd_free <= sd_total) ? (sd_total - sd_free) : 0;
+            populateStorageInfo(&cat->sd_storage, true, sd_total, sd_used);
+        } else {
+            memset(&cat->sd_storage, 0, sizeof(cat->sd_storage));
+            cat->sd_storage.connected = true;
+        }
+    }
+
+    /* 2. Consulta segura de espacio en USB: validar montaje antes de tocar cualquier ruta */
+    if (!vgcV2CanAccessUsb(cat)) {
+        memset(&cat->usb_storage, 0, sizeof(cat->usb_storage));
+        return;
+    }
+
+    uint32_t vcnt = cat->usb_state.volume_count;
+    if (vcnt > VGC_USB_MAX_VOLUMES) vcnt = VGC_USB_MAX_VOLUMES;
+
+    uint64_t usb_total = 0;
+    uint64_t usb_used  = 0;
+    bool     got_vfs   = false;
+
+    /* Intentar statvfs solo en puntos de montaje verificados como usables */
+    for (uint32_t i = 0; i < vcnt; i++) {
+        const VgcUsbVolumeInfo *v = &cat->usb_state.volumes[i];
+        if (!v->usable || v->mount_name[0] == '\0') continue;
+        if (v->fs_type != VGC_USB_FS_EXFAT && v->fs_type != VGC_USB_FS_NTFS) continue;
+
+        char mount_root[32];
+        size_t mlen = strnlen(v->mount_name, sizeof(v->mount_name));
+        if (mlen == 0 || mlen >= 24) continue;
+        if (v->mount_name[mlen - 1] == '/') {
+            snprintf(mount_root, sizeof(mount_root), "%.*s", (int)mlen, v->mount_name);
+        } else {
+            snprintf(mount_root, sizeof(mount_root), "%.*s/", (int)mlen, v->mount_name);
+        }
+
+        uint64_t vt = 0, vf = 0;
+        if (queryPathStatvfsSafe(mount_root, &vt, &vf) && vt > 0) {
+            uint64_t vu = (vf <= vt) ? (vt - vf) : 0;
+            if (usb_total <= UINT64_MAX - vt) usb_total += vt;
+            if (usb_used  <= UINT64_MAX - vu) usb_used  += vu;
+            got_vfs = true;
+        }
+    }
+
+    /* Respaldo seguro desde metadatos verificados de fs.mitm (vgc_usb_state.bin) cuando USB no usa devoptab local */
+    if (!got_vfs) {
+        for (uint32_t i = 0; i < vcnt; i++) {
+            const VgcUsbVolumeInfo *v = &cat->usb_state.volumes[i];
+            if (!v->usable) continue;
+            if (v->fs_type != VGC_USB_FS_EXFAT && v->fs_type != VGC_USB_FS_NTFS) continue;
+            if (v->capacity_bytes > 0 && usb_total <= UINT64_MAX - v->capacity_bytes) {
+                usb_total += v->capacity_bytes;
+            }
+        }
+        uint32_t fcnt = cat->usb_state.file_count;
+        if (fcnt > VGC_USB_MAX_FILES) fcnt = VGC_USB_MAX_FILES;
+        for (uint32_t i = 0; i < fcnt; i++) {
+            const VgcUsbFileEntry *fe = &cat->usb_state.files[i];
+            if (fe->fs_type != VGC_USB_FS_EXFAT && fe->fs_type != VGC_USB_FS_NTFS) continue;
+            if (fe->size_bytes > 0 && usb_used <= UINT64_MAX - fe->size_bytes) {
+                usb_used += fe->size_bytes;
+            }
+        }
+    }
+
+    populateStorageInfo(&cat->usb_storage, true, usb_total, usb_used);
+}
+
+void vgcV2CatalogRescan(VgcV2Catalog *cat, bool force_refresh_cache, VgcV2ProgressCb cb, void *userdata) {
+    if (!cat) return;
+    vgcV2CatalogFree(cat);
+
+    scanGamesDirectory(cat, "sdmc:/games", force_refresh_cache, cb, userdata);
+    scanGamesDirectory(cat, "sdmc:/xci",   force_refresh_cache, cb, userdata);
+    scanGamesDirectory(cat, "sdmc:/",      force_refresh_cache, cb, userdata);
+    cat->sd_count = cat->count;
+
+    scanUsbGamesFromState(cat, force_refresh_cache, cb, userdata);
+    cat->usb_count = cat->count - cat->sd_count;
+
+    if (cat->count > 1) {
+        qsort(cat->games, (size_t)cat->count, sizeof(VgcV2GameEntry), compareGamesByTitle);
+    }
+
+    enrichCatalogWithInstalledUpdatesAndDlc(cat);
+    vgcV2RefreshStorageStats(cat);
+
+    if (cat->usb_state_valid && cat->usb_state.has_fat32_usb && !cat->usb_state.has_usable_usb) {
+        setStatus(cat, "USB en FAT32 no compatible (usa NTFS o exFAT)", true);
+    } else {
+        setStatus(cat, "", false);
+    }
+}
+
+bool vgcV2CatalogPollUsbHotplug(VgcV2Catalog *cat, int *selected_idx, VgcV2ProgressCb cb, void *userdata) {
+    if (!cat) return false;
+    uint32_t cur_gen = 0;
+    bool has_usb_file = peekUsbStateGeneration(&cur_gen);
+    if ((has_usb_file == cat->usb_state_valid) && (!has_usb_file || cur_gen == cat->last_usb_gen)) {
+        return false;
+    }
+
+    char prev_path[512] = "";
+    int sel = (selected_idx) ? *selected_idx : 0;
+    if (cat->count > 0 && sel >= 0 && sel < cat->count) {
+        strncpy(prev_path, cat->games[sel].path, sizeof(prev_path) - 1);
+    }
+
+    vgcLog("[XCI-APP-V2][USB] Cambio hot-plug detectado (valid=%d->%d, gen=%u->%u).",
+           cat->usb_state_valid ? 1 : 0, has_usb_file ? 1 : 0, cat->last_usb_gen, cur_gen);
+
+    if (cb) cb("Actualizando dispositivos USB...", userdata);
+    vgcV2CatalogRescan(cat, false, cb, userdata);
+
+    int new_sel = 0;
+    if (prev_path[0]) {
+        for (int i = 0; i < cat->count; i++) {
+            if (strcasecmp(cat->games[i].path, prev_path) == 0) {
+                new_sel = i;
+                break;
+            }
+        }
+    }
+    if (selected_idx) *selected_idx = new_sel;
+    return true;
+}
+
+static bool writeCommandPacketAtomicWithRetry(const VgcV2CommandPacket *pkt) {
+    if (!pkt) return false;
+    const char *tmp_path = "sdmc:/atmosphere/vgc_cmd.tmp";
+    const char *dst_path = "sdmc:/atmosphere/vgc_cmd.bin";
+
+    for (int attempt = 0; attempt < 10; attempt++) {
+        FILE *tf = fopen(tmp_path, "wb");
+        if (tf) {
+            size_t wr = fwrite(pkt, 1, sizeof(*pkt), tf);
+            fflush(tf);
+            fclose(tf);
+            if (wr == sizeof(*pkt)) {
+                remove(dst_path);
+                if (rename(tmp_path, dst_path) == 0) {
+                    return true;
+                }
+            }
+            remove(tmp_path);
+        }
+
+        FILE *cf = fopen(dst_path, "wb");
+        if (cf) {
+            size_t wr = fwrite(pkt, 1, sizeof(*pkt), cf);
+            fflush(cf);
+            fclose(cf);
+            if (wr == sizeof(*pkt)) {
+                return true;
+            }
+        }
+#ifdef __SWITCH__
+        svcSleepThread(25000000ULL); /* 25 ms antes de reintentar */
+#endif
+    }
+    return false;
+}
+
+static bool writeMountedStateAtomicWithRetry(const VgcV2MountedState *st) {
+    if (!st) return false;
+    const char *tmp_path = "sdmc:/atmosphere/vgc_mounted.tmp";
+    const char *dst_path = "sdmc:/atmosphere/vgc_mounted.bin";
+
+    for (int attempt = 0; attempt < 10; attempt++) {
+        FILE *tf = fopen(tmp_path, "wb");
+        if (tf) {
+            size_t wr = fwrite(st, 1, sizeof(*st), tf);
+            fflush(tf);
+            fclose(tf);
+            if (wr == sizeof(*st)) {
+                remove(dst_path);
+                if (rename(tmp_path, dst_path) == 0) {
+                    return true;
+                }
+            }
+            remove(tmp_path);
+        }
+#ifdef __SWITCH__
+        svcSleepThread(25000000ULL);
+#endif
+    }
+    return false;
+}
+
+bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2ProgressCb cb, void *userdata) {
+    if (!cat || !game) return false;
+    const char *path = game->path;
+
+    vgcInitLogging(VGC_UNIFIED_LOG_PATH);
+    vgcLog("[XCI-APP-V2] Usuario presiono (A) Lanzar para cartucho XCI: %s", path);
+
+    if (!game->valid_xci) {
+        char err_msg[180];
+        snprintf(err_msg, sizeof(err_msg), "XCI invalido (err=%d)", game->parse_error);
+        setStatus(cat, err_msg, true);
+        vgcLog("[XCI-APP-V2][WARN] %s", cat->status_msg);
+        return false;
+    }
+
+    VgcContext ctx;
+    VgcResult res = vgcOpen(&ctx, path);
+    if (res != VGC_OK) {
+        char err_buf[160];
+        snprintf(err_buf, sizeof(err_buf), "Error al validar cabecera XCI (%d)", res);
+        setStatus(cat, err_buf, true);
+        vgcLog("[XCI-APP-V2][ERROR] %s", cat->status_msg);
+        return false;
+    }
+
+    uint64_t sec_offset = 0;
+    uint64_t sec_size = 0;
+    res = vgcGetPartitionInfo(&ctx, VGC_PARTITION_SECURE, &sec_offset, &sec_size);
+    if (res != VGC_OK) {
+        setStatus(cat, "No se encontro particion secure en el XCI", true);
+        vgcLog("[XCI-APP-V2][ERROR] %s", cat->status_msg);
+        vgcClose(&ctx);
+        return false;
+    }
+
+    if (cb) cb("Montando cartucho virtual...", userdata);
+
+    uint32_t cached_ncas = vgcCacheMetadataNcas(&ctx);
+    vgcLog("[XCI-APP-V2] Pre-cacheados %u NCAs de metadatos en sdmc:/atmosphere/vgc_cache/", (unsigned)cached_ncas);
+
+    VgcV2MountedState prev_st;
+    bool had_prev = vgcV2ReadMountedState(&prev_st);
+
+    VgcV2MountedState st;
+    memset(&st, 0, sizeof(st));
+    st.magic          = 0x5647434D;
+    st.virtual_handle = (had_prev && (prev_st.virtual_handle & 0xFFFF0000u) == 0x56470000u && prev_st.virtual_handle < 0x5647FFFFu)
+                        ? (prev_st.virtual_handle + 1u) : 0x56474301u;
+    st.secure_offset  = sec_offset;
+    st.secure_size    = sec_size;
+    st.title_id       = (game->title_id != 0) ? game->title_id : game->package_id;
+    snprintf(st.xci_path, sizeof(st.xci_path), "%s", path);
+
+    vgcClose(&ctx);
+    remove("sdmc:/atmosphere/vgc_status.bin");
+
+    bool sysmod_ok = false;
+    {
+        FILE *bf = fopen("sdmc:/atmosphere/vgc_boot_ok.flag", "rb");
+        if (bf) {
+            fclose(bf);
+            sysmod_ok = true;
+        }
+    }
+    if (!sysmod_ok) {
+        /* Respaldo directo solo si el sysmodulo no esta activo */
+        if (had_prev) {
+            remove("sdmc:/atmosphere/vgc_mounted.bin");
+#ifdef __SWITCH__
+            svcSleepThread(1200000000ULL); /* 1.2 s para que ns expulse el cartucho previo */
+#endif
+        }
+        writeMountedStateAtomicWithRetry(&st);
+    }
+
+    VgcV2CommandPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.magic   = 0x56474343;
+    pkt.command = 1;
+    snprintf(pkt.target_path, sizeof(pkt.target_path), "%s", path);
+
+    if (writeCommandPacketAtomicWithRetry(&pkt)) {
+        vgcLog("[XCI-APP-V2] Comando de montaje vgc_cmd.bin enviado al sysmodulo.");
+    } else {
+        vgcLog("[XCI-APP-V2][ERROR] No se pudo escribir vgc_cmd.bin tras 10 intentos");
+    }
+
+    bool confirmed    = false;
+    bool mount_failed = false;
+#ifdef __SWITCH__
+    /* Esperar hasta 8.0 s (160 x 50 ms) para cubrir el handshake limpio de expulsion + apertura USB */
+    for (int i = 0; i < 160; i++) {
+        svcSleepThread(50000000ULL);
+        VgcV2StatusPacket sp;
+        if (readStatusPacket(&sp) && strcasecmp(sp.xci_path, path) == 0) {
+            if (sp.status == 1) {
+                confirmed = true;
+                break;
+            } else if (sp.status == 0) {
+                mount_failed = true;
+                break;
+            }
+        }
+    }
+#endif
+
+    if (mount_failed) {
+        setStatus(cat, "El sysmodulo no pudo montar el archivo XCI.", true);
+        vgcLog("[XCI-APP-V2][ERROR] Sysmodulo reporto error de montaje para '%s'.", path);
+        if (cb) cb(cat->status_msg, userdata);
+        return false;
+    }
+
+    if (confirmed) {
+        setStatus(cat, "Cartucho insertado. Volviendo al Menu Home...", false);
+        vgcLog("[XCI-APP-V2][OK] Sysmodulo confirmo insercion del cartucho virtual.");
+    } else {
+        /* Nunca truncar vgc_mounted.bin si el sysmodulo ya lo escribio para este XCI */
+        VgcV2MountedState cur_st;
+        if (vgcV2ReadMountedState(&cur_st) && strcasecmp(cur_st.xci_path, path) == 0) {
+            vgcLog("[XCI-APP-V2][AVISO] Timeout esperando vgc_status.bin, pero vgc_mounted.bin ya coincide (h=0x%08X, sin sobrescribir).",
+                   (unsigned)cur_st.virtual_handle);
+        } else {
+            if (vgcV2ReadMountedState(&cur_st)) {
+                st.virtual_handle = ((cur_st.virtual_handle & 0xFFFF0000u) == 0x56470000u && cur_st.virtual_handle < 0x5647FFFFu)
+                                    ? (cur_st.virtual_handle + 1u) : 0x56474302u;
+                remove("sdmc:/atmosphere/vgc_mounted.bin");
+#ifdef __SWITCH__
+                svcSleepThread(1200000000ULL);
+#endif
+            }
+            writeMountedStateAtomicWithRetry(&st);
+            vgcLog("[XCI-APP-V2][AVISO] Timeout esperando vgc_status.bin -> vgc_mounted.bin escrito atomicamente (h=0x%08X).",
+                   (unsigned)st.virtual_handle);
+        }
+        setStatus(cat, "Cartucho registrado. Volviendo al Menu Home...", false);
+    }
+    if (cb) cb(cat->status_msg, userdata);
+    return true;
+}
+
+void vgcV2UnmountGame(VgcV2Catalog *cat) {
+    vgcInitLogging(VGC_UNIFIED_LOG_PATH);
+    vgcLog("[XCI-APP-V2] Expulsando cartucho virtual.");
+
+    remove("sdmc:/atmosphere/vgc_status.bin");
+
+    bool sysmod_ok = false;
+    {
+        FILE *bf = fopen("sdmc:/atmosphere/vgc_boot_ok.flag", "rb");
+        if (bf) {
+            fclose(bf);
+            sysmod_ok = true;
+        }
+    }
+
+    VgcV2CommandPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.magic   = 0x56474343;
+    pkt.command = 2;
+
+    if (sysmod_ok && writeCommandPacketAtomicWithRetry(&pkt)) {
+#ifdef __SWITCH__
+        bool ack = false;
+        for (int i = 0; i < 60; i++) {
+            svcSleepThread(50000000ULL);
+            VgcV2StatusPacket sp;
+            if (readStatusPacket(&sp) && sp.status == 2) {
+                ack = true;
+                break;
+            }
+        }
+        if (!ack) {
+            remove("sdmc:/atmosphere/vgc_mounted.bin");
+        }
+#endif
+    } else {
+        remove("sdmc:/atmosphere/vgc_mounted.bin");
+        writeCommandPacketAtomicWithRetry(&pkt);
+    }
+
+    setStatus(cat, "Cartucho virtual expulsado", false);
+}
+
+void vgcV2ReturnToHomeClean(void) {
+#ifdef __SWITCH__
+    AppletType at = appletGetAppletType();
+    Result hrc = appletPerformSystemButtonPressingIfInFocus(AppletSystemButtonType_HomeButtonShortPressing);
+    Result erc = 0;
+    if (R_FAILED(hrc) && at == AppletType_LibraryApplet) {
+        erc = appletRequestExitToSelf();
+    }
+    vgcLog("[XCI-APP-V2] Regreso limpio al Menu Home: AppletType=%d, HomeBtn_rc=0x%X, ExitSelf_rc=0x%X",
+           (int)at, hrc, erc);
+
+    bool exit_signaled = false;
+    for (int w = 0; w < 60; w++) {
+        if (!appletMainLoop()) {
+            exit_signaled = true;
+            break;
+        }
+        if (w == 20 && at == AppletType_LibraryApplet && R_SUCCEEDED(hrc)) {
+            erc = appletRequestExitToSelf();
+            vgcLog("[XCI-APP-V2] Solicitud adicional appletRequestExitToSelf() -> rc=0x%X", erc);
+        }
+        svcSleepThread(20000000ULL);
+    }
+    vgcLog("[XCI-APP-V2] Fin espera de transicion Home (exit_signaled=%d).", exit_signaled ? 1 : 0);
+    if (envHasNextLoad()) {
+        envSetNextLoad("", "");
+    }
+#endif
+}

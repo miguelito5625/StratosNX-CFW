@@ -1,0 +1,1067 @@
+========================================================================
+[2026-11-23 21:26:43] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
+[2026-11-23 21:26:58.155][UDP][192.168.1.18:56484] [SELF-TEST] Servidor receptor VGC UDP 192.168.1.18:5620 operativo
+[2026-11-23 21:32:12.381][UDP][192.168.1.24:47346]  'SYSMODULO XCI LOADER OK'
+[2026-11-23 21:32:12.381][UDP][192.168.1.24:47346] [VGC-LOG][346410000] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 21:32:12.381][UDP][192.168.1.24:47346] [VGC-LOG][483321245] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 21:32:12.381][UDP][192.168.1.24:47346] [VGC-LOG][665174983] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-23 21:32:24.423][UDP][192.168.1.24:47346] [VGC-LOG][893858751] [XCI-APP] Aplicacion StarDust XCI Loader iniciada por el usuario.
+[2026-11-23 21:32:24.423][UDP][192.168.1.24:47346] [VGC-LOG][894604058] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][922616922] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][923928184] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][924560446] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][924848114] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][924960024] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][925442414] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][926190801] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][927709645] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][927925089] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 21:32:29.698][UDP][192.168.1.24:47346] [VGC-LOG][928304999]   Handle: 0x564
+[2026-11-23 21:32:29.699][UDP][192.168.1.24:47346] 74301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-23 21:32:29.699][UDP][192.168.1.24:47346] [VGC-LOG][928500633]   Title ID: 0xF0769461A3D283CB | Nombre: Harvest Moon Home Sweet Home Special Edition
+[2026-11-23 21:32:29.699][UDP][192.168.1.24:47346] [VGC-LOG][928830334] [SYSMODULE][OSD] Banner en pantalla activo: 'CARTUCHO XCI MONTADO OK' | 'Harvest Moon Home Sweet Home Special Edition'
+[2026-11-23 21:32:44.502][UDP][192.168.1.24:47346] [VGC-LOG][1280496831] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Chicken Run Eggstraction.xci
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1285127494] [VGC-CACHE] NCA de metadatos cacheado: 51bb06e8741005f74cf605795be23137.nca (1293824 bytes)
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1285798448] [VGC-CACHE] NCA de metadatos cacheado: e2a7d6dab4c711b10a79300b5d895b37.nca (154624 bytes)
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1286225672] [VGC-CACHE] NCA de metadatos cacheado: 39f200de06719036769ee4e167b117d2.cnmt.nca (3584 bytes)
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1286341737] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1286713934] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1287352811] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Chicken Run Eggstraction.xci
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1287471519] [SYSMODULE] Desmontando cartucho virtual previo...
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1288581378] [SYSMODULE][HARDWARE] GPIO 15 establecido en HIGH/INPUT (Card Detect inactivo).
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1295795014] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][1296061145] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 21:32:48.736][UDP][192.168.1.24:47346] [VGC-LOG][12965
+[2026-11-23 21:32:48.737][UDP][192.168.1.24:47346] 26695]   Handle: 0x56474301 | Secure Offset: 0x17018000 | Size: 1246243328 bytes
+[2026-11-23 21:32:48.737][UDP][192.168.1.24:47346] [VGC-LOG][1296641960]   Title ID: 0xC9A01BD01EF4A90A | Nombre: Chicken Run Eggstraction
+[2026-11-23 21:32:48.737][UDP][192.168.1.24:47346] [VGC-LOG][1296928063] [SYSMODULE][OSD] Banner en pantalla activo: 'CARTUCHO XCI MONTADO OK' | 'Chicken Run Eggstraction'
+========================================================================
+[2026-11-23 21:40:57] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
+[2026-11-23 21:40:58.045][UDP][192.168.1.18:54656] [SELF-TEST] Ventana CMD visible activa en 192.168.1.18:5620
+========================================================================
+[2026-11-23 21:42:10] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
+[2026-11-23 21:43:07.597][UDP][192.168.1.24:57368] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-23 21:43:07.597][UDP][192.168.1.24:57368] [VGC-LOG][339895424] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 21:43:07.597][UDP][192.168.1.24:57368] [VGC-LOG][475849876] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 21:43:07.597][UDP][192.168.1.24:57368] [VGC-LOG][537244161] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-23 21:43:29.336][UDP][192.168.1.24:57368] [VGC-LOG][954486092] [XCI-APP] Aplicacion StarDust XCI Loader iniciada por el usuario.
+[2026-11-23 21:43:29.336][UDP][192.168.1.24:57368] [VGC-LOG][955234821] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-23 21:43:33.181][UDP][192.168.1.24:57368] [VGC-LOG][1028218808] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1029687538] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1030332866] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1030774063] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1030884942] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1031230894] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1031626232] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1033158934] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1033385854] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1033492030]   Handle: 0x56474301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-23 21:43:37.044][UDP][192.168.1.24:57368] [VGC-LOG][1033592054]   Title ID: 0xF0769461A3D283CB | Nombre: Harvest Moon
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368]  Home Sweet Home Special Edition
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [VGC-LOG][1033795052] [SYSMODULE][OSD] Banner en pantalla activo: 'CARTUCHO XCI MONTADO OK' | 'Harvest Moon Home Sweet Home Special Edition'
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci') -> senalizando ns/ncm
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:37.046][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperato
+[2026-11-23 21:43:37.047][UDP][192.168.1.24:57368] r (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.047][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:37.047][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.047][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:37.867][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:37.867][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:38.883][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:38.883][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:39.896][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:39.896][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:40.935][UDP][192.168.1.24:57368] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 21:43:40.935][UDP][192.168.1.24:57368] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 21:43:42.345][UDP][192.168.1.24:57368] [VGC-LOG][1202007825] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-23 21:43:42.345][UDP][192.168.1.24:57368] [VGC-LOG][1202126999] [XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=1).
+[2026-11-23 22:04:15.529][UDP][192.168.1.24:54921] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-23 22:04:15.529][UDP][192.168.1.24:54921] [VGC-LOG][342912573] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 22:04:15.529][UDP][192.168.1.24:54921] [VGC-LOG][479152657] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 22:04:15.529][UDP][192.168.1.24:54921] [VGC-LOG][540694866] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-23 22:04:34.463][UDP][192.168.1.24:54921] [VGC-LOG][902203493] [XCI-APP] Aplicacion StarDust XCI Loader iniciada por el usuario.
+[2026-11-23 22:04:34.463][UDP][192.168.1.24:54921] [VGC-LOG][902938123] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1050184619] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1051852365] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1052622678] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1052909419] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1053034274] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1053493558] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [VGC-LOG][1054105696] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci') -> senalizando ns/ncm
+[2026-11-23 22:04:46.015][UDP][192.168.1.24:54921] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] 010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [VGC-LOG][1055988164] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [VGC-LOG][1056140166]   Handle: 0x56474301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [VGC-LOG][1056319715]   Title ID: 0xF0769461A3D283CB | Nombre: Harvest Moon Home Sweet Home Special Edition
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [VGC-LOG][1056614781] [SYSMODULE][OSD] Banner en pantalla activo: 'CARTUCHO XCI MONTADO OK' | 'Harvest Moon Home Sweet Home Special Edition'
+[2026-11-23 22:04:46.017][UDP][192.168.1.24:54921] [mitm]
+[2026-11-23 22:04:46.018][UDP][192.168.1.24:54921]  fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:04:46.018][UDP][192.168.1.24:54921] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:04:46.018][UDP][192.168.1.24:54921] [VGC-LOG][1113839957] [XCI-APP][OK] Sysmodulo confirmo insercion de cartucho virtual y GPIO 15 LOW.
+[2026-11-23 22:04:46.018][UDP][192.168.1.24:54921] [VGC-LOG][1121914614] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-23 22:04:46.018][UDP][192.168.1.24:54921] [VGC-LOG][1122030547] [XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=1).
+[2026-11-23 22:16:29.187][UDP][192.168.1.24:51999] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-23 22:16:29.187][UDP][192.168.1.24:51999] [VGC-LOG][352711967] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 22:16:29.187][UDP][192.168.1.24:51999] [VGC-LOG][489233352] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 22:16:29.187][UDP][192.168.1.24:51999] [VGC-LOG][542731558] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-23 22:16:37.463][UDP][192.168.1.24:51999] [VGC-LOG][701263925] [XCI-APP] Aplicacion StarDust XCI Loader iniciada por el usuario.
+[2026-11-23 22:16:37.463][UDP][192.168.1.24:51999] [VGC-LOG][701978065] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-23 22:16:38.480][UDP][192.168.1.24:51999] [VGC-LOG][720775052] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:16:38.480][UDP][192.168.1.24:51999] [VGC-LOG][722175955] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][722884094] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][723173092] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][723406026] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][723749039] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][724578865] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][726092410] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][726382020] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [VGC-LOG][726669072]   Handle: 0x56474301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:42.363][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 202 GetGameCardH
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] andle -> 0x56474301
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:42.365][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:16:43.177][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:43.177][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:16:44.195][UDP][192.168.1.24:51999] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:16:44.195][UDP][192.168.1.24:51999] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:16:45.009][UDP][192.168.1.24:51999] [VGC-LOG][846790521] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-23 22:16:45.009][UDP][192.168.1.24:51999] [VGC-LOG][846933953] [XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=1).
+[2026-11-23 22:26:17.732][UDP][192.168.1.24:43039] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-23 22:26:17.732][UDP][192.168.1.24:43039] [VGC-LOG][395382269] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 22:26:17.732][UDP][192.168.1.24:43039] [VGC-LOG][531295584] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 22:26:17.732][UDP][192.168.1.24:43039] [VGC-LOG][588857749] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-23 22:26:27.928][UDP][192.168.1.24:43039] [VGC-LOG][782512591] [XCI-APP] Aplicacion StarDust XCI Loader iniciada por el usuario.
+[2026-11-23 22:26:27.928][UDP][192.168.1.24:43039] [VGC-LOG][783542848] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-23 22:26:28.747][UDP][192.168.1.24:43039] [VGC-LOG][800457398] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][802208873] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][802871520] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][803305517] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][803407261] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][803883387] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][804317309] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][805718894] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][806018246] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][806453446]   Handle: 0x56474301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-23 22:26:32.595][UDP][192.168.1.24:43039] [VGC-LOG][806650201]   Title ID: 0xF0769461A3D283CB | Nombre: Harvest Moon Home Swee
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] t Home Special Edition
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [VGC-LOG][806852086] [SYSMODULE][OSD] Banner en pantalla activo: 'CARTUCHO XCI MONTADO OK' | 'Harvest Moon Home Sweet Home Special Edition'
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci') -> senalizando ns/ncm
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:32.596][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente 
+[2026-11-23 22:26:32.597][UDP][192.168.1.24:43039] program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:32.597][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:32.597][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:32.597][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:33.627][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:33.627][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:34.432][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:34.432][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:35.448][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:35.448][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:36.467][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:36.467][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:37.493][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:37.493][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:38.503][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:38.503][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:39.522][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:39.522][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:40.541][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:40.541][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:41.569][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:41.569][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:42.581][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:42.581][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:43.599][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:43.599][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:44.617][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:44.617][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:45.433][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:45.433][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:46.470][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:46.470][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:47.471][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:47.471][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:48.502][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:48.502][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:49.506][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:49.506][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:50.525][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:50.525][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:51.546][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:51.546][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:52.578][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:52.578][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:53.582][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:53.582][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:54.610][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:54.610][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:55.626][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:55.626][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:56.433][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:56.433][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:57.448][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:57.448][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:58.468][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:58.468][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:26:59.493][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:26:59.493][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:00.505][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:00.505][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:01.526][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:01.526][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:02.547][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:02.547][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:03.566][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:03.566][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:04.583][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:04.583][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:05.603][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:05.603][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:06.628][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:06.628][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:07.437][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:07.437][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:08.469][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:08.469][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:09.480][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:09.480][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:10.491][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:10.491][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:11.508][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:11.508][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:12.528][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:12.528][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:13.561][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:13.561][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:14.594][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:14.594][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:15.599][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:15.599][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:16.619][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:16.619][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:17.636][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:17.636][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:18.452][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:18.452][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:19.483][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:19.483][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:20.486][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:20.486][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:21.506][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:21.506][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:22.533][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:22.533][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:23.545][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:23.545][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:24.565][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:24.565][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:25.584][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:25.584][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:26.604][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:26.604][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:27.621][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:27.621][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:28.437][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:28.437][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:29.455][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:29.455][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:30.484][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:30.484][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:31.506][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:31.506][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:32.511][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:32.511][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:33.555][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:33.555][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:34.547][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:34.547][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:35.573][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:35.573][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:36.586][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:36.586][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:37.605][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:37.605][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:38.632][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:38.632][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:39.443][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:39.443][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:40.460][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:40.460][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:41.496][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:41.496][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:42.505][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:42.505][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:43.529][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:43.529][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:44.543][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:44.543][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:45.564][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:45.564][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:46.582][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:46.582][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:47.597][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:47.597][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:48.613][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:48.613][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:49.450][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:49.450][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:50.456][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:50.456][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:51.469][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:51.469][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:52.484][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:52.484][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:53.505][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:53.505][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:54.525][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:54.525][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:55.543][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:55.543][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:56.560][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:56.560][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:57.579][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:57.579][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:58.597][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:58.597][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:27:59.621][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:27:59.621][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:00.639][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:00.639][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:01.452][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:01.452][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:02.473][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:02.473][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:03.491][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:03.491][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:04.515][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:04.515][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:05.529][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:05.529][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:06.545][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:06.545][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:07.563][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:07.563][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:08.588][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:08.588][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:09.612][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:09.612][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:10.632][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:10.632][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:11.456][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:11.456][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:28:12.493][UDP][192.168.1.24:43039] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:28:12.493][UDP][192.168.1.24:43039] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:38:26.681][UDP][192.168.1.24:34079] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-23 22:38:26.681][UDP][192.168.1.24:34079] [VGC-LOG][351974495] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 22:38:26.681][UDP][192.168.1.24:34079] [VGC-LOG][487918702] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 22:38:26.681][UDP][192.168.1.24:34079] [VGC-LOG][545931029] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-23 22:38:36.662][UDP][192.168.1.24:34079] [VGC-LOG][738342846] [XCI-APP] Aplicacion StarDust XCI Loader iniciada por el usuario.
+[2026-11-23 22:38:36.854][UDP][192.168.1.24:34079] [VGC-LOG][739151782] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][794444112] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][795822376] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][796523131] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][796818901] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][797051326] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][797423323] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][798163513] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][799668587] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][799895770] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-23 22:38:43.555][UDP][192.168.1.24:34079] [VGC-LOG][799995951]   Handle: 0x564
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] 74301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [VGC-LOG][800183320]   Title ID: 0xF0769461A3D283CB | Nombre: Harvest Moon Home Sweet Home Special Edition
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [VGC-LOG][855683231] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-23 22:38:43.556][UDP][192.168.1.24:34079] [VGC-LOG][855783525] [XCI-APP] Cerrando aplicacion StarDu
+[2026-11-23 22:38:43.557][UDP][192.168.1.24:34079] st XCI Loader (return_to_home=1).
+========================================================================
+[2026-11-23 23:05:46] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
+[2026-11-23 23:11:40.179][UDP][192.168.1.24:56465] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-23 23:11:40.179][UDP][192.168.1.24:56465] [VGC-LOG][356130104] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-23 23:11:40.179][UDP][192.168.1.24:56465] [VGC-LOG][492020967] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-23 23:11:40.179][UDP][192.168.1.24:56465] [VGC-LOG][545484336] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+========================================================================
+[2026-11-24 09:58:59] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
+[2026-11-24 09:59:21.701][UDP][192.168.1.24:34776] ento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-24 09:59:21.701][UDP][192.168.1.24:34776] [VGC-LOG][411770879] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-24 09:59:21.701][UDP][192.168.1.24:34776] [VGC-LOG][548039166] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-24 09:59:21.701][UDP][192.168.1.24:34776] [VGC-LOG][566768102] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [VGC-LOG][756162468] [XCI-APP] Aplicacion grafica StarDust XCI Loader v2.5 iniciada por el usuario.
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [VGC-LOG][758361027] [XCI-APP][META] Probe 94711980b86eb848d0fb5c5eb726b19a.nca: fsGetProgramId=0x0 (0x01003DD022640000), ControlMount=0x0
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:31.850][UDP][192.168.1.24:34776] [mit
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] m] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01003DD022640000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x0000000000000000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [VGC-LOG][760315004] [XCI-APP][META] Probe 7f15744455a2ebf7fdabcdfd56740277.nca: fsGetProgramId=0x0 (0x01003DD022640000), ControlMount=0x2EE002
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:31.852][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgram
+[2026-11-24 09:59:31.853][UDP][192.168.1.24:34776] Id(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [VGC-LOG][766630918] [XCI-APP][META] Probe 51bb06e8741005f74cf605795be23137.nca: fsGetProgramId=0x0 (0x01001CD02327C000), ControlMount=0x0
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:32.272][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca')
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776]  -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01001CD02327C000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x0000000000000000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [VGC-LOG][768161378] [XCI-APP][META] Probe e2a7d6dab4c711b10a79300b5d895b37.nca: fsGetProgramId=0x0 (0x01001CD02327C000), ControlMount=0x2EE002
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01001CD0
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] 2327C000 (VGC-NATIVE)
+[2026-11-24 09:59:32.274][UDP][192.168.1.24:34776] [VGC-LOG][769187477] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-24 09:59:35.933][UDP][192.168.1.24:34776] [VGC-LOG][839691061] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Chicken Run Eggstraction.xci
+[2026-11-24 09:59:36.142][UDP][192.168.1.24:34776] [VGC-LOG][844375948] [VGC-CACHE] NCA de metadatos cacheado: 51bb06e8741005f74cf605795be23137.nca (1293824 bytes)
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [VGC-LOG][845155942] [VGC-CACHE] NCA de metadatos cacheado: e2a7d6dab4c711b10a79300b5d895b37.nca (154624 bytes)
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [VGC-LOG][845461673] [VGC-CACHE] NCA de metadatos cacheado: 39f200de06719036769ee4e167b117d2.cnmt.nca (3584 bytes)
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [VGC-LOG][845574882] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [VGC-LOG][846031990] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [VGC-LOG][846692375] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Chicken Run Eggstraction.xci
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Chicken Run Eggstraction.xci') -> senalizando ns/ncm
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG] ShouldMitm registrados (33):
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000009 allow=1
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000008 allow=0
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000000D allow=0
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000042 allow=0
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000001F allow=1
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000012 allow=0
+[2026-11-24 09:59:40.029][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000024 allow=
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] 0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000031 allow=1
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000002E allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000022 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000002B allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000034 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000013 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000037 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x420000000000000B allow=1
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000045 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x4200000000000562 allow=1
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000002D allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000050 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000033 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000000F allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000001E allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000039 allow=1
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000000C allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000025 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000003E allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000002F allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000023 allow=0
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000001000 allow=1
+[2026-11-24 09:59:40.031][UDP][192.168.1.24:34776] [mitm][DIA
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] G]   pid=0x010000000000100C allow=1
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x0100000000000020 allow=1
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x010000000000000E allow=1
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm][DIAG]   pid=0x050000BADDAD0000 allow=1
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 09:59:40.032][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> Vir
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] tualDeviceOperator
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 220 GetGameCardCompatibilityType(handle=0x56474301) -> 0
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 205 GetGameCardAttribute(handle=0x56474301) -> 0
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x4A482A00
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.035][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] 
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 218 GetGameCardDeviceId(size=16)
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 206 GetGameCardDeviceCertificate(handle=0x56474301, size=1024)
+[2026-11-24 09:59:40.235][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) 
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] -> VirtualDeviceOperator
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm] Sesion fsp-srv aceptada para program_id=0x0100000000000002
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [ncm][DIAG] EnsureFreshFspService OK (obj_id=128)
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x0100000000000002) -> VirtualDeviceOperator
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [ncm][DIAG] GetGameCardHandleViaFreshFsp cmd202 rc=0x0 handle=0x56474301
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x0100000000000002, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x4A482A00
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [ncm][DIAG] MountGameCardPartitionViaFreshFsp cmd31(h=0x56474301, p=2) rc=0x0
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 09:59:40.237][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/39f200
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] de06719036769ee4e167b117d2.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/39f200de06719036769ee4e167b117d2.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.238][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fst
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] ype=0)
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [VGC-LOG][857142864] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [VGC-LOG][857305482] [XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=1).
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [VGC-LOG][857631984] [XCI-APP] Regreso limpio al Menu Home: AppletType=0, HomeBtn_rc=0x0, ExitSelf_rc=0x0
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:40.240][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] (cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.447][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://
+[2026-11-24 09:59:40.449][UDP][192.168.1.24:34776] 51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:40.449][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:40.449][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:40.449][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:43.932][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:43.932][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 09:59:43.932][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x4A482A00
+[2026-11-24 09:59:45.561][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 09:59:45.561][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 09:59:45.561][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x4A482A00
+[2026-11-24 09:59:48.024][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=83
+[2026-11-24 09:59:48.024][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=67
+[2026-11-24 09:59:48.024][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=57
+[2026-11-24 09:59:48.024][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=57
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:48.638][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e87410
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] 05f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51bb06e8741005f74cf605795be23137.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 09:59:48.639][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51bb06e8741005f74cf605795be23137.nca', pid=0x01001CD02327C000, type=3
+[2026-11-24 09:59:48.640][UDP][192.168.1.24:34776] ) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.047][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x01000000000
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] 00002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm] fsp-srv 610 GetRightsId(cli=0x0100000000000002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' (proxy_type=2, idx=2, fstype=1)
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca', pid=0x01001CD02327C000, type=2) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.049][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 pi
+[2026-11-24 09:59:49.050][UDP][192.168.1.24:34776] d=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 09:59:49.050][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.050][UDP][192.168.1.24:34776] [mitm] fsp-srv 610 GetRightsId(cli=0x0100000000000002, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 09:59:49.050][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' pid=0x01001CD02327C000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 09:59:49.050][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca' (proxy_type=2, idx=2, fstype=1)
+[2026-11-24 09:59:49.050][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://38b696d5d48ff5bd02cb9f9437e473bb.nca', pid=0x01001CD02327C000, type=2) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:07.197][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=83
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [VGC-LOG][1537001378] [XCI-APP] Aplicacion grafica StarDust XCI Loader v2.5 iniciada por el usuario.
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:12.336][UDP][192.168.1.24:34776] [VGC-LOG][1539140380] [XCI-APP][META] Probe 94711980b86eb848d0fb5c5eb726b19a.nca: fsGetProgramId=0x0 (0x01003DD022640000), ControlMount=0x0
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01003DD022640000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x0000000000000000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [VGC-LOG][1540672751] [XCI-APP][META] Probe 7f15744455a2ebf7fdabcdfd56740277.nca: fsGetProgramId=0x0 (0x01003DD022640000), ControlMount=0x2EE002
+[2026-11-24 10:00:12.546][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@
+[2026-11-24 10:00:12.548][UDP][192.168.1.24:34776] Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.548][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [VGC-LOG][1546253818] [XCI-APP][META] Probe 51bb06e8741005f74cf605795be23137.nca: fsGetProgramId=0x0 (0x01001CD02327C000), ControlMount=0x0
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.970][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca'
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] ) -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01001CD02327C000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x0000000000000000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [VGC-LOG][1547919352] [XCI-APP][META] Probe e2a7d6dab4c711b10a79300b5d895b37.nca: fsGetProgramId=0x0 (0x01001CD02327C000), ControlMount=0x2EE002
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:12.972][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01001C
+[2026-11-24 10:00:12.973][UDP][192.168.1.24:34776] D02327C000 (VGC-NATIVE)
+[2026-11-24 10:00:12.973][UDP][192.168.1.24:34776] [VGC-LOG][1549007595] [XCI-APP] Escaneo completado: 2 archivos XCI encontrados en la microSD.
+[2026-11-24 10:00:14.386][UDP][192.168.1.24:34776] [VGC-LOG][1576842168] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-24 10:00:14.386][UDP][192.168.1.24:34776] [VGC-LOG][1578474281] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1579353276] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1579645124] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1579758518] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1580286431] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci') -> senalizando ns/ncm
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1580977589] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1581266701] [SYSMODULE] Desmontando cartucho virtual previo...
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [VGC-LOG][1582434021] [SYSMODULE][HARDWARE] GPIO 15 establecido en HIGH/INPUT (Card Detect inactivo).
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=0, xci='(vacio)') -> senalizando ns/ncm
+[2026-11-24 10:00:18.616][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776]  (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [VGC-LOG][1589593011] [SYSMODULE][HARDWARE] GPIO 15 pulsado y establecido en LOW (Card Detect activo en consola).
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [VGC-LOG][1589968754] [SYSMODULE][EXITO] Cartucho virtual montado con exito!
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [VGC-LOG][1590075517]   Handle: 0x56474301 | Secure Offset: 0x17018000 | Size: 1089066496 bytes
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [VGC-LOG][1590360857]   Title ID: 0xF0769461A3D283CB | Nombre: Harvest Moon Home Sweet Home Special Edition
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [VGC-LOG][1590688603] [SYSMODULE][OSD] Banner en pantalla activo: 'CARTUCHO XCI MONTADO OK' | 'Harvest Moon Home Sweet Home Special Edition'
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci') -> senalizando ns/ncm
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.618][UDP][192.168.1.24:34776] [mit
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] m] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 220 GetGameCardCompatibilityType(handle=0x56474301) -> 0
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.619][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] 536) -> flags=0x00 flags2=0x00
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 205 GetGameCardAttribute(handle=0x56474301) -> 0
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x40E9D600
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:00:18.622][UDP][192.168.1.24:34776] [mitm] fsp-srv 10
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776]  OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 218 GetGameCardDeviceId(size=16)
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 206 GetGameCardDeviceCertificate(handle=0x56474301, size=1024)
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x0100000000000002) -> VirtualDeviceOperator
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [ncm][DIAG] GetGameCardHandleViaFreshFsp cmd202 rc=0x0 handle=0x56474301
+[2026-11-24 10:00:18.830][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x0100000000000002, handle=0
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x40E9D600
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [ncm][DIAG] MountGameCardPartitionViaFreshFsp cmd31(h=0x56474301, p=2) rc=0x0
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:18.831][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://947
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] 11980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [VGC-LOG][1598571173] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [VGC-LOG][1598701871] [XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=1).
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [VGC-LOG][1599018589] [XCI-APP] Regreso limpio al Menu Home: AppletType=0, HomeBtn_rc=0x0, ExitSelf_rc=0x0
+[2026-11-24 10:00:18.832][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x0
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] 1003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:18.833][UDP][192.168.1.24:34776] [mitm][
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:19.034][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:20.688][UDP][192.168.1.24:34776] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:00:20.688][UDP][192.168.1.24:34776] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:00:20.688][UDP][192.168.1.24:34776] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x40E9D600
+[2026-11-24 10:00:22.918][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=83
+[2026-11-24 10:00:22.918][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=67
+[2026-11-24 10:00:22.918][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=57
+[2026-11-24 10:00:22.918][UDP][192.168.1.24:34776] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=57
+[2026-11-24 10:00:23.326][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.326][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.326][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:23.550][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb
+[2026-11-24 10:00:23.552][UDP][192.168.1.24:34776] 848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.552][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.552][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.552][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:00:23.552][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.740][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x01000000000
+[2026-11-24 10:00:23.742][UDP][192.168.1.24:34776] 00002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm] fsp-srv 610 GetRightsId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=2, idx=2, fstype=1)
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=2) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:00:23.954][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca
+[2026-11-24 10:00:23.956][UDP][192.168.1.24:34776] ' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.956][UDP][192.168.1.24:34776] [mitm] fsp-srv 610 GetRightsId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:00:23.956][UDP][192.168.1.24:34776] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:00:23.956][UDP][192.168.1.24:34776] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=2, idx=2, fstype=1)
+[2026-11-24 10:00:23.956][UDP][192.168.1.24:34776] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=2) -> rc=0x0 (VGC-NATIVE)
+========================================================================
+[2026-11-24 10:00:56] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
+[2026-11-24 10:34:11.465][UDP][192.168.1.24:11695] [VGC-LOG][344483168] [BOOT][OSD] Mostrando banner en pantalla (intento 1): 'SYSMODULO XCI LOADER OK'
+[2026-11-24 10:34:11.465][UDP][192.168.1.24:11695] [VGC-LOG][344743118] [SYSMODULE][OSD] Banner en pantalla activo: 'SYSMODULO XCI LOADER OK' | 'STARDUST CFW - VIRTUAL GAMECARD LISTO'
+[2026-11-24 10:34:11.465][UDP][192.168.1.24:11695] [VGC-LOG][480502428] [BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.
+[2026-11-24 10:34:11.465][UDP][192.168.1.24:11695] [VGC-LOG][545780497] [NETLOG] Transmision Wi-Fi en tiempo real activa hacia 192.168.1.18:5620 (IP Switch=192.168.1.24).
+[2026-11-24 10:34:18.120][UDP][192.168.1.24:11695] [VGC-LOG][674085090] [XCI-APP] Aplicacion grafica StarDust XCI Loader v2.5 iniciada por el usuario.
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [VGC-LOG][676252934] [XCI-APP][META] Probe 94711980b86eb848d0fb5c5eb726b19a.nca: fsGetProgramId=0x0 (0x01003DD022640000), ControlMount=0x0
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.330][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca')
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695]  -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01003DD022640000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x0000000000000000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [VGC-LOG][677789383] [XCI-APP][META] Probe 7f15744455a2ebf7fdabcdfd56740277.nca: fsGetProgramId=0x0 (0x01003DD022640000), ControlMount=0x2EE002
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.336][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01003DD0
+[2026-11-24 10:34:18.337][UDP][192.168.1.24:11695] 22640000 (VGC-NATIVE)
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01001CD02327C000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [VGC-LOG][684127678] [XCI-APP][META] Probe 51bb06e8741005f74cf605795be23137.nca: fsGetProgramId=0x0 (0x01001CD02327C000), ControlMount=0x0
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.764][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca')
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695]  -> rc=0x0 pid=0x01001CD02327C000 (VGC-NATIVE)
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x01001CD02327C000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=3 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca', pid=0x0000000000000000, type=3) -> rc=0x2EE002 (VGC-NATIVE)
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [VGC-LOG][686347359] [XCI-APP][META] Probe e2a7d6dab4c711b10a79300b5d895b37.nca: fsGetProgramId=0x0 (0x01001CD02327C000), ControlMount=0x2EE002
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca' pid=0x01001CD02327C000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:18.767][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x050000BADDAD0000, '@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca') -> rc=0x0 pid=0x01001CD0
+[2026-11-24 10:34:18.769][UDP][192.168.1.24:11695] 2327C000 (VGC-NATIVE)
+[2026-11-24 10:34:21.003][UDP][192.168.1.24:11695] [VGC-LOG][729394541] [XCI-APP] Usuario presiono Boton A para montar cartucho XCI: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [VGC-LOG][731033106] [VGC-CACHE] NCA de metadatos cacheado: 94711980b86eb848d0fb5c5eb726b19a.nca (204288 bytes)
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [VGC-LOG][731690341] [VGC-CACHE] NCA de metadatos cacheado: 7f15744455a2ebf7fdabcdfd56740277.nca (157696 bytes)
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [VGC-LOG][731979715] [VGC-CACHE] NCA de metadatos cacheado: 425265819d8714c6a86519fc2e20793b.cnmt.nca (3584 bytes)
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [VGC-LOG][732091516] [XCI-APP] Pre-cacheados 3 archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [VGC-LOG][732570684] [XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [VGC-LOG][732993876] [SYSMODULE] Recibida peticion de montaje para: sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [mitm] GameCardDetectionEventNotifier: cambio detectado (mounted=1, xci='sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci') -> senalizando ns/ncm
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [mitm][DIAG] ShouldMitm registrados (33):
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000009 allow=1
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000008 allow=0
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000000D allow=0
+[2026-11-24 10:34:24.899][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] 0000042 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000001F allow=1
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000012 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000024 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000031 allow=1
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000002E allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000022 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000002B allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000034 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000013 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000037 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x420000000000000B allow=1
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000045 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x4200000000000562 allow=1
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000002D allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000050 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000033 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000000F allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000001E allow=1
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000039 allow=1
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000000C allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000025 allow=0
+[2026-11-24 10:34:24.900][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000003E allo
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] w=0
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000002F allow=0
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000023 allow=0
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000001000 allow=1
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000100C allow=1
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x0100000000000020 allow=1
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x010000000000000E allow=1
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm][DIAG]   pid=0x050000BADDAD0000 allow=1
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 200 IsGameCardInserted -> true
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 203 GetGameCardUpdatePartitionInfo(handle=0x56474301)
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 10:34:24.902][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDevice
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] Operator
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 220 GetGameCardCompatibilityType(handle=0x56474301) -> 0
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 205 GetGameCardAttribute(handle=0x56474301) -> 0
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x40E9D600
+[2026-11-24 10:34:24.905][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x0100
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] 3DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 218 GetGameCardDeviceId(size=16)
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:25.104][UDP][192.168.1.24:11695] [mitm] IDevi
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] ceOperator 206 GetGameCardDeviceCertificate(handle=0x56474301, size=1024)
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 222 GetGameCardCardHeader(handle=0x56474301, size=1536) -> flags=0x00 flags2=0x00
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm] Sesion fsp-srv aceptada para program_id=0x0100000000000002
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [ncm][DIAG] EnsureFreshFspService OK (obj_id=94)
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x0100000000000002) -> VirtualDeviceOperator
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [ncm][DIAG] GetGameCardHandleViaFreshFsp cmd202 rc=0x0 handle=0x56474301
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x0100000000000002, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x40E9D600
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [ncm][DIAG] MountGameCardPartitionViaFreshFsp cmd31(h=0x56474301, p=2) rc=0x0
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.105][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301:/42526581
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] 9d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' pid=0x01003DD022640000 ct=1 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca' (proxy_type=5, idx=0, fstype=1)
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301:/425265819d8714c6a86519fc2e20793b.cnmt.nca', pid=0x0000000000000000, type=5) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:25.107][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' p
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] id=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [VGC-LOG][743508687] [XCI-APP] Regresando automaticamente al Menu Home tras montar el XCI.
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [VGC-LOG][743671482] [XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=1).
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [VGC-LOG][743846577] [XCI-APP] Regreso limpio al Menu Home: AppletType=0, HomeBtn_rc=0x0, ExitSelf_rc=0x0
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:25.109][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kid
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] x=0
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:25.312][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:26.539][UDP][192.168.1.24:11695] [mitm] fsp-srv 400 OpenDeviceOperator (cliente program_id=0x010000000000001F) -> VirtualDeviceOperator
+[2026-11-24 10:34:26.539][UDP][192.168.1.24:11695] [mitm] IDeviceOperator 202 GetGameCardHandle -> 0x56474301
+[2026-11-24 10:34:26.539][UDP][192.168.1.24:11695] [mitm] fsp-srv 31 OpenGameCardFileSystem(cli=0x010000000000001F, handle=0x56474301, part=2 'secure') found=1 off=0x17018000 sz=0x40E9D600
+[2026-11-24 10:34:26.959][UDP][192.168.1.24:11695] [mitm][NCA] Indice XCI construido: 4 NCAs en 'sdmc:/games/Harvest Moon Home Sweet Home Special Edition.xci'
+[2026-11-24 10:34:27.166][UDP][192.168.1.24:11695] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=80
+[2026-11-24 10:34:27.166][UDP][192.168.1.24:11695] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=80
+[2026-11-24 10:34:28.798][UDP][192.168.1.24:11695] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=83
+[2026-11-24 10:34:28.798][UDP][192.168.1.24:11695] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=67
+[2026-11-24 10:34:28.798][UDP][192.168.1.24:11695] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=57
+[2026-11-24 10:34:28.798][UDP][192.168.1.24:11695] [mitm][TRACE] fsp-srv UNHANDLED cmd_id=57
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:29.413][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' pid=0x01003DD022640000 ct=2 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://94711980b86eb848d0fb5c5eb726b19a.nca' (proxy_type=3, idx=0, fstype=0)
+[2026-11-24 10:34:29.620][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://94711980b86eb848d0f
+[2026-11-24 10:34:29.622][UDP][192.168.1.24:11695] b5c5eb726b19a.nca', pid=0x01003DD022640000, type=3) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm] Sesion fsp-srv aceptada para program_id=0x0100000000000001
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [ncm][DIAG] EnsureFreshFspService OK (obj_id=140)
+[2026-11-24 10:34:30.034][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba082
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] 8a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:30.042][UDP][192.168.1.24:11695] [
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.043][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:30.044][UDP][192.168.1.24:11695] [ldr][VGC] OpenCod
+[2026-11-24 10:34:30.243][UDP][192.168.1.24:11695] eFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.549][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] 0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=0, idx=0, fstype=1)
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x0100000000000001, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=0) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm] fsp-srv 610 GetRightsId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.550][UDP][192.168.1.24:11695] [mitm][NCA] Read
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] er OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000) rc=0x0
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=2, idx=2, fstype=1)
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=2) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [mitm] fsp-srv 618 GetProgramId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 pid=0x01003DD022640000 (VGC-NATIVE)
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.551][UDP][192.168.1.24:11695] [mitm] fsp-srv 610 GetRightsId(cli=0x0100000000000002, '@GcS56474301://51dd9f512ecf0daaba0
+[2026-11-24 10:34:31.555][UDP][192.168.1.24:11695] 828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.555][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.555][UDP][192.168.1.24:11695] [mitm][NCA] MountFS OK '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=2, idx=2, fstype=1)
+[2026-11-24 10:34:31.555][UDP][192.168.1.24:11695] [mitm] fsp-srv 10 OpenFileSystemWithId(cli=0x010000000000001F, '@GcS56474301://51dd9f512ecf0daaba0828a742119e93.nca', pid=0x01003DD022640000, type=2) -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm][NCA] OpenDataStorage OK '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=1, idx=1)
+[2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm] fsp-srv 200 OpenDataStorageByCurrentProcess(cli=0x01003DD022640000, '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)
+[2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
+[2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm][NCA] OpenDataStorage OK '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=1, idx=1)
+[2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm] fsp-srv 200 OpenDataStorageByCurrentProcess(cli=0x01003DD022640000, '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)

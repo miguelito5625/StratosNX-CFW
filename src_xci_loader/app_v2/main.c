@@ -1,0 +1,776 @@
+/*
+ * main.c — StarDust XCI Loader v2 (Interfaz minimalista estilo Wii con carrusel curvo de cartuchos Switch)
+ * Version alternativa independiente que preserva intacta la v1 y reutiliza vgc_core, vgc_debug,
+ * vgc_usb_state, nanojpeg.h y la cache VGCB de caratulas.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include <switch.h>
+
+#include "../common/vgc_debug.h"
+#include "vgc_v2_data.h"
+#include "vgc_v2_render.h"
+
+typedef struct {
+    Framebuffer   *fb;
+    bool           fb_ready;
+    VgcV2Renderer *renderer;
+    VgcV2Catalog  *catalog;
+    VgcV2UiState  *ui;
+} AppRenderCtx;
+
+typedef enum {
+    SLOT_ANIM_IDLE = 0,
+    SLOT_ANIM_INSERTING,
+    SLOT_ANIM_INSERT_HOLD,
+    SLOT_ANIM_INSERT_REVERT,
+    SLOT_ANIM_EJECTING
+} SlotAnimPhase;
+
+typedef struct {
+    VgcV2Catalog         *catalog;
+    const VgcV2GameEntry *game;
+    bool                  is_unmount;
+    volatile bool         done;
+    volatile bool         success;
+    char                  status_msg[256];
+} AsyncIoJob;
+
+static void asyncIoWorkerFunc(void *arg) {
+    AsyncIoJob *job = (AsyncIoJob *)arg;
+    if (!job || !job->catalog) return;
+    if (job->is_unmount) {
+        vgcV2UnmountGame(job->catalog);
+        job->success = true;
+    } else if (job->game) {
+        job->success = vgcV2MountGame(job->catalog, job->game, NULL, NULL);
+    } else {
+        job->success = false;
+    }
+    snprintf(job->status_msg, sizeof(job->status_msg), "%s", job->catalog->status_msg);
+    __sync_synchronize();
+    job->done = true;
+}
+
+static bool startAsyncIoJob(Thread *thr, bool *thr_active, AsyncIoJob *job,
+                            VgcV2Catalog *cat, const VgcV2GameEntry *game, bool is_unmount) {
+    if (!thr || !thr_active || !job || !cat) return false;
+    memset(job, 0, sizeof(*job));
+    job->catalog    = cat;
+    job->game       = game;
+    job->is_unmount = is_unmount;
+    job->done       = false;
+    job->success    = false;
+
+    Result rc = threadCreate(thr, asyncIoWorkerFunc, job, NULL, 0x20000, 0x2C, -2);
+    if (R_FAILED(rc)) {
+        vgcLog("[XCI-APP-V2][WARN] threadCreate fallo (0x%X), ejecutando sincrono.", rc);
+        asyncIoWorkerFunc(job);
+        *thr_active = false;
+        return true;
+    }
+    rc = threadStart(thr);
+    if (R_FAILED(rc)) {
+        threadClose(thr);
+        vgcLog("[XCI-APP-V2][WARN] threadStart fallo (0x%X), ejecutando sincrono.", rc);
+        asyncIoWorkerFunc(job);
+        *thr_active = false;
+        return true;
+    }
+    *thr_active = true;
+    return true;
+}
+
+static void finishAsyncIoThread(Thread *thr, bool *thr_active) {
+    if (thr && thr_active && *thr_active) {
+        threadWaitForExit(thr);
+        threadClose(thr);
+        *thr_active = false;
+    }
+}
+
+static inline float easeOutCubic(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+
+static inline float easeInOutCubic(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return (t < 0.5f) ? (4.0f * t * t * t) : (1.0f - powf(-2.0f * t + 2.0f, 3.0f) * 0.5f);
+}
+
+static void syncMountedSelectionFlags(const VgcV2Catalog *cat, VgcV2UiState *ui) {
+    if (!cat || !ui) return;
+    bool sel_mounted = false;
+    if (ui->filtered_count > 0 && ui->selected_idx >= 0 && ui->selected_idx < ui->filtered_count) {
+        int ridx = ui->filtered_indices[ui->selected_idx];
+        if (ridx >= 0 && ridx < cat->count) {
+            sel_mounted = vgcV2IsGameMounted(&cat->games[ridx], ui->mounted_title_id, ui->mounted_path);
+        }
+    }
+    ui->selected_is_mounted = sel_mounted;
+    ui->footer_show_eject   = sel_mounted;
+    ui->show_inserted_pill  = sel_mounted;
+}
+
+static void updateLocalClock(VgcV2UiState *ui) {
+    if (!ui) return;
+    u64 posix_ts = 0;
+    TimeCalendarTime cal;
+    if (R_SUCCEEDED(timeGetCurrentTime(TimeType_LocalSystemClock, &posix_ts)) &&
+        R_SUCCEEDED(timeToCalendarTimeWithMyRule(posix_ts, &cal, NULL))) {
+        ui->clock_hour = cal.hour;
+        ui->clock_min  = cal.minute;
+        ui->clock_sec  = cal.second;
+    } else if (R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posix_ts)) &&
+               R_SUCCEEDED(timeToCalendarTimeWithMyRule(posix_ts, &cal, NULL))) {
+        ui->clock_hour = cal.hour;
+        ui->clock_min  = cal.minute;
+        ui->clock_sec  = cal.second;
+    }
+}
+
+static void presentFrame(AppRenderCtx *rc) {
+    if (!rc || !rc->fb_ready || !rc->renderer || !rc->ui) return;
+    u32 stride_bytes = 0;
+    uint32_t *buf = (uint32_t *)framebufferBegin(rc->fb, &stride_bytes);
+    if (!buf) return;
+    vgcV2RenderFrame(rc->renderer, buf, stride_bytes / sizeof(uint32_t), rc->catalog, rc->ui);
+    framebufferEnd(rc->fb);
+}
+
+static void onProgressUpdate(const char *msg, void *userdata) {
+    AppRenderCtx *rc = (AppRenderCtx *)userdata;
+    if (!rc || !rc->ui) return;
+    rc->ui->overlay_msg    = msg;
+    rc->ui->overlay_is_err = false;
+    updateLocalClock(rc->ui);
+    presentFrame(rc);
+}
+
+static void stepSelection(VgcV2UiState *ui, int count, int delta) {
+    if (count <= 1) return;
+    int prev = ui->selected_idx;
+    int next = (prev + delta + count) % count;
+    ui->selected_idx = next;
+
+    if (delta < 0) ui->arrow_flash_l = 1.0f;
+    if (delta > 0) ui->arrow_flash_r = 1.0f;
+}
+
+static void rebuildFilteredCatalog(const VgcV2Catalog *cat, VgcV2UiState *ui, const char *prefer_path) {
+    if (!cat || !ui) return;
+    int n = 0;
+    for (int i = 0; i < cat->count && n < VGC_V2_MAX_GAMES; i++) {
+        bool match = false;
+        switch (ui->filter_mode) {
+            case VGC_V2_FILTER_SD:
+                match = !cat->games[i].is_usb;
+                break;
+            case VGC_V2_FILTER_USB:
+                match = cat->games[i].is_usb;
+                break;
+            case VGC_V2_FILTER_ALL:
+            default:
+                match = true;
+                break;
+        }
+        if (match) {
+            ui->filtered_indices[n++] = i;
+        }
+    }
+    ui->filtered_count = n;
+
+    int new_sel = 0;
+    if (prefer_path && prefer_path[0] && n > 0) {
+        for (int i = 0; i < n; i++) {
+            if (strcasecmp(cat->games[ui->filtered_indices[i]].path, prefer_path) == 0) {
+                new_sel = i;
+                break;
+            }
+        }
+    }
+    ui->selected_idx = new_sel;
+    ui->anim_pos     = (float)new_sel;
+}
+
+static void applyFilterMode(const VgcV2Catalog *cat, VgcV2UiState *ui, VgcV2FilterMode mode,
+                            int *hold_dir, float *hold_timer, float *hold_repeat,
+                            float *overlay_timer) {
+    if (!cat || !ui) return;
+    if (mode < 0 || mode >= VGC_V2_FILTER_COUNT) mode = VGC_V2_FILTER_ALL;
+
+    /* Validacion estricta: impedir filtro USB si el dispositivo no esta montado/accesible */
+    if (mode == VGC_V2_FILTER_USB && !vgcV2CanAccessUsb(cat)) {
+        ui->overlay_msg    = "USB desconectado: conecta un almacenamiento NTFS/exFAT";
+        ui->overlay_is_err = false;
+        if (overlay_timer) *overlay_timer = 2.6f;
+        return;
+    }
+
+    if (ui->filter_mode == mode) return;
+
+    char cur_path[512];
+    cur_path[0] = '\0';
+    if (ui->filtered_count > 0 && ui->selected_idx >= 0 && ui->selected_idx < ui->filtered_count) {
+        int real_idx = ui->filtered_indices[ui->selected_idx];
+        if (real_idx >= 0 && real_idx < cat->count) {
+            snprintf(cur_path, sizeof(cur_path), "%s", cat->games[real_idx].path);
+        }
+    }
+
+    ui->filter_mode = mode;
+    rebuildFilteredCatalog(cat, ui, cur_path);
+    ui->overlay_msg = NULL;
+    ui->overlay_is_err = false;
+    if (overlay_timer) *overlay_timer = 0.0f;
+    if (hold_dir)      *hold_dir      = 0;
+    if (hold_timer)    *hold_timer    = 0.0f;
+    if (hold_repeat)   *hold_repeat   = 0.0f;
+}
+
+int main(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
+
+    Result set_rc = setInitialize();
+
+    Framebuffer fb;
+    NWindow *win = nwindowGetDefault();
+    /* Triple buffering (3 slots) para evitar caidas de VSync 60->30 FPS */
+    framebufferCreate(&fb, win, VGC_V2_DESIGN_W, VGC_V2_DESIGN_H, PIXEL_FORMAT_RGBA_8888, 3);
+    framebufferMakeLinear(&fb);
+
+    VgcV2Renderer renderer;
+    if (!vgcV2RenderInit(&renderer, VGC_V2_DESIGN_W, VGC_V2_DESIGN_H)) {
+        framebufferClose(&fb);
+        if (R_SUCCEEDED(set_rc)) setExit();
+        return 1;
+    }
+
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+    hidInitializeTouchScreen();
+
+    VgcV2Catalog catalog;
+    vgcV2CatalogInit(&catalog);
+
+    VgcV2UiState ui;
+    memset(&ui, 0, sizeof(ui));
+    updateLocalClock(&ui);
+
+    AppRenderCtx rc = { &fb, true, &renderer, &catalog, &ui };
+
+    vgcInitLogging(VGC_UNIFIED_LOG_PATH);
+    vgcLog("[XCI-APP-V2] StarDust XCI Loader v2.0 (UI Carrusel Wii/Switch) iniciado (set_rc=0x%X).", set_rc);
+
+    ui.overlay_msg    = "Escaneando juegos en microSD y USB...";
+    ui.overlay_is_err = false;
+    presentFrame(&rc);
+
+    vgcV2CatalogRescan(&catalog, false, onProgressUpdate, &rc);
+    vgcV2BakeAllCartridges(&catalog);
+
+    ui.filter_mode    = VGC_V2_FILTER_ALL;
+    ui.usb_connected  = vgcV2CanAccessUsb(&catalog);
+
+    /* 2. Detectar estado persistente nativo del cartucho actualmente montado al abrir la app */
+    {
+        VgcV2MountedState mst;
+        if (vgcV2ReadMountedState(&mst)) {
+            ui.mounted_title_id = mst.title_id;
+            snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
+            vgcLog("[XCI-APP-V2] Cartucho montado detectado al inicio: tid=0x%016llX path='%s'",
+                   (unsigned long long)ui.mounted_title_id, ui.mounted_path);
+        }
+    }
+    rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+    syncMountedSelectionFlags(&catalog, &ui);
+    if (ui.selected_is_mounted) {
+        ui.dock_open       = 1.0f;
+        ui.dock_depth      = 1.0f;
+        ui.neighbor_spread = 1.0f;
+    }
+    ui.overlay_msg    = NULL;
+    ui.overlay_is_err = false;
+
+    vgcLog("[XCI-APP-V2] Catalogo listo: %d XCI (%d microSD, %d USB, usb_conn=%d, mounted=%d).",
+           catalog.count, catalog.sd_count, catalog.usb_count,
+           ui.usb_connected ? 1 : 0, ui.selected_is_mounted ? 1 : 0);
+
+    bool          return_to_home  = false;
+    bool          prev_touched    = false;
+    float         usb_poll_acc    = 0.0f;
+    float         sd_stat_acc     = 0.0f;
+    float         clock_acc       = 0.0f;
+    float         overlay_timer   = 0.0f;
+    int           hold_dir        = 0;
+    float         hold_timer      = 0.0f;
+    float         hold_repeat     = 0.0f;
+    SlotAnimPhase slot_phase      = SLOT_ANIM_IDLE;
+    float         slot_anim_t     = 0.0f;
+    bool          click_triggered = false;
+    Thread        io_thread;
+    bool          io_thread_active = false;
+    AsyncIoJob    io_job;
+    memset(&io_job, 0, sizeof(io_job));
+
+    uint64_t last_tick       = armGetSystemTick();
+    const double tick_freq   = (double)armGetSystemTickFreq();
+
+    while (appletMainLoop()) {
+        uint64_t now_tick = armGetSystemTick();
+        float dt = (float)((double)(now_tick - last_tick) / tick_freq);
+        last_tick = now_tick;
+        if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
+        ui.time_sec += dt;
+
+        bool input_locked = (slot_phase != SLOT_ANIM_IDLE);
+
+        if (overlay_timer > 0.0f) {
+            overlay_timer -= dt;
+            if (overlay_timer <= 0.0f) {
+                overlay_timer = 0.0f;
+                ui.overlay_msg = NULL;
+                ui.overlay_is_err = false;
+            }
+        }
+
+        bool is_scrolling = (ui.filtered_count > 0) && (fabsf((float)ui.selected_idx - ui.anim_pos) > 0.01f);
+
+        /* Actualizar reloj del sistema cada ~0.5 s (solo cuando no se desplaza el carrusel) */
+        clock_acc += dt;
+        if (clock_acc >= 0.5f && !is_scrolling) {
+            clock_acc = 0.0f;
+            updateLocalClock(&ui);
+        }
+
+        /* Polling no bloqueante de hot-plug USB a <= 1 Hz sin interrumpir animaciones a 60 FPS */
+        usb_poll_acc += dt;
+        if (usb_poll_acc >= 1.0f && !input_locked && !is_scrolling && ui.arrow_flash_l <= 0.0f && ui.arrow_flash_r <= 0.0f) {
+            usb_poll_acc = 0.0f;
+            char prev_path[512];
+            prev_path[0] = '\0';
+            if (ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
+                int ridx = ui.filtered_indices[ui.selected_idx];
+                if (ridx >= 0 && ridx < catalog.count) {
+                    snprintf(prev_path, sizeof(prev_path), "%s", catalog.games[ridx].path);
+                }
+            }
+            bool was_usb_conn = ui.usb_connected;
+            int dummy_sel = 0;
+            if (vgcV2CatalogPollUsbHotplug(&catalog, &dummy_sel, onProgressUpdate, &rc)) {
+                vgcV2BakeAllCartridges(&catalog);
+                ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+                if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
+                    ui.filter_mode = VGC_V2_FILTER_ALL;
+                }
+                rebuildFilteredCatalog(&catalog, &ui, prev_path);
+                syncMountedSelectionFlags(&catalog, &ui);
+                if (was_usb_conn && !ui.usb_connected) {
+                    ui.overlay_msg    = "USB desconectado";
+                    ui.overlay_is_err = false;
+                    overlay_timer     = 2.2f;
+                } else {
+                    ui.overlay_msg    = NULL;
+                    ui.overlay_is_err = false;
+                    overlay_timer     = 0.0f;
+                }
+            }
+        }
+
+        /* Actualizacion diferida y no intrusiva de espacio libre (cada 10 s en reposo) */
+        sd_stat_acc += dt;
+        if (sd_stat_acc >= 10.0f && !input_locked && !is_scrolling) {
+            sd_stat_acc = 0.0f;
+            vgcV2RefreshStorageStats(&catalog);
+            ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+        }
+
+        padUpdate(&pad);
+        u64 kDown = input_locked ? 0 : padGetButtonsDown(&pad);
+        u64 kHeld = input_locked ? 0 : padGetButtons(&pad);
+
+        bool trigger_primary = false;
+        bool trigger_back    = false;
+        bool trigger_exit    = false;
+
+        /* Boton (+) Salir */
+        if (kDown & HidNpadButton_Plus) {
+            trigger_exit = true;
+        }
+
+        /* Boton (B) Atras */
+        if (kDown & HidNpadButton_B) {
+            trigger_back = true;
+        }
+
+        /* Boton (A) Lanzar / Expulsar */
+        if (kDown & HidNpadButton_A) {
+            trigger_primary = true;
+        }
+
+        /* Gatillos L / R: selector de filtro rapido (Todos | microSD | USB) */
+        if (kDown & HidNpadButton_L) {
+            VgcV2FilterMode prev_mode = (VgcV2FilterMode)(((int)ui.filter_mode + VGC_V2_FILTER_COUNT - 1) % VGC_V2_FILTER_COUNT);
+            applyFilterMode(&catalog, &ui, prev_mode, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+        } else if (kDown & HidNpadButton_R) {
+            VgcV2FilterMode next_mode = (VgcV2FilterMode)(((int)ui.filter_mode + 1) % VGC_V2_FILTER_COUNT);
+            applyFilterMode(&catalog, &ui, next_mode, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+        }
+
+        /* Navegacion Izquierda / Derecha (Cruceta, Stick Izquierdo) con repeticion basada en tiempo real */
+        bool left_down  = (kDown & (HidNpadButton_Left  | HidNpadButton_StickLLeft))  != 0;
+        bool right_down = (kDown & (HidNpadButton_Right | HidNpadButton_StickLRight)) != 0;
+        bool left_held  = (kHeld & (HidNpadButton_Left  | HidNpadButton_StickLLeft))  != 0;
+        bool right_held = (kHeld & (HidNpadButton_Right | HidNpadButton_StickLRight)) != 0;
+
+        if (!input_locked && ui.filtered_count > 1) {
+            if (left_down) {
+                stepSelection(&ui, ui.filtered_count, -1);
+                hold_dir = -1;
+                hold_timer = 0.0f;
+                hold_repeat = 0.0f;
+                ui.overlay_msg = NULL;
+                overlay_timer = 0.0f;
+            } else if (right_down) {
+                stepSelection(&ui, ui.filtered_count, +1);
+                hold_dir = +1;
+                hold_timer = 0.0f;
+                hold_repeat = 0.0f;
+                ui.overlay_msg = NULL;
+                overlay_timer = 0.0f;
+            } else if (left_held && !right_held) {
+                if (hold_dir != -1) { hold_dir = -1; hold_timer = 0.0f; hold_repeat = 0.0f; }
+                hold_timer += dt;
+                if (hold_timer >= 0.26f) {
+                    hold_repeat += dt;
+                    if (hold_repeat >= 0.125f) {
+                        hold_repeat -= 0.125f;
+                        stepSelection(&ui, ui.filtered_count, -1);
+                    }
+                }
+            } else if (right_held && !left_held) {
+                if (hold_dir != +1) { hold_dir = +1; hold_timer = 0.0f; hold_repeat = 0.0f; }
+                hold_timer += dt;
+                if (hold_timer >= 0.26f) {
+                    hold_repeat += dt;
+                    if (hold_repeat >= 0.125f) {
+                        hold_repeat -= 0.125f;
+                        stepSelection(&ui, ui.filtered_count, +1);
+                    }
+                }
+            } else {
+                hold_dir = 0;
+                hold_timer = 0.0f;
+                hold_repeat = 0.0f;
+            }
+        }
+
+        /* Atajo silencioso X = re-escanear */
+        if (kDown & HidNpadButton_X) {
+            bool force_refresh = (kHeld & HidNpadButton_ZL) != 0;
+            onProgressUpdate(force_refresh ? "Actualizando portadas..." : "Re-escaneando microSD y USB...", &rc);
+            vgcV2CatalogRescan(&catalog, force_refresh, onProgressUpdate, &rc);
+            vgcV2BakeAllCartridges(&catalog);
+            ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+            if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
+                ui.filter_mode = VGC_V2_FILTER_ALL;
+            }
+            rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+            ui.overlay_msg = NULL;
+            overlay_timer = 0.0f;
+        }
+
+        /* Soporte tactil coherente con el diseño minimalista (bloqueado durante insercion/expulsion) */
+        HidTouchScreenState touch;
+        if (!input_locked && hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
+            if (!prev_touched) {
+                int hit_idx = -1;
+                VgcV2HitAction act = vgcV2HitTest(&renderer, &catalog, &ui,
+                                                  (int)touch.touches[0].x, (int)touch.touches[0].y, &hit_idx);
+                switch (act) {
+                    case VGC_V2_HIT_ARROW_LEFT:
+                        stepSelection(&ui, ui.filtered_count, -1);
+                        ui.overlay_msg = NULL;
+                        overlay_timer = 0.0f;
+                        break;
+                    case VGC_V2_HIT_ARROW_RIGHT:
+                        stepSelection(&ui, ui.filtered_count, +1);
+                        ui.overlay_msg = NULL;
+                        overlay_timer = 0.0f;
+                        break;
+                    case VGC_V2_HIT_SIDE_CART:
+                        if (hit_idx >= 0 && hit_idx < ui.filtered_count) {
+                            ui.selected_idx = hit_idx;
+                            ui.overlay_msg = NULL;
+                            overlay_timer = 0.0f;
+                        }
+                        break;
+                    case VGC_V2_HIT_CENTER_CART:
+                    case VGC_V2_HIT_BTN_LAUNCH:
+                        trigger_primary = true;
+                        break;
+                    case VGC_V2_HIT_BTN_BACK:
+                        trigger_back = true;
+                        break;
+                    case VGC_V2_HIT_BTN_EXIT:
+                        trigger_exit = true;
+                        break;
+                    case VGC_V2_HIT_FILTER_ALL:
+                        applyFilterMode(&catalog, &ui, VGC_V2_FILTER_ALL, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+                        break;
+                    case VGC_V2_HIT_FILTER_SD:
+                        applyFilterMode(&catalog, &ui, VGC_V2_FILTER_SD, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+                        break;
+                    case VGC_V2_HIT_FILTER_USB:
+                        applyFilterMode(&catalog, &ui, VGC_V2_FILTER_USB, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+                        break;
+                    case VGC_V2_HIT_FILTER_PREV:
+                        applyFilterMode(&catalog, &ui,
+                                        (VgcV2FilterMode)(((int)ui.filter_mode + VGC_V2_FILTER_COUNT - 1) % VGC_V2_FILTER_COUNT),
+                                        &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+                        break;
+                    case VGC_V2_HIT_FILTER_NEXT:
+                        applyFilterMode(&catalog, &ui,
+                                        (VgcV2FilterMode)(((int)ui.filter_mode + 1) % VGC_V2_FILTER_COUNT),
+                                        &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
+                        break;
+                    default:
+                        break;
+                }
+            }
+            prev_touched = true;
+        } else if (!input_locked) {
+            prev_touched = false;
+        }
+
+        if (trigger_exit) {
+            break;
+        }
+
+        if (trigger_back) {
+            if (ui.overlay_msg != NULL) {
+                ui.overlay_msg = NULL;
+                ui.overlay_is_err = false;
+                overlay_timer = 0.0f;
+            } else {
+                /* Volver atras al lanzador anterior (hbmenu) */
+                break;
+            }
+        }
+
+        /* Sincronizar estado de seleccion montada / boton dinamico (A) Lanzar <-> (A) Expulsar */
+        if (slot_phase == SLOT_ANIM_IDLE) {
+            syncMountedSelectionFlags(&catalog, &ui);
+        }
+
+        /* Accion principal [A]: Lanzar (insertar asincrono) o Expulsar (extraer asincrono) */
+        if (trigger_primary && slot_phase == SLOT_ANIM_IDLE &&
+            ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
+            int real_idx = ui.filtered_indices[ui.selected_idx];
+            if (real_idx >= 0 && real_idx < catalog.count) {
+                const VgcV2GameEntry *sel = &catalog.games[real_idx];
+                ui.anim_pos = (float)ui.selected_idx;
+
+                if (ui.selected_is_mounted) {
+                    /* Iniciar expulsion asincrona + animacion de extraccion */
+                    ui.overlay_msg        = NULL;
+                    ui.overlay_is_err     = false;
+                    overlay_timer         = 0.0f;
+                    ui.show_inserted_pill = false;
+                    ui.footer_show_eject  = false;
+                    ui.click_flash        = 0.75f;
+                    ui.show_click_tag     = false;
+                    slot_phase            = SLOT_ANIM_EJECTING;
+                    slot_anim_t           = 0.0f;
+                    startAsyncIoJob(&io_thread, &io_thread_active, &io_job, &catalog, sel, true);
+                } else {
+                    if (sel->is_usb && !vgcV2CanAccessUsb(&catalog)) {
+                        ui.overlay_msg    = "USB desconectado: no se puede montar el juego";
+                        ui.overlay_is_err = true;
+                        overlay_timer     = 2.6f;
+                    } else {
+                        /* Iniciar montaje asincrono + animacion de insercion en la ranura */
+                        ui.overlay_msg    = NULL;
+                        ui.overlay_is_err = false;
+                        overlay_timer     = 0.0f;
+                        slot_phase        = SLOT_ANIM_INSERTING;
+                        slot_anim_t       = 0.0f;
+                        click_triggered   = false;
+                        startAsyncIoJob(&io_thread, &io_thread_active, &io_job, &catalog, sel, false);
+                    }
+                }
+            }
+        }
+
+        /* Maquina de estados de animacion 60 FPS de la ranura/dock */
+        if (slot_phase == SLOT_ANIM_INSERTING) {
+            slot_anim_t += dt / 0.56f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+
+            float open_t   = easeOutCubic(slot_anim_t / 0.25f);
+            float spread_t = easeOutCubic(slot_anim_t / 0.35f);
+            float ins_t    = easeInOutCubic((slot_anim_t - 0.14f) / 0.72f);
+
+            ui.dock_open       = open_t;
+            ui.neighbor_spread = spread_t;
+            ui.dock_depth      = ins_t;
+
+            if (!click_triggered && slot_anim_t >= 0.86f) {
+                click_triggered       = true;
+                ui.click_flash        = 1.0f;
+                ui.show_click_tag     = true;
+                ui.show_inserted_pill = true;
+            }
+
+            __sync_synchronize();
+            if (slot_anim_t >= 1.0f && io_job.done) {
+                finishAsyncIoThread(&io_thread, &io_thread_active);
+                if (io_job.success) {
+                    VgcV2MountedState mst;
+                    if (vgcV2ReadMountedState(&mst)) {
+                        ui.mounted_title_id = mst.title_id;
+                        snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
+                    } else if (io_job.game) {
+                        ui.mounted_title_id = (io_job.game->title_id != 0) ? io_job.game->title_id : io_job.game->package_id;
+                        snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", io_job.game->path);
+                    }
+                    ui.selected_is_mounted = true;
+                    ui.show_inserted_pill  = true;
+                    ui.footer_show_eject   = true;
+                    ui.click_flash         = 1.0f;
+                    ui.show_click_tag      = true;
+                    slot_phase             = SLOT_ANIM_INSERT_HOLD;
+                    slot_anim_t            = 0.0f;
+                } else {
+                    /* Montaje fallido: revertir cartucho a su posicion original y mostrar error */
+                    ui.show_inserted_pill = false;
+                    ui.show_click_tag     = false;
+                    ui.overlay_msg        = io_job.status_msg[0] ? io_job.status_msg : "Error al montar el archivo XCI";
+                    ui.overlay_is_err     = true;
+                    overlay_timer         = 3.4f;
+                    slot_phase            = SLOT_ANIM_INSERT_REVERT;
+                    slot_anim_t           = 0.0f;
+                }
+            }
+        } else if (slot_phase == SLOT_ANIM_INSERT_HOLD) {
+            slot_anim_t += dt;
+            if (slot_anim_t >= 0.42f) {
+                return_to_home = true;
+                break;
+            }
+        } else if (slot_phase == SLOT_ANIM_INSERT_REVERT) {
+            slot_anim_t += dt / 0.36f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+            float inv = 1.0f - easeOutCubic(slot_anim_t);
+            ui.dock_depth      = inv;
+            ui.dock_open       = inv;
+            ui.neighbor_spread = inv;
+            if (slot_anim_t >= 1.0f) {
+                slot_phase = SLOT_ANIM_IDLE;
+                syncMountedSelectionFlags(&catalog, &ui);
+            }
+        } else if (slot_phase == SLOT_ANIM_EJECTING) {
+            slot_anim_t += dt / 0.50f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+
+            float rise_t   = easeOutCubic((slot_anim_t - 0.08f) / 0.68f);
+            float close_t  = easeInOutCubic((slot_anim_t - 0.55f) / 0.45f);
+            ui.dock_depth      = 1.0f - rise_t;
+            ui.dock_open       = 1.0f - close_t;
+            ui.neighbor_spread = 1.0f - close_t;
+
+            __sync_synchronize();
+            if (slot_anim_t >= 1.0f && io_job.done) {
+                finishAsyncIoThread(&io_thread, &io_thread_active);
+                ui.mounted_title_id    = 0;
+                ui.mounted_path[0]     = '\0';
+                ui.selected_is_mounted = false;
+                ui.show_inserted_pill  = false;
+                ui.footer_show_eject   = false;
+                ui.dock_depth          = 0.0f;
+                ui.dock_open           = 0.0f;
+                ui.neighbor_spread     = 0.0f;
+                ui.show_click_tag      = false;
+                slot_phase             = SLOT_ANIM_IDLE;
+            }
+        } else {
+            /* Modo reposo: transicion suave de la ranura segun si el cartucho central es el montado */
+            float target_dock = (ui.selected_is_mounted && !is_scrolling) ? 1.0f : 0.0f;
+            float k = 1.0f - expf(-14.0f * dt);
+            ui.dock_open       += (target_dock - ui.dock_open) * k;
+            ui.dock_depth      += (target_dock - ui.dock_depth) * k;
+            ui.neighbor_spread += (target_dock - ui.neighbor_spread) * k;
+            if (fabsf(ui.dock_open - target_dock) < 0.002f) {
+                ui.dock_open       = target_dock;
+                ui.dock_depth      = target_dock;
+                ui.neighbor_spread = target_dock;
+            }
+        }
+
+        /* Decaimiento suave del destello "¡CLICK!" */
+        if (ui.click_flash > 0.0f) {
+            ui.click_flash -= dt * 2.2f;
+            if (ui.click_flash <= 0.0f) {
+                ui.click_flash    = 0.0f;
+                ui.show_click_tag = false;
+            }
+        }
+
+        /* Animacion suave 60 FPS a lo largo del arco curvo */
+        if (ui.filtered_count > 0 && slot_phase == SLOT_ANIM_IDLE) {
+            float target = (float)ui.selected_idx;
+            float diff = target - ui.anim_pos;
+            if (ui.filtered_count >= 7) {
+                float half = (float)ui.filtered_count * 0.5f;
+                if (diff >  half) diff -= (float)ui.filtered_count;
+                if (diff < -half) diff += (float)ui.filtered_count;
+            }
+            if (fabsf(diff) < 0.001f) {
+                ui.anim_pos = target;
+            } else {
+                float alpha = 1.0f - expf(-15.5f * dt);
+                ui.anim_pos += diff * alpha;
+                if (ui.filtered_count >= 7) {
+                    while (ui.anim_pos < 0.0f) ui.anim_pos += (float)ui.filtered_count;
+                    while (ui.anim_pos >= (float)ui.filtered_count) ui.anim_pos -= (float)ui.filtered_count;
+                }
+            }
+        }
+
+        /* Decaimiento suave del destello de las flechas */
+        if (ui.arrow_flash_l > 0.0f) {
+            ui.arrow_flash_l -= dt * 5.0f;
+            if (ui.arrow_flash_l < 0.0f) ui.arrow_flash_l = 0.0f;
+        }
+        if (ui.arrow_flash_r > 0.0f) {
+            ui.arrow_flash_r -= dt * 5.0f;
+            if (ui.arrow_flash_r < 0.0f) ui.arrow_flash_r = 0.0f;
+        }
+
+        /* Presentacion sincronizada a VSync (60 FPS fluidos en NWindow) */
+        presentFrame(&rc);
+    }
+
+    finishAsyncIoThread(&io_thread, &io_thread_active);
+    vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2 (return_to_home=%d).", return_to_home ? 1 : 0);
+    if (return_to_home) {
+        vgcV2ReturnToHomeClean();
+    }
+
+    vgcV2CatalogFree(&catalog);
+    vgcV2RenderFree(&renderer);
+    framebufferClose(&fb);
+    if (R_SUCCEEDED(set_rc)) {
+        setExit();
+    }
+    return 0;
+}

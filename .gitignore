@@ -1,0 +1,17 @@
+/-reemake/*
+*.cmd
+For PC/emutool-*/*
+*.vbs
+Center/program.php
+Center/program.txt
+Center/sdroot/*
+Center/tmp/*
+Lockpick_RCM.bin
+Thumbs.db
+Center/updater.py
+Center/repo.json
+NSCB_XCI_Merger/keys/*.keys
+NSCB_XCI_Merger/*.keys
+NSCB_XCI_Merger/temp/*
+NSCB_XCI_Merger/salida_xci/*
+

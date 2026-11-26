@@ -1,0 +1,18 @@
+========================================================================
+STARDUST CFW PACK - CARPETA DE JUEGOS XCI (VIRTUAL GAMECARD)
+========================================================================
+
+Coloca aqui tus archivos .xci (o .xc0, .xc1 para tarjetas en FAT32).
+Tambien puedes colocarlos en /xci/ o en la raiz de la microSD.
+
+COMO USAR EL CARGADOR XCI SIN INSTALAR (ESTILO SX OS):
+1. Al encender la consola y entrar al Menu Home, veras en la esquina
+   superior izquierda el mensaje de confirmacion:
+   "SYSMODULO XCI LOADER OK"
+2. Abre el Album (Homebrew Menu) y entra en "StarDust XCI Loader".
+3. Selecciona el juego .xci de la lista y presiona el Boton [A].
+4. Presiona el Boton [HOME] para volver al Menu Principal de la Switch:
+   el juego se simulara como un cartucho fisico insertado en la consola.
+5. Si necesitas depurar cualquier prueba, revisa el archivo unico de log:
+   sdmc:/atmosphere/logs/vgc_debug.log
+========================================================================

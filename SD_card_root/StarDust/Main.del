@@ -1,0 +1,281 @@
+#Main Script
+# El objetivo de este script es Mantener la sd Limpia
+# Y libre de Archivos que pudiesen ser problemáticos
+
+# Title Head
+.CleanUP...
+[Clean old files
+
+# Delete Reinx d'not use any more
+-/ReiNX/
+-/ReiNX.bin
+-/StarDust/payloads/ReiNX.bin
+
+# borrar SoundNX
+[SoundNX
+-/atmosphere/contents/010000000000100C/
+#-/atmosphere/contents/010000000000100C/romfs/
+
+# borrar archivos innecesarios que se acumulan
+[General Clean
+-/atmosphere/fusee-secondary_ori.bin
+-/atmosphere/fusee-secondary.bin.sig
+-/atmosphere/hbl.json
+-/atmosphere/hbl.nsp.sig
+-/atmosphere/hbl_ori.nsp
+-/atmosphere/contents/0100000000000008/
+-/atmosphere/contents/010000000000000d/
+-/atmosphere/contents/0100000000000017/
+-/atmosphere/contents/010000000000002b/
+-/atmosphere/contents/0100000000000032/
+-/atmosphere/contents/0100000000000034/
+-/atmosphere/contents/0100000000000036/
+-/atmosphere/contents/0100000000000037/
+-/atmosphere/contents/0100000000000042/
+-/atmosphere/contents/0100000000000420/
+-/atmosphere/contents/010000000000b240/
+-/atmosphere/contents/010000000000d609/
+-/atmosphere/contents/010000000000d623/
+
+-/atmosphere/contents/0100000000000081/
+-/atmosphere/contents/010000000000003C/
+-/atmosphere/contents/0100000000000BEF/
+-/atmosphere/contents/010000000000100B/
+-/atmosphere/contents/0100000000001010/
+-/atmosphere/contents/0100000000000803/
+-/atmosphere/contents/050000BADDAD0000/
+-/atmosphere/contents/0100000000534C56/
+-/atmosphere/contents/010000000007E51A/
+-/atmosphere/BCT.ini
+-/atmosphere/loader.ini
+-/atmosphere/system_settings.ini
+-/atmosphere/flags/
+-/atmosphere/kips/
+-/atmosphere/prodinfo.ini
+-/atmosphere/template.txt
+
+-/atmosphere/exefs_patches/NxThemesInstaller/
+-/atmosphere/exefs_patches/Signature Patches by br4z0rf/
+-/atmosphere/exefs_patches/Signature Patches by Rajkosto/
+
+-/atmosphere/bootlogo.bmp
+-/atmosphere/config/BCT.ini
+-/atmosphere/config_templates/BCT.ini
+-/atmosphere/fusee-mtc.bin
+-/atmosphere/fusee-secondary.bin
+
+-/atmosphere/update/
++/atmosphere/update/
+-/atmosphere/fatal_errors/
++/atmosphere/fatal_errors/
+-/atmosphere/fatal_reports/
++/atmosphere/fatal_reports/
+-/atmosphere/erpt_reports/
++/atmosphere/erpt_reports/
+-/atmosphere/crash_reports/
++/atmosphere/crash_reports/
+
+-/sept/
+-/bootloader/hekate_ipl.bak
+-/bootloader/payloads/boot_menu.bin
+-/bootloader/update.bin
+-/config/hid_mitm/
+-/config/reinx-spoofer/
+-/config/sys-ftpd/connect.mp3
+-/config/sys-ftpd/disconnect.mp3
+#-/switch/pplay/
+-/switch/tinfoil_install_temp.nro
+-/switch/RipJKAnime_NX/
+-/switch/mercury/
+-/switch/Z-stuff/
+-/switch/sys-clk-Editor/
+-/switch/KosmosToolbox/
+-/switch/KosmosUpdater/
+-/switch/screen-nx/
+-/switch/incognito/
+-/switch/Amiigo.nro
+-/switch/toolbox.nro
+-/switch/ChoiDujourNX.nro
+-/switch/ChoiDujourNX/
+-/switch/ftpd.nro
+-/switch/changelog
+-/switch/appstore.nro
+-/switch/Goldleaf.nro
+-/switch/incognito.nro
+-/switch/info.json
+-/switch/In-Home-Switching.nro
+-/switch/ldnmitm_config.nro
+-/switch/lithium.nro
+-/switch/nxmtp.nro
+-/switch/reboot_to_payload.nro
+-/switch/RetroReloadedUpdater.nro
+-/switch/Lithium_README.md
+-/switch/README.md
+-/switch/.overlays/ovl-sysmodules.ovl
+-/themes/StarDust-2.0/
+-/StarDust/nsp/
+-/BCAT/
+-/System Volume Information/
+-/ftpd/
+-/Haku33.nro
+-/Lock-Logs.nro
+-/for_tegraRCM_PC.bin
+-/exosphere.ini
+-/reboot.nro
+
+# Nada en contra de RR es solo que si usas este pack esos ficheros son innesesarios
+#-/ulaunch/
+-/Toolkit/
+-/uboot/
+-/modules/
+-/RR/
+-/atmosphere/exefs_patches/RR_logo/
+-/atmosphere/contents/010000000000100C/fsmitm.flag
+-/atmosphere/contents/010000000000100C/exefs.nsp
+-/RR_version.txt
+-/ums_boot0.ini
+-/ums_boot1.ini
+-/ums_emmc.ini
+-/ums_sd.ini
+
+# Corregir Archivos basura
+[StarDust Clean...
+-/StarDust/bootloader/hekate_ipl.conf
+-/StarDust/bootloader/Stock
+-/StarDust/ftpd/
+-/StarDust/back-exp.bmp
+-/StarDust/background.bmp
+-/StarDust/back-inc.bmp
+-/StarDust/back-Mem.bmp
+-/StarDust/back-set.bmp
+-/StarDust/Icons/
+-/StarDust/payloads/zBackup.bin
+-/StarDust/payback/
+-/StarDust/logos/
+-/StarDust/Atheme/
+-/StarDust/uboot/
+-/StarDust/payloads/memloader.bin
+-/StarDust/payloads/Atmosphere.bin
+-/StarDust/scripts/
+-/StarDust/skins/BOTW/Icons/Memloader.bmp
+-/StarDust/skins/BOTW/Icons/rcm.bmp
+-/StarDust/skins/BOTW/back-Mem.bmp
+-/StarDust/skins/BOTW/back-exp.bmp
+-/StarDust/skins/Blue/Icons/Memloader.bmp
+-/StarDust/skins/Blue/Icons/rcm.bmp
+-/StarDust/skins/Crepusculo/Icons/Memloader.bmp
+-/StarDust/skins/Crepusculo/Icons/rcm.bmp
+-/StarDust/skins/Inuyasha/Icons/Memloader.bmp
+-/StarDust/skins/Inuyasha/Icons/rcm.bmp
+-/StarDust/skins/NGNL/Icons/Memloader.bmp
+-/StarDust/skins/NGNL/Icons/rcm.bmp
+-/StarDust/skins/Neon/Icons/Memloader.bmp
+-/StarDust/skins/Neon/Icons/rcm.bmp
+-/StarDust/skins/StarDust/Icons/Memloader.bmp
+-/StarDust/skins/StarDust/Icons/rcm.bmp
+-/StarDust/skins/xbox/Icons/Memloader.bmp
+-/StarDust/skins/xbox/Icons/default.bmp
+-/StarDust/skins/xbox/Icons/del.bmp
+-/StarDust/skins/xbox/Icons/files-bin.bmp
+-/StarDust/skins/xbox/Icons/files-img.bmp
+-/StarDust/skins/xbox/Icons/files-txt.bmp
+-/StarDust/skins/xbox/Icons/files.bmp
+-/StarDust/skins/xbox/Icons/folder.bmp
+-/StarDust/skins/xbox/Icons/logoSD.bmp
+-/StarDust/skins/xbox/Icons/memloader_boot0.bmp
+-/StarDust/skins/xbox/Icons/memloader_boot1.bmp
+-/StarDust/skins/xbox/Icons/memloader_emmc.bmp
+-/StarDust/skins/xbox/Icons/memloader_sd.bmp
+-/StarDust/skins/xbox/Icons/rcm.bmp
+-/StarDust/skins/xbox/Icons/root.bmp
+-/StarDust/skins/xbox/Icons/sd-back.bmp
+-/StarDust/skins/xbox/back-Mem.bmp
+-/StarDust/skins/xbox/back-exp.bmp
+-/StarDust/Icons/screenshot.bmp
+-/StarDust/payloads/zBackup.bin
+-/StarDust/Touch
+-/StarDust/music/
+-/StarDust/boot.temp
+-/atmosphere/contents/0100000000001013/exefs.nsp
+-/atmosphere/contents/0100000000001013/exefs.nsp1
+
+# remove themes
+# [remove themes
+#-/atmosphere/contents/0100000000001000/romfs/
+# -/atmosphere/contents/0100000000001000/romfs/lyt/Entrance.szs
+# -/atmosphere/contents/0100000000001000/romfs/lyt/common.szs
+# -/atmosphere/contents/0100000000001000/romfs/lyt/Flaunch.szs
+# -/atmosphere/contents/0100000000001000/sfmor/lyt/Entrance.szs
+# -/atmosphere/contents/0100000000001000/sfmor/lyt/common.szs
+# -/atmosphere/contents/0100000000001000/sfmor/lyt/Flaunch.szs
+# -/atmosphere/contents/0100000000001013/fsmitm.flag
+#-/atmosphere/contents/0100000000001000/romfs/lyt/Set.szs
+#-/atmosphere/contents/0100000000001013/romfs/
+
+#[Clean OLD Sigpatches
+# -/atmosphere/contents/exefs_patches/es_patches/
+# -/atmosphere/contents/exefs_patches/nfim_ctest/
+# -/atmosphere/contents/kip_patches/fs_patches/
+# -/atmosphere/contents/kip_patches/loader_patches/
+
+# Clean romfs_metadata
+[Clean romfs_metadata
+*romfs_metadata.bin
+-/atmosphere/contents/
+**
+#-/atmosphere/contents/010000000000100C/romfs_metadata.bin
+#-/atmosphere/contents/0100000000001000/romfs_metadata.bin
+#-/atmosphere/contents/01007EF00011E000/romfs_metadata.bin
+#-/atmosphere/contents/010080b00ad66000/romfs_metadata.bin
+
+# SXOS Licence
+-/StarDust/license.dat
+-/StarDust/boot.dat
+
+# Pequeña correccion
+</Backup/prodinfo.bin
+~/prodinfo_sysnand.bin
+</switch/aio-switch-updater
+~/switch/XXX/aio-switch-updater
+-/switch/aio-switch-updater/
+
+# Add folders
+[Add folders
++/config/MissionControl/controllers/
++/atmosphere/contents/0000000000534C56/flags/
++/atmosphere/contents/00FF0000636C6BFF/flags/
++/atmosphere/contents/0100000000000081/flags/
++/atmosphere/contents/0100000000000352/flags/
++/atmosphere/contents/0100000000001000/flags/
++/atmosphere/contents/010000000000100C/flags/
++/atmosphere/contents/0100000000001013/flags/
++/atmosphere/contents/010000000000bd00/flags/
++/atmosphere/contents/054e4f4558454000/flags/
++/atmosphere/contents/4200000000000000/flags/
++/atmosphere/contents/420000000000000E/flags/
++/atmosphere/contents/4200000000000010/flags/
++/atmosphere/contents/420000000007E51A/flags/
++/atmosphere/contents/690000000000000D/flags/
+
+# Service handle
+[Service Manager
+#Syspatch
++/atmosphere/contents/420000000000000B/flags/boot2.flag
+#mission control
+#-/atmosphere/contents/010000000000bd00/flags/boot2.flag
+#Emuiibo
+-/atmosphere/contents/0100000000000352/flags/boot2.flag
+
+# Fix Archive bit to SD
+.Fix Archive bit: 
+[Fix Archive bit
+:atmosphere
+:switch
+:StarDust
+:config
+
+#Cyper
+#<payload.enc
+#_dec.bin
+
+#End of Script
