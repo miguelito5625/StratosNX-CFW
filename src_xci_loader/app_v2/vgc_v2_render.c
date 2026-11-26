@@ -1155,6 +1155,12 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->overlay_cache = (uint32_t *)calloc((size_t)r->overlay_w * (size_t)r->overlay_h, sizeof(uint32_t));
     r->overlay_cached_msg[0] = '\0';
     r->overlay_cached_err = false;
+
+    r->blur_w = (r->fb_w + 3) / 4;
+    r->blur_h = (r->fb_h + 3) / 4;
+    r->blur_a = (uint32_t *)calloc((size_t)r->blur_w * (size_t)r->blur_h, sizeof(uint32_t));
+    r->blur_b = (uint32_t *)calloc((size_t)r->blur_w * (size_t)r->blur_h, sizeof(uint32_t));
+    r->modal_was_active = false;
 }
 
 bool vgcV2RenderInit(VgcV2Renderer *r, int fb_w, int fb_h) {
@@ -1197,6 +1203,8 @@ void vgcV2RenderFree(VgcV2Renderer *r) {
     free(r->topbar_cache);      r->topbar_cache      = NULL;
     free(r->storage_cache);     r->storage_cache     = NULL;
     free(r->overlay_cache);     r->overlay_cache     = NULL;
+    free(r->blur_a);            r->blur_a            = NULL;
+    free(r->blur_b);            r->blur_b            = NULL;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2498,6 +2506,502 @@ static float computeRelativeOffset(int index, float anim_pos, int count) {
 /* -------------------------------------------------------------------------- */
 /* Renderizado completo de un frame 60 FPS en RAM cacheable + blit lineal WC  */
 /* -------------------------------------------------------------------------- */
+/* Desenfoque suave + atenuacion de fondo y ventanas flotantes (glassmorphism)*/
+/* -------------------------------------------------------------------------- */
+static void applyBackdropBlurAndDim(VgcV2Renderer *r, uint32_t *bb, float alpha) {
+    if (!r || !bb || alpha <= 0.005f) return;
+    const int W = r->fb_w;
+    const int H = r->fb_h;
+    const float a = clampf(alpha, 0.0f, 1.0f);
+
+    if (r->blur_a && r->blur_b && r->blur_w > 2 && r->blur_h > 2) {
+        const int bw = r->blur_w;
+        const int bh = r->blur_h;
+
+        /* 1. Submuestreo rapido 4x4 (promedio de 4 muestras por bloque) */
+        for (int by = 0; by < bh; by++) {
+            int sy0 = by * 4;
+            int sy1 = (sy0 + 2 < H) ? (sy0 + 2) : (H - 1);
+            const uint32_t *row0 = &bb[sy0 * W];
+            const uint32_t *row1 = &bb[sy1 * W];
+            uint32_t *dst = &r->blur_a[by * bw];
+            for (int bx = 0; bx < bw; bx++) {
+                int sx0 = bx * 4;
+                int sx1 = (sx0 + 2 < W) ? (sx0 + 2) : (W - 1);
+                uint32_t p0 = row0[sx0], p1 = row0[sx1], p2 = row1[sx0], p3 = row1[sx1];
+                uint32_t sr = (p0 & 0xFFu) + (p1 & 0xFFu) + (p2 & 0xFFu) + (p3 & 0xFFu);
+                uint32_t sg = ((p0 >> 8) & 0xFFu) + ((p1 >> 8) & 0xFFu) + ((p2 >> 8) & 0xFFu) + ((p3 >> 8) & 0xFFu);
+                uint32_t sb = ((p0 >> 16) & 0xFFu) + ((p1 >> 16) & 0xFFu) + ((p2 >> 16) & 0xFFu) + ((p3 >> 16) & 0xFFu);
+                dst[bx] = RGBA8(sr >> 2, sg >> 2, sb >> 2, 255);
+            }
+        }
+
+        /* 2. Desenfoque separable 3-tap horizontal (1-2-1) */
+        for (int by = 0; by < bh; by++) {
+            const uint32_t *src = &r->blur_a[by * bw];
+            uint32_t *dst = &r->blur_b[by * bw];
+            for (int bx = 0; bx < bw; bx++) {
+                uint32_t pl = src[(bx > 0) ? (bx - 1) : 0];
+                uint32_t pc = src[bx];
+                uint32_t pr = src[(bx + 1 < bw) ? (bx + 1) : (bw - 1)];
+                uint32_t sr = (pl & 0xFFu) + ((pc & 0xFFu) << 1) + (pr & 0xFFu);
+                uint32_t sg = ((pl >> 8) & 0xFFu) + (((pc >> 8) & 0xFFu) << 1) + ((pr >> 8) & 0xFFu);
+                uint32_t sb = ((pl >> 16) & 0xFFu) + (((pc >> 16) & 0xFFu) << 1) + ((pr >> 16) & 0xFFu);
+                dst[bx] = RGBA8(sr >> 2, sg >> 2, sb >> 2, 255);
+            }
+        }
+
+        /* 3. Desenfoque separable 3-tap vertical (1-2-1) + atenuacion fria sutil */
+        for (int by = 0; by < bh; by++) {
+            const uint32_t *ru = &r->blur_b[(by > 0) ? ((by - 1) * bw) : 0];
+            const uint32_t *rc = &r->blur_b[by * bw];
+            const uint32_t *rd = &r->blur_b[(by + 1 < bh) ? ((by + 1) * bw) : ((bh - 1) * bw)];
+            uint32_t *dst = &r->blur_a[by * bw];
+            for (int bx = 0; bx < bw; bx++) {
+                uint32_t pu = ru[bx], pc = rc[bx], pd = rd[bx];
+                uint32_t sr = ((pu & 0xFFu) + ((pc & 0xFFu) << 1) + (pd & 0xFFu)) >> 2;
+                uint32_t sg = (((pu >> 8) & 0xFFu) + (((pc >> 8) & 0xFFu) << 1) + ((pd >> 8) & 0xFFu)) >> 2;
+                uint32_t sb = (((pu >> 16) & 0xFFu) + (((pc >> 16) & 0xFFu) << 1) + ((pd >> 16) & 0xFFu)) >> 2;
+                /* Atenuar fondo ~30% hacia azul pizarra suave para realzar el cristal blanco */
+                sr = (sr * 176u + 18u * 79u) >> 8;
+                sg = (sg * 176u + 28u * 79u) >> 8;
+                sb = (sb * 176u + 42u * 79u) >> 8;
+                dst[bx] = RGBA8(sr, sg, sb, 255);
+            }
+        }
+
+        /* 4. Componer fondo desenfocado + atenuado sobre bb proporcional a alpha */
+        uint32_t blend_a = (uint32_t)(a * 235.0f + 0.5f);
+        if (blend_a > 255u) blend_a = 255u;
+        uint32_t ia = 255u - blend_a;
+        for (int y = 0; y < H; y++) {
+            int by = y >> 2;
+            if (by >= bh) by = bh - 1;
+            const uint32_t *brow = &r->blur_a[by * bw];
+            uint32_t *drow = &bb[y * W];
+            for (int x = 0; x < W; x++) {
+                int bx = x >> 2;
+                if (bx >= bw) bx = bw - 1;
+                uint32_t sp = brow[bx];
+                uint32_t dp = drow[x];
+                uint32_t rb = (sp & 0x00FF00FFu) * blend_a + (dp & 0x00FF00FFu) * ia + 0x00800080u;
+                rb = ((rb + ((rb >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+                uint32_t g = ((sp >> 8) & 0xFFu) * blend_a + ((dp >> 8) & 0xFFu) * ia + 128u;
+                g = (g + (g >> 8)) >> 8;
+                drow[x] = 0xFF000000u | rb | (g << 8);
+            }
+        }
+    } else {
+        uint8_t da = (uint8_t)(a * 96.0f + 0.5f);
+        for (int i = 0; i < W * H; i++) {
+            bb[i] = blendOver(bb[i], 18, 28, 42, da);
+        }
+    }
+}
+
+static void drawSparkleStarAA(uint32_t *buf, uint32_t stride_px, int W, int H,
+                              float cx, float cy, float size, uint32_t color) {
+    int ix0 = clampi((int)floorf(cx - size - 2.0f), 0, W - 1);
+    int iy0 = clampi((int)floorf(cy - size - 2.0f), 0, H - 1);
+    int ix1 = clampi((int)ceilf(cx + size + 2.0f), 0, W - 1);
+    int iy1 = clampi((int)ceilf(cy + size + 2.0f), 0, H - 1);
+    uint8_t cr = (uint8_t)(color & 0xFFu);
+    uint8_t cg = (uint8_t)((color >> 8) & 0xFFu);
+    uint8_t cb = (uint8_t)((color >> 16) & 0xFFu);
+    float ca = (float)((color >> 24) & 0xFFu);
+    if (ca <= 0.5f || size <= 1.0f) return;
+
+    float inv_sz = 1.0f / size;
+    for (int py = iy0; py <= iy1; py++) {
+        float ay = fabsf((float)py + 0.5f - cy) * inv_sz;
+        uint32_t *row = &buf[py * stride_px];
+        for (int px = ix0; px <= ix1; px++) {
+            float ax = fabsf((float)px + 0.5f - cx) * inv_sz;
+            /* Estrella de 4 puntas afiladas (astroide suave) */
+            float d = powf(ax, 0.55f) + powf(ay, 0.55f) - 1.0f;
+            if (d < 0.25f) {
+                float cov = clampf((0.18f - d) * 3.8f, 0.0f, 1.0f);
+                uint8_t a = (uint8_t)(cov * ca + 0.5f);
+                if (a > 0) row[px] = blendOver(row[px], cr, cg, cb, a);
+            }
+        }
+    }
+}
+
+static void drawDownArrowFilledAA(uint32_t *buf, uint32_t stride_px, int W, int H,
+                                  float cx, float top_y, float stem_w, float stem_h,
+                                  float head_w, float head_h, uint32_t col_top, uint32_t col_bot) {
+    float bot_y = top_y + stem_h + head_h;
+    float total_h = (bot_y - top_y > 1.0f) ? (bot_y - top_y) : 1.0f;
+    int ix0 = clampi((int)floorf(cx - head_w * 0.5f - 2.0f), 0, W - 1);
+    int ix1 = clampi((int)ceilf(cx + head_w * 0.5f + 2.0f), 0, W - 1);
+    int iy0 = clampi((int)floorf(top_y - 2.0f), 0, H - 1);
+    int iy1 = clampi((int)ceilf(bot_y + 2.0f), 0, H - 1);
+
+    float r0 = (float)(col_top & 0xFFu), g0 = (float)((col_top >> 8) & 0xFFu),
+          b0 = (float)((col_top >> 16) & 0xFFu), a0 = (float)((col_top >> 24) & 0xFFu);
+    float r1 = (float)(col_bot & 0xFFu), g1 = (float)((col_bot >> 8) & 0xFFu),
+          b1 = (float)((col_bot >> 16) & 0xFFu), a1 = (float)((col_bot >> 24) & 0xFFu);
+
+    float head_y0 = top_y + stem_h;
+    for (int py = iy0; py <= iy1; py++) {
+        float y = (float)py + 0.5f;
+        if (y < top_y - 1.0f || y > bot_y + 1.0f) continue;
+        float t = clampf((y - top_y) / total_h, 0.0f, 1.0f);
+        uint8_t cr = (uint8_t)(r0 + (r1 - r0) * t + 0.5f);
+        uint8_t cg = (uint8_t)(g0 + (g1 - g0) * t + 0.5f);
+        uint8_t cb = (uint8_t)(b0 + (b1 - b0) * t + 0.5f);
+        float ba = a0 + (a1 - a0) * t;
+
+        float half_w = 0.0f;
+        float y_cov = 1.0f;
+        if (y < head_y0) {
+            half_w = stem_w * 0.5f;
+            y_cov = clampf(y - top_y + 0.5f, 0.0f, 1.0f);
+        } else {
+            float ht = clampf((y - head_y0) / (head_h > 1.0f ? head_h : 1.0f), 0.0f, 1.0f);
+            half_w = (head_w * 0.5f) * (1.0f - ht);
+            y_cov = clampf(bot_y - y + 0.5f, 0.0f, 1.0f);
+        }
+        uint32_t *row = &buf[py * stride_px];
+        for (int px = ix0; px <= ix1; px++) {
+            float dx = fabsf((float)px + 0.5f - cx);
+            float x_cov = clampf(half_w - dx + 0.65f, 0.0f, 1.0f);
+            float cov = x_cov * y_cov;
+            if (cov > 0.01f) {
+                uint8_t a = (uint8_t)(cov * ba + 0.5f);
+                if (a > 0) row[px] = blendOver(row[px], cr, cg, cb, a);
+            }
+        }
+    }
+}
+
+/* Dibuja arco orbital eliptico azul neon (front_half=false detras del cartucho, true delante) */
+static void drawOrbitalHaloHalf(uint32_t *buf, uint32_t stride_px, int W, int H,
+                                float cx, float cy, float rx, float ry, float thickness,
+                                float spin_ang, float alpha, bool front_half) {
+    if (alpha <= 0.01f) return;
+    int ix0 = clampi((int)floorf(cx - rx - thickness - 4.0f), 0, W - 1);
+    int ix1 = clampi((int)ceilf(cx + rx + thickness + 4.0f), 0, W - 1);
+    int iy0 = clampi((int)floorf(cy - ry - thickness - 4.0f), 0, H - 1);
+    int iy1 = clampi((int)ceilf(cy + ry + thickness + 4.0f), 0, H - 1);
+
+    float inv_rx = 1.0f / (rx > 1.0f ? rx : 1.0f);
+    float inv_ry = 1.0f / (ry > 1.0f ? ry : 1.0f);
+    float half_t = thickness * 0.5f;
+
+    for (int py = iy0; py <= iy1; py++) {
+        float dy = (float)py + 0.5f - cy;
+        if (front_half ? (dy < -1.0f) : (dy > 1.0f)) continue;
+        float ny = dy * inv_ry;
+        uint32_t *row = &buf[py * stride_px];
+        for (int px = ix0; px <= ix1; px++) {
+            float dx = (float)px + 0.5f - cx;
+            float nx = dx * inv_rx;
+            float r = sqrtf(nx * nx + ny * ny);
+            if (r < 0.2f) continue;
+            /* Distancia aproximada en pixeles a la elipse unitaria */
+            float gx = nx * inv_rx;
+            float gy = ny * inv_ry;
+            float grad = sqrtf(gx * gx + gy * gy);
+            float dist_px = fabsf(r - 1.0f) / (grad > 1e-4f ? grad : 1e-4f);
+            float d = dist_px - half_t;
+            if (d < 2.2f) {
+                float ang = atan2f(ny, nx);
+                /* Onda giratoria de intensidad azul neon a lo largo del halo */
+                float phase = ang - spin_ang;
+                float wave = 0.55f + 0.45f * sinf(phase * 2.0f);
+                /* Abertura sutil en los extremos para simular dos arcos de movimiento */
+                float gap = smoothstepf(0.18f, 0.55f, fabsf(sinf(phase + 0.4f)));
+                float core = clampf(0.55f - d, 0.0f, 1.0f);
+                float glow = clampf(1.0f - fabsf(dist_px) / (half_t + 2.8f), 0.0f, 1.0f) * 0.45f;
+                float cov = clampf((core + glow) * (0.45f + 0.55f * gap) * alpha, 0.0f, 1.0f);
+                if (cov > 0.01f) {
+                    uint8_t cr = (uint8_t)(28.0f + 92.0f * wave);
+                    uint8_t cg = (uint8_t)(200.0f + 46.0f * wave);
+                    uint8_t cb = 255;
+                    uint8_t a  = (uint8_t)(cov * (front_half ? 235.0f : 155.0f));
+                    row[px] = blendOver(row[px], cr, cg, cb, a);
+                }
+            }
+        }
+    }
+}
+
+static void drawNeonSpinnerAA(uint32_t *buf, uint32_t stride_px, int W, int H,
+                              float cx, float cy, float radius, float thickness,
+                              float spin_rad, float alpha) {
+    if (alpha <= 0.01f) return;
+    float half_t = thickness * 0.5f;
+    int ix0 = clampi((int)floorf(cx - radius - half_t - 4.0f), 0, W - 1);
+    int ix1 = clampi((int)ceilf(cx + radius + half_t + 4.0f), 0, W - 1);
+    int iy0 = clampi((int)floorf(cy - radius - half_t - 4.0f), 0, H - 1);
+    int iy1 = clampi((int)ceilf(cy + radius + half_t + 4.0f), 0, H - 1);
+    const float two_pi = (float)(2.0 * M_PI);
+    const float arc_len = 4.55f; /* ~260 grados */
+
+    for (int py = iy0; py <= iy1; py++) {
+        float dy = (float)py + 0.5f - cy;
+        uint32_t *row = &buf[py * stride_px];
+        for (int px = ix0; px <= ix1; px++) {
+            float dx = (float)px + 0.5f - cx;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float d = fabsf(dist - radius) - half_t;
+            if (d < 2.5f) {
+                float ring_cov = clampf(0.55f - d, 0.0f, 1.0f);
+                /* Pista sutil gris-azulada de fondo */
+                if (ring_cov > 0.01f) {
+                    uint8_t ta = (uint8_t)(ring_cov * 46.0f * alpha + 0.5f);
+                    if (ta > 0) row[px] = blendOver(row[px], 150, 184, 210, ta);
+                }
+                /* Arco giratorio azul neon con degradado suave hacia la punta */
+                float ang = atan2f(dy, dx);
+                float rel = fmodf(ang - spin_rad, two_pi);
+                if (rel < 0.0f) rel += two_pi;
+                if (rel <= arc_len) {
+                    float t = rel / arc_len; /* 0 = cola, 1 = cabeza brillante */
+                    float cap_fade = smoothstepf(0.0f, 0.08f, t) * smoothstepf(1.0f, 0.94f, t);
+                    float glow = clampf(1.0f - fabsf(dist - radius) / (half_t + 2.5f), 0.0f, 1.0f) * 0.35f * t;
+                    float cov = clampf((ring_cov * (0.28f + 0.72f * t) * (0.35f + 0.65f * cap_fade) + glow) * alpha, 0.0f, 1.0f);
+                    if (cov > 0.01f) {
+                        uint8_t cr = (uint8_t)(16.0f + 56.0f * t);
+                        uint8_t cg = (uint8_t)(176.0f + 68.0f * t);
+                        uint8_t cb = 255;
+                        uint8_t a  = (uint8_t)(cov * 250.0f);
+                        row[px] = blendOver(row[px], cr, cg, cb, a);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
+                              const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+    const int W = r->fb_w;
+    const int H = r->fb_h;
+    const float S = r->scale;
+    const float a = clampf(ui->mount_modal_alpha, 0.0f, 1.0f);
+    if (a <= 0.005f) return;
+
+    const float t = ui->mount_modal_time;
+    const float slide_y = (1.0f - a) * 14.0f * S;
+    const float cw = 368.0f * S;
+    const float ch = 456.0f * S;
+    const float cx = (float)W * 0.5f;
+    const float cy = (float)H * 0.5f + slide_y;
+    const float x0 = cx - cw * 0.5f;
+    const float y0 = cy - ch * 0.5f;
+    const float rad = 24.0f * S;
+
+    /* Sombra suave + halo perimetral glassmorphism blanco/cian */
+    drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 10.0f * S, cw, ch, rad,
+                      0.0f, 26.0f * S, 16, 36, 58, a * 88.0f, false);
+    drawPillOuterGlow(bb, stride_px, W, H, x0, y0, cw, ch, rad,
+                      0.0f, 14.0f * S, 180, 232, 255, a * 75.0f, false);
+
+    /* Tarjeta modal translucida blanca (glassmorphism) */
+    fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
+                      RGBA8(255, 255, 255, (uint8_t)(a * 234.0f)),
+                      RGBA8(236, 246, 255, (uint8_t)(a * 226.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.6f * S,
+                        RGBA8(255, 255, 255, (uint8_t)(a * 245.0f)), false);
+
+    /* --- Ilustracion superior: cartucho descendiendo hacia ranura brillante --- */
+    float slot_cx = cx;
+    float slot_cy = y0 + 190.0f * S;
+    float slot_bw = 152.0f * S;
+    float slot_bh = 36.0f * S;
+    float pulse = 0.82f + 0.18f * sinf(t * 4.2f);
+
+    /* Resplandor azul neon bajo y sobre la ranura */
+    drawPillOuterGlow(bb, stride_px, W, H,
+                      slot_cx - 62.0f * S, slot_cy - 10.0f * S, 124.0f * S, 20.0f * S, 10.0f * S,
+                      0.0f, 20.0f * S, 36, 218, 255, a * 125.0f * pulse, false);
+
+    /* Bisel exterior minimalista de la ranura */
+    fillRoundedRectAA(bb, stride_px, W, H,
+                      slot_cx - slot_bw * 0.5f, slot_cy - slot_bh * 0.5f, slot_bw, slot_bh, 11.0f * S,
+                      RGBA8(246, 251, 255, (uint8_t)(a * 242.0f)),
+                      RGBA8(224, 236, 248, (uint8_t)(a * 242.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H,
+                        slot_cx - slot_bw * 0.5f, slot_cy - slot_bh * 0.5f, slot_bw, slot_bh, 11.0f * S,
+                        1.4f * S, RGBA8(168, 194, 218, (uint8_t)(a * 225.0f)), false);
+
+    /* Cavidad oscura retroiluminada de la ranura */
+    float cav_w = 114.0f * S;
+    float cav_h = 15.0f * S;
+    fillRoundedRectAA(bb, stride_px, W, H,
+                      slot_cx - cav_w * 0.5f, slot_cy - cav_h * 0.5f, cav_w, cav_h, 5.0f * S,
+                      RGBA8(32, 68, 98, (uint8_t)(a * 238.0f)),
+                      RGBA8(56, 152, 210, (uint8_t)(a * 238.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H,
+                        slot_cx - cav_w * 0.5f, slot_cy - cav_h * 0.5f, cav_w, cav_h, 5.0f * S,
+                        1.4f * S, RGBA8(72, 228, 255, (uint8_t)(a * 225.0f * pulse)), false);
+
+    /* Flecha animada azul neon descendiendo hacia la ranura */
+    float arrow_bob = sinf(t * 4.5f) * 3.5f * S;
+    drawDownArrowFilledAA(bb, stride_px, W, H,
+                          cx, y0 + 150.0f * S + arrow_bob,
+                          15.0f * S, 18.0f * S, 34.0f * S, 18.0f * S,
+                          RGBA8(110, 238, 255, (uint8_t)(a * 215.0f)),
+                          RGBA8(16, 184, 248, (uint8_t)(a * 245.0f)));
+
+    /* Mitad trasera del halo giratorio azul neon */
+    float cart_bob = sinf(t * 2.8f) * 4.0f * S;
+    float cart_cy  = y0 + 102.0f * S + cart_bob;
+    float spin_ang = t * 2.9f;
+    drawOrbitalHaloHalf(bb, stride_px, W, H, cx, cart_cy + 4.0f * S, 76.0f * S, 24.0f * S,
+                        4.2f * S, spin_ang, a, false);
+
+    /* Cartucho de Switch estilizado (usa el sprite real del juego seleccionado) */
+    const uint32_t *cspr = NULL;
+    if (cat && ui->mount_modal_game_idx >= 0 && ui->mount_modal_game_idx < cat->count) {
+        cspr = cat->games[ui->mount_modal_game_idx].cart_sprite;
+    }
+    if (cspr && a > 0.15f) {
+        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cx, cart_cy, -0.025f, 0.45f, false, H);
+    } else {
+        /* Respaldo minimalista si no hubiera sprite */
+        float kw = 82.0f * S, kh = 118.0f * S;
+        fillRoundedRectAA(bb, stride_px, W, H, cx - kw * 0.5f, cart_cy - kh * 0.5f, kw, kh, 9.0f * S,
+                          RGBA8(56, 64, 76, (uint8_t)(a * 245.0f)),
+                          RGBA8(32, 38, 46, (uint8_t)(a * 245.0f)), false);
+        fillRoundedRectAA(bb, stride_px, W, H, cx - kw * 0.40f, cart_cy - kh * 0.40f, kw * 0.80f, kh * 0.24f, 4.0f * S,
+                          RGBA8(228, 36, 48, (uint8_t)(a * 245.0f)),
+                          RGBA8(204, 24, 36, (uint8_t)(a * 245.0f)), false);
+    }
+
+    /* Mitad delantera del halo giratorio azul neon envolviendo el cartucho */
+    drawOrbitalHaloHalf(bb, stride_px, W, H, cx, cart_cy + 4.0f * S, 76.0f * S, 24.0f * S,
+                        4.5f * S, spin_ang, a, true);
+
+    /* Destellos estelares azul cian alrededor del cartucho */
+    float sp1 = 0.55f + 0.45f * sinf(t * 3.8f);
+    float sp2 = 0.55f + 0.45f * sinf(t * 3.8f + 2.1f);
+    float sp3 = 0.55f + 0.45f * sinf(t * 3.8f + 4.2f);
+    drawSparkleStarAA(bb, stride_px, W, H, cx - 64.0f * S, cart_cy - 34.0f * S, 10.5f * S,
+                      RGBA8(72, 224, 255, (uint8_t)(a * 225.0f * sp1)));
+    drawSparkleStarAA(bb, stride_px, W, H, cx + 68.0f * S, cart_cy + 24.0f * S, 8.5f * S,
+                      RGBA8(96, 232, 255, (uint8_t)(a * 210.0f * sp2)));
+    drawSparkleStarAA(bb, stride_px, W, H, cx - 58.0f * S, cart_cy + 36.0f * S, 6.5f * S,
+                      RGBA8(120, 236, 255, (uint8_t)(a * 195.0f * sp3)));
+
+    /* --- Texto destacado central: "Montando..." + nombre del juego --- */
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
+                          cx, y0 + 264.0f * S, "Montando...", cw - 44.0f * S,
+                          RGBA8(26, 42, 60, (uint8_t)(a * 255.0f)), 1.04f * S, false);
+    const char *gtitle = (ui->mount_modal_title[0]) ? ui->mount_modal_title : "Cartucho Nintendo Switch";
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                          cx, y0 + 296.0f * S, gtitle, cw - 48.0f * S,
+                          RGBA8(72, 92, 114, (uint8_t)(a * 255.0f)), 0.94f * S, false);
+
+    /* --- Spinner circular azul neon --- */
+    drawNeonSpinnerAA(bb, stride_px, W, H, cx, y0 + 340.0f * S, 17.0f * S, 4.0f * S, t * 4.8f, a);
+
+    /* --- Barra de progreso delgada y fluida --- */
+    float bar_w = 228.0f * S;
+    float bar_h = 8.0f * S;
+    float bar_x = cx - bar_w * 0.5f;
+    float bar_y = y0 + 382.0f * S;
+    fillRoundedRectAA(bb, stride_px, W, H, bar_x, bar_y, bar_w, bar_h, bar_h * 0.5f,
+                      RGBA8(198, 214, 230, (uint8_t)(a * 220.0f)),
+                      RGBA8(212, 224, 238, (uint8_t)(a * 220.0f)), false);
+
+    float prog = clampf(ui->mount_modal_progress, 0.10f, 1.0f);
+    float fill_w = bar_w * prog;
+    if (fill_w < bar_h) fill_w = bar_h;
+    fillRoundedRectAA(bb, stride_px, W, H, bar_x, bar_y, fill_w, bar_h, bar_h * 0.5f,
+                      RGBA8(20, 214, 255, (uint8_t)(a * 250.0f)),
+                      RGBA8(14, 158, 238, (uint8_t)(a * 250.0f)), false);
+    /* Brillo fluido deslizandose por la barra de progreso */
+    float sh_w = 46.0f * S;
+    float sh_t = fmodf(t * 0.95f, 1.0f);
+    float sh_x = bar_x + sh_t * (fill_w - sh_w);
+    if (fill_w > sh_w + 4.0f * S) {
+        fillRoundedRectAA(bb, stride_px, W, H, sh_x, bar_y, sh_w, bar_h, bar_h * 0.5f,
+                          RGBA8(180, 248, 255, (uint8_t)(a * 165.0f)),
+                          RGBA8(110, 236, 255, (uint8_t)(a * 135.0f)), false);
+    }
+
+    /* --- Texto complementario inferior simple --- */
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                          cx, y0 + 420.0f * S, "Por favor, espera...", cw - 48.0f * S,
+                          RGBA8(96, 114, 136, (uint8_t)(a * 245.0f)), 0.86f * S, false);
+}
+
+static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
+                           const VgcV2UiState *ui) {
+    const int W = r->fb_w;
+    const int H = r->fb_h;
+    const float S = r->scale;
+    const float a = clampf(ui->error_modal_alpha, 0.0f, 1.0f);
+    if (a <= 0.005f) return;
+
+    const float cw = 516.0f * S;
+    const float ch = 258.0f * S;
+    const float cx = (float)W * 0.5f;
+    const float cy = (float)H * 0.5f + (1.0f - a) * 10.0f * S;
+    const float x0 = cx - cw * 0.5f;
+    const float y0 = cy - ch * 0.5f;
+    const float rad = 22.0f * S;
+
+    drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 8.0f * S, cw, ch, rad,
+                      0.0f, 24.0f * S, 24, 18, 26, a * 96.0f, false);
+    fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
+                      RGBA8(255, 255, 255, (uint8_t)(a * 244.0f)),
+                      RGBA8(255, 244, 246, (uint8_t)(a * 240.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.8f * S,
+                        RGBA8(236, 98, 112, (uint8_t)(a * 225.0f)), false);
+
+    /* Icono circular de alerta (!) */
+    float ic_y = y0 + 52.0f * S;
+    fillCircleAA(bb, stride_px, W, H, cx, ic_y, 24.0f * S,
+                 RGBA8(236, 76, 92, (uint8_t)(a * 245.0f)), false);
+    drawLineCapsuleAA(bb, stride_px, W, H, cx, ic_y - 10.0f * S, cx, ic_y + 2.0f * S, 2.6f * S,
+                      RGBA8(255, 255, 255, (uint8_t)(a * 255.0f)), false);
+    fillCircleAA(bb, stride_px, W, H, cx, ic_y + 10.0f * S, 2.8f * S,
+                 RGBA8(255, 255, 255, (uint8_t)(a * 255.0f)), false);
+
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
+                          cx, y0 + 112.0f * S, "Error al montar el juego", cw - 48.0f * S,
+                          RGBA8(146, 30, 44, (uint8_t)(a * 255.0f)), 0.92f * S, false);
+
+    const char *msg = (ui->error_modal_msg[0]) ? ui->error_modal_msg
+                    : "Error al montar el juego. Verifica el archivo o el almacenamiento.";
+    /* Dividir limpiamente en 2 lineas si contiene ". " para lectura clara y equilibrada */
+    const char *split = strstr(msg, ". ");
+    if (split) {
+        char line1[160];
+        size_t len1 = (size_t)(split - msg) + 1;
+        if (len1 >= sizeof(line1)) len1 = sizeof(line1) - 1;
+        memcpy(line1, msg, len1);
+        line1[len1] = '\0';
+        const char *line2 = split + 2;
+        drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                              cx, y0 + 146.0f * S, line1, cw - 52.0f * S,
+                              RGBA8(64, 78, 96, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+        drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                              cx, y0 + 172.0f * S, line2, cw - 52.0f * S,
+                              RGBA8(64, 78, 96, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+    } else {
+        drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                              cx, y0 + 156.0f * S, msg, cw - 52.0f * S,
+                              RGBA8(64, 78, 96, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+    }
+
+    /* Boton pildora inferior (A) Aceptar */
+    float bw = 164.0f * S, bh = 38.0f * S;
+    float bx = cx - bw * 0.5f, by = y0 + ch - 54.0f * S;
+    fillRoundedRectAA(bb, stride_px, W, H, bx, by, bw, bh, bh * 0.5f,
+                      RGBA8(32, 184, 244, (uint8_t)(a * 245.0f)),
+                      RGBA8(16, 146, 224, (uint8_t)(a * 245.0f)), false);
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_badge_b,
+                          cx, by + bh * 0.68f, "(A) Aceptar", bw - 20.0f * S,
+                          RGBA8(255, 255, 255, (uint8_t)(a * 255.0f)), 0.98f * S, false);
+}
+
+/* -------------------------------------------------------------------------- */
 void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                       const VgcV2Catalog *cat, const VgcV2UiState *ui) {
     if (!r || !r->bg_cache || !r->backbuf || !fb || !ui) return;
@@ -2508,8 +3012,17 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
     uint32_t *bb = r->backbuf;
     const uint32_t bb_stride = (uint32_t)W;
 
-    /* 1. Restaurar solo filas dinamicas (0..dirty_h) en RAM cacheable (el footer estatico queda intacto) */
-    memcpy(bb, r->bg_cache, (size_t)W * (size_t)r->dirty_h * sizeof(uint32_t));
+    bool modal_active = (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) ||
+                        (ui->error_modal_active && ui->error_modal_alpha > 0.005f);
+
+    /* 1. Restaurar filas dinamicas (o pantalla completa si hay/hubo modal que atenuo el footer) */
+    if (modal_active || r->modal_was_active) {
+        memcpy(bb, r->bg_cache, (size_t)W * (size_t)H * sizeof(uint32_t));
+        r->footer_cached_mode = -1;
+    } else {
+        memcpy(bb, r->bg_cache, (size_t)W * (size_t)r->dirty_h * sizeof(uint32_t));
+    }
+    r->modal_was_active = modal_active;
 
     /* 2. Flechas minimalistas pre-renderizadas en extremos izquierdo y derecho (despejadas de la tarjeta superior derecha) */
     float nudge_l = ui->arrow_flash_l * 4.0f * S;
@@ -2808,6 +3321,15 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 r->footer_cached_mode = want_mode;
             }
         }
+    }
+
+    /* 6c. Ventana flotante ilustrativa de montaje o alerta modal de error (glassmorphism) */
+    if (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) {
+        applyBackdropBlurAndDim(r, bb, ui->mount_modal_alpha);
+        drawMountingModal(r, bb, bb_stride, cat, ui);
+    } else if (ui->error_modal_active && ui->error_modal_alpha > 0.005f) {
+        applyBackdropBlurAndDim(r, bb, ui->error_modal_alpha);
+        drawErrorModal(r, bb, bb_stride, ui);
     }
 
     /* 7. Transferencia lineal pura (write-only burst) de RAM cacheable -> framebuffer WC */

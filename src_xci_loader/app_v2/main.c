@@ -24,10 +24,13 @@ typedef struct {
 
 typedef enum {
     SLOT_ANIM_IDLE = 0,
+    SLOT_ANIM_MOUNT_MODAL,
+    SLOT_ANIM_MOUNT_MODAL_OUT,
     SLOT_ANIM_INSERTING,
     SLOT_ANIM_INSERT_HOLD,
     SLOT_ANIM_INSERT_REVERT,
-    SLOT_ANIM_EJECTING
+    SLOT_ANIM_EJECTING,
+    SLOT_ANIM_ERROR_MODAL
 } SlotAnimPhase;
 
 typedef struct {
@@ -408,8 +411,28 @@ int main(int argc, char *argv[]) {
         }
 
         padUpdate(&pad);
-        u64 kDown = input_locked ? 0 : padGetButtonsDown(&pad);
+        u64 rawDown = padGetButtonsDown(&pad);
+        u64 kDown = input_locked ? 0 : rawDown;
         u64 kHeld = input_locked ? 0 : padGetButtons(&pad);
+
+        /* En alerta modal de error: permitir cerrar con A, B, (+) o toque en pantalla */
+        if (slot_phase == SLOT_ANIM_ERROR_MODAL) {
+            HidTouchScreenState err_touch;
+            bool tapped = false;
+            if (hidGetTouchScreenStates(&err_touch, 1) > 0 && err_touch.count > 0) {
+                if (!prev_touched) tapped = true;
+                prev_touched = true;
+            } else {
+                prev_touched = false;
+            }
+            if ((rawDown & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) || tapped) {
+                ui.error_modal_active = false;
+                ui.error_modal_alpha  = 0.0f;
+                ui.error_modal_msg[0] = '\0';
+                slot_phase            = SLOT_ANIM_IDLE;
+                slot_anim_t           = 0.0f;
+            }
+        }
 
         bool trigger_primary = false;
         bool trigger_back    = false;
@@ -607,25 +630,87 @@ int main(int argc, char *argv[]) {
                     startAsyncIoJob(&io_thread, &io_thread_active, &io_job, &catalog, sel, true);
                 } else {
                     if (sel->is_usb && !vgcV2CanAccessUsb(&catalog)) {
-                        ui.overlay_msg    = "USB desconectado: no se puede montar el juego";
-                        ui.overlay_is_err = true;
-                        overlay_timer     = 2.6f;
+                        ui.overlay_msg        = NULL;
+                        ui.overlay_is_err     = false;
+                        overlay_timer         = 0.0f;
+                        ui.error_modal_active = true;
+                        ui.error_modal_alpha  = 0.0f;
+                        snprintf(ui.error_modal_msg, sizeof(ui.error_modal_msg),
+                                 "Error al montar el juego. Verifica el archivo o el almacenamiento.");
+                        slot_phase            = SLOT_ANIM_ERROR_MODAL;
+                        slot_anim_t           = 0.0f;
                     } else {
-                        /* Iniciar montaje asincrono + animacion de insercion en la ranura */
-                        ui.overlay_msg    = NULL;
-                        ui.overlay_is_err = false;
-                        overlay_timer     = 0.0f;
-                        slot_phase        = SLOT_ANIM_INSERTING;
-                        slot_anim_t       = 0.0f;
-                        click_triggered   = false;
+                        /* 1. Abrir ventana flotante ilustrativa y montar en segundo plano con controles bloqueados */
+                        ui.overlay_msg          = NULL;
+                        ui.overlay_is_err       = false;
+                        overlay_timer           = 0.0f;
+                        ui.mount_modal_active   = true;
+                        ui.mount_modal_alpha    = 0.0f;
+                        ui.mount_modal_progress = 0.08f;
+                        ui.mount_modal_time     = 0.0f;
+                        ui.mount_modal_game_idx = real_idx;
+                        snprintf(ui.mount_modal_title, sizeof(ui.mount_modal_title), "%s", sel->title_name);
+                        slot_phase              = SLOT_ANIM_MOUNT_MODAL;
+                        slot_anim_t             = 0.0f;
+                        click_triggered         = false;
                         startAsyncIoJob(&io_thread, &io_thread_active, &io_job, &catalog, sel, false);
                     }
                 }
             }
         }
 
-        /* Maquina de estados de animacion 60 FPS de la ranura/dock */
-        if (slot_phase == SLOT_ANIM_INSERTING) {
+        /* Maquina de estados: Modal de montaje -> Desvanecimiento -> Animacion de insercion 50% -> HOME */
+        if (slot_phase == SLOT_ANIM_MOUNT_MODAL) {
+            ui.mount_modal_time += dt;
+            float fade_in = ui.mount_modal_time / 0.22f;
+            ui.mount_modal_alpha = easeOutCubic(fade_in);
+            /* Avance fluido asintotico hasta 92% mientras el hilo asincrono monta el XCI */
+            float target_p = 0.10f + 0.82f * (1.0f - expf(-0.42f * ui.mount_modal_time));
+            if (target_p > ui.mount_modal_progress) {
+                ui.mount_modal_progress = target_p;
+            }
+
+            __sync_synchronize();
+            if (io_job.done && ui.mount_modal_time >= 0.45f) {
+                finishAsyncIoThread(&io_thread, &io_thread_active);
+                if (io_job.success) {
+                    VgcV2MountedState mst;
+                    if (vgcV2ReadMountedState(&mst)) {
+                        ui.mounted_title_id = mst.title_id;
+                        snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
+                    } else if (io_job.game) {
+                        ui.mounted_title_id = (io_job.game->title_id != 0) ? io_job.game->title_id : io_job.game->package_id;
+                        snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", io_job.game->path);
+                    }
+                    ui.mount_modal_progress = 1.0f;
+                    slot_phase              = SLOT_ANIM_MOUNT_MODAL_OUT;
+                    slot_anim_t             = 0.0f;
+                } else {
+                    /* Error de montaje: cerrar ventana de carga y mostrar alerta modal clara */
+                    ui.mount_modal_active   = false;
+                    ui.mount_modal_alpha    = 0.0f;
+                    ui.error_modal_active   = true;
+                    ui.error_modal_alpha    = 0.0f;
+                    snprintf(ui.error_modal_msg, sizeof(ui.error_modal_msg),
+                             "Error al montar el juego. Verifica el archivo o el almacenamiento.");
+                    slot_phase              = SLOT_ANIM_ERROR_MODAL;
+                    slot_anim_t             = 0.0f;
+                }
+            }
+        } else if (slot_phase == SLOT_ANIM_MOUNT_MODAL_OUT) {
+            ui.mount_modal_time += dt;
+            slot_anim_t += dt / 0.22f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+            ui.mount_modal_alpha = 1.0f - easeOutCubic(slot_anim_t);
+            if (slot_anim_t >= 1.0f) {
+                ui.mount_modal_active = false;
+                ui.mount_modal_alpha  = 0.0f;
+                /* Iniciar inmediatamente la animacion de insercion 50% en la ranura iluminada */
+                slot_phase            = SLOT_ANIM_INSERTING;
+                slot_anim_t           = 0.0f;
+                click_triggered       = false;
+            }
+        } else if (slot_phase == SLOT_ANIM_INSERTING) {
             slot_anim_t += dt / 0.56f;
             if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
 
@@ -638,51 +723,26 @@ int main(int argc, char *argv[]) {
             ui.dock_depth      = ins_t;
 
             if (!click_triggered && slot_anim_t >= 0.86f) {
-                click_triggered       = true;
-                ui.click_flash        = 1.0f;
-                ui.show_click_tag     = true;
-                ui.show_inserted_pill = true;
+                click_triggered        = true;
+                ui.click_flash         = 1.0f;
+                ui.show_click_tag      = true;
+                ui.selected_is_mounted = true;
+                ui.show_inserted_pill  = true;
+                ui.footer_show_eject   = true;
             }
 
-            __sync_synchronize();
-            if (slot_anim_t >= 1.0f && !io_job.done) {
-                ui.overlay_msg    = "Montando cartucho virtual...";
-                ui.overlay_is_err = false;
-            }
-            if (slot_anim_t >= 1.0f && io_job.done) {
-                finishAsyncIoThread(&io_thread, &io_thread_active);
-                if (io_job.success) {
-                    VgcV2MountedState mst;
-                    if (vgcV2ReadMountedState(&mst)) {
-                        ui.mounted_title_id = mst.title_id;
-                        snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
-                    } else if (io_job.game) {
-                        ui.mounted_title_id = (io_job.game->title_id != 0) ? io_job.game->title_id : io_job.game->package_id;
-                        snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", io_job.game->path);
-                    }
-                    ui.overlay_msg         = NULL;
-                    ui.overlay_is_err      = false;
-                    ui.selected_is_mounted = true;
-                    ui.show_inserted_pill  = true;
-                    ui.footer_show_eject   = true;
-                    ui.click_flash         = 1.0f;
-                    ui.show_click_tag      = true;
-                    slot_phase             = SLOT_ANIM_INSERT_HOLD;
-                    slot_anim_t            = 0.0f;
-                } else {
-                    /* Montaje fallido: revertir cartucho a su posicion original y mostrar error */
-                    ui.show_inserted_pill = false;
-                    ui.show_click_tag     = false;
-                    ui.overlay_msg        = io_job.status_msg[0] ? io_job.status_msg : "Error al montar el archivo XCI";
-                    ui.overlay_is_err     = true;
-                    overlay_timer         = 3.4f;
-                    slot_phase            = SLOT_ANIM_INSERT_REVERT;
-                    slot_anim_t           = 0.0f;
-                }
+            if (slot_anim_t >= 1.0f) {
+                ui.overlay_msg         = NULL;
+                ui.overlay_is_err      = false;
+                ui.selected_is_mounted = true;
+                ui.show_inserted_pill  = true;
+                ui.footer_show_eject   = true;
+                slot_phase             = SLOT_ANIM_INSERT_HOLD;
+                slot_anim_t            = 0.0f;
             }
         } else if (slot_phase == SLOT_ANIM_INSERT_HOLD) {
             slot_anim_t += dt;
-            if (slot_anim_t >= 0.42f) {
+            if (slot_anim_t >= 0.45f) {
                 slot_phase        = SLOT_ANIM_IDLE;
                 slot_anim_t       = 0.0f;
                 ui.overlay_msg    = NULL;
@@ -690,6 +750,10 @@ int main(int argc, char *argv[]) {
                 overlay_timer     = 0.0f;
                 vgcV2ReturnToHomeOnly();
             }
+        } else if (slot_phase == SLOT_ANIM_ERROR_MODAL) {
+            slot_anim_t += dt / 0.18f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+            ui.error_modal_alpha = easeOutCubic(slot_anim_t);
         } else if (slot_phase == SLOT_ANIM_INSERT_REVERT) {
             slot_anim_t += dt / 0.36f;
             if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;

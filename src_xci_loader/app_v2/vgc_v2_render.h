@@ -134,6 +134,13 @@ typedef struct {
     int       overlay_y0;
     bool      overlay_cached_err;
     char      overlay_cached_msg[256];
+
+    /* Buffers 1/4 de escala para desenfoque suave (glassmorphism) en modales */
+    uint32_t *blur_a;
+    uint32_t *blur_b;
+    int       blur_w;
+    int       blur_h;
+    bool      modal_was_active;
 } VgcV2Renderer;
 
 typedef enum {
@@ -171,6 +178,19 @@ typedef struct {
 
     const char     *overlay_msg;     /* Mensaje modal minimalista opcional (carga/montaje/error) */
     bool            overlay_is_err;
+
+    /* Ventana flotante ilustrativa de montaje (previa a la animacion de insercion) */
+    bool            mount_modal_active;
+    float           mount_modal_alpha;    /* 0..1 desvanecimiento suave entrada/salida */
+    float           mount_modal_progress; /* 0..1 progreso fluido de la barra */
+    float           mount_modal_time;     /* Tiempo animado del spinner, halo y flecha */
+    int             mount_modal_game_idx; /* Indice real en catalog->games[] para ilustrar el cartucho */
+    char            mount_modal_title[256];
+
+    /* Alerta modal de error al montar */
+    bool            error_modal_active;
+    float           error_modal_alpha;    /* 0..1 entrada/salida suave */
+    char            error_modal_msg[256];
 } VgcV2UiState;
 
 /* Inicializa el renderizador y pre-renderiza el fondo estatico + curva Wii + footer pill */
