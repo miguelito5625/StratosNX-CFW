@@ -36,8 +36,101 @@ typedef enum {
     SLOT_ANIM_INSERT_HOLD,
     SLOT_ANIM_INSERT_REVERT,
     SLOT_ANIM_EJECTING,
-    SLOT_ANIM_ERROR_MODAL
+    SLOT_ANIM_ERROR_MODAL,
+    SLOT_ANIM_TRANSFER_MODAL,
+    SLOT_ANIM_TRANSFER_MODAL_OUT
 } SlotAnimPhase;
+
+typedef struct {
+    bool auto_sleep_locked;
+    bool exit_locked;
+    bool home_btn_blocked;
+} TransferSystemLocks;
+
+static void beginTransferSystemLocks(TransferSystemLocks *locks) {
+    if (!locks) return;
+    memset(locks, 0, sizeof(*locks));
+#ifdef __SWITCH__
+    if (R_SUCCEEDED(appletSetAutoSleepDisabled(true))) {
+        locks->auto_sleep_locked = true;
+    }
+    if (R_SUCCEEDED(appletLockExit())) {
+        locks->exit_locked = true;
+    }
+    if (R_SUCCEEDED(appletBeginBlockingHomeButtonShortAndLongPressed(0))) {
+        locks->home_btn_blocked = true;
+    }
+#endif
+}
+
+static void endTransferSystemLocks(TransferSystemLocks *locks) {
+    if (!locks) return;
+#ifdef __SWITCH__
+    if (locks->home_btn_blocked) {
+        appletEndBlockingHomeButtonShortAndLongPressed();
+        locks->home_btn_blocked = false;
+    }
+    if (locks->exit_locked) {
+        appletUnlockExit();
+        locks->exit_locked = false;
+    }
+    if (locks->auto_sleep_locked) {
+        appletSetAutoSleepDisabled(false);
+        locks->auto_sleep_locked = false;
+    }
+#endif
+}
+
+static void moveWorkerFunc(void *arg) {
+    VgcV2MoveJob *job = (VgcV2MoveJob *)arg;
+    if (!job) return;
+    vgcV2ExecuteMoveJob(job);
+}
+
+static bool startMoveThread(Thread *thr, bool *thr_active, VgcV2MoveJob *job, const VgcV2MovePlan *plan) {
+    if (!thr || !thr_active || !job || !plan) return false;
+    memset(job, 0, sizeof(*job));
+    job->plan        = *plan;
+    job->total_bytes = plan->total_bytes;
+
+    Result rc = threadCreate(thr, moveWorkerFunc, job, NULL, 0x40000, 0x2C, -2);
+    if (R_FAILED(rc)) {
+        vgcLog("[XCI-APP-V2][MOVE][ERR] threadCreate fallo (0x%X).", rc);
+        return false;
+    }
+    rc = threadStart(thr);
+    if (R_FAILED(rc)) {
+        threadClose(thr);
+        vgcLog("[XCI-APP-V2][MOVE][ERR] threadStart fallo (0x%X).", rc);
+        return false;
+    }
+    *thr_active = true;
+    return true;
+}
+
+static void finishMoveThread(Thread *thr, bool *thr_active) {
+    if (thr && thr_active && *thr_active) {
+        threadWaitForExit(thr);
+        threadClose(thr);
+        *thr_active = false;
+    }
+}
+
+static void showErrorModal(VgcV2UiState *ui, SlotAnimPhase *slot_phase, float *slot_anim_t,
+                           float *overlay_timer, const char *title, const char *msg) {
+    if (!ui) return;
+    ui->overlay_msg        = NULL;
+    ui->overlay_is_err     = false;
+    if (overlay_timer) *overlay_timer = 0.0f;
+    ui->error_modal_active = true;
+    ui->error_modal_alpha  = 0.0f;
+    snprintf(ui->error_modal_title, sizeof(ui->error_modal_title), "%s",
+             (title && title[0]) ? title : "Aviso");
+    snprintf(ui->error_modal_msg, sizeof(ui->error_modal_msg), "%s",
+             (msg && msg[0]) ? msg : "Ha ocurrido un error inesperado.");
+    if (slot_phase)  *slot_phase  = SLOT_ANIM_ERROR_MODAL;
+    if (slot_anim_t) *slot_anim_t = 0.0f;
+}
 
 typedef struct {
     VgcV2Catalog         *catalog;
@@ -355,6 +448,16 @@ int main(int argc, char *argv[]) {
     AsyncIoJob    io_job;
     memset(&io_job, 0, sizeof(io_job));
 
+    Thread              move_thread;
+    bool                move_thread_active = false;
+    VgcV2MoveJob        move_job;
+    memset(&move_job, 0, sizeof(move_job));
+    int                 move_game_idx = -1;
+    TransferSystemLocks move_locks;
+    memset(&move_locks, 0, sizeof(move_locks));
+    char                post_move_toast[128];
+    post_move_toast[0] = '\0';
+
     uint64_t last_tick       = armGetSystemTick();
     const double tick_freq   = (double)armGetSystemTickFreq();
 
@@ -510,16 +613,42 @@ int main(int argc, char *argv[]) {
                 prev_touched = false;
             }
             if ((rawDown & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) || tapped) {
-                ui.error_modal_active = false;
-                ui.error_modal_alpha  = 0.0f;
-                ui.error_modal_msg[0] = '\0';
-                slot_phase            = SLOT_ANIM_IDLE;
-                slot_anim_t           = 0.0f;
+                ui.error_modal_active   = false;
+                ui.error_modal_alpha    = 0.0f;
+                ui.error_modal_title[0] = '\0';
+                ui.error_modal_msg[0]   = '\0';
+                slot_phase              = SLOT_ANIM_IDLE;
+                slot_anim_t             = 0.0f;
+            }
+        }
+
+        /* En ventana de transferencia activa: escuchar [B] Cancelar y toque sobre boton Cancelar */
+        if (slot_phase == SLOT_ANIM_TRANSFER_MODAL) {
+            bool cancel_tap = false;
+            HidTouchScreenState tr_touch;
+            if (hidGetTouchScreenStates(&tr_touch, 1) > 0 && tr_touch.count > 0) {
+                if (!prev_touched) {
+                    int dummy_idx = -1;
+                    if (vgcV2HitTest(&renderer, &catalog, &ui,
+                                     (int)tr_touch.touches[0].x, (int)tr_touch.touches[0].y,
+                                     &dummy_idx) == VGC_V2_HIT_TRANSFER_CANCEL) {
+                        cancel_tap = true;
+                    }
+                }
+                prev_touched = true;
+            } else {
+                prev_touched = false;
+            }
+            if (((rawDown & HidNpadButton_B) || cancel_tap) && !ui.transfer_cancelling) {
+                __atomic_store_n(&move_job.cancel_requested, 1, __ATOMIC_RELEASE);
+                ui.transfer_cancelling = true;
+                vgcLog("[XCI-APP-V2][MOVE] Usuario solicito cancelar transferencia con [B].");
             }
         }
 
         bool trigger_primary = false;
         bool trigger_back    = false;
+        bool trigger_move    = false;
         bool trigger_exit    = false;
 
         /* Boton (+) Salir */
@@ -530,6 +659,11 @@ int main(int argc, char *argv[]) {
         /* Boton (B) Atras */
         if (kDown & HidNpadButton_B) {
             trigger_back = true;
+        }
+
+        /* Boton (Y) Mover */
+        if (kDown & HidNpadButton_Y) {
+            trigger_move = true;
         }
 
         /* Boton (A) Lanzar / Expulsar */
@@ -641,6 +775,9 @@ int main(int argc, char *argv[]) {
                     case VGC_V2_HIT_BTN_BACK:
                         trigger_back = true;
                         break;
+                    case VGC_V2_HIT_BTN_MOVE:
+                        trigger_move = true;
+                        break;
                     case VGC_V2_HIT_BTN_EXIT:
                         trigger_exit = true;
                         break;
@@ -692,6 +829,48 @@ int main(int argc, char *argv[]) {
             syncMountedSelectionFlags(&catalog, &ui);
         }
 
+        /* Accion [Y] Mover: validaciones previas obligatorias + transferencia segura en hilo secundario */
+        if (trigger_move && slot_phase == SLOT_ANIM_IDLE &&
+            ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
+            int real_idx = ui.filtered_indices[ui.selected_idx];
+            if (real_idx >= 0 && real_idx < catalog.count) {
+                const VgcV2GameEntry *sel = &catalog.games[real_idx];
+                VgcV2MovePlan plan;
+                char err_title[128];
+                char err_msg[256];
+                if (!vgcV2PrepareMovePlan(&catalog, sel, ui.mounted_title_id, ui.mounted_path,
+                                          &plan, err_title, sizeof(err_title), err_msg, sizeof(err_msg))) {
+                    ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+                    showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer, err_title, err_msg);
+                } else {
+                    ui.anim_pos = (float)ui.selected_idx;
+                    ui.overlay_msg        = NULL;
+                    ui.overlay_is_err     = false;
+                    overlay_timer         = 0.0f;
+
+                    if (!startMoveThread(&move_thread, &move_thread_active, &move_job, &plan)) {
+                        showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer,
+                                       "Error al iniciar transferencia",
+                                       "No se pudo crear el hilo de transferencia en segundo plano.");
+                    } else {
+                        beginTransferSystemLocks(&move_locks);
+                        move_game_idx              = real_idx;
+                        ui.transfer_modal_active   = true;
+                        ui.transfer_modal_alpha    = 0.0f;
+                        ui.transfer_modal_progress = 0.0f;
+                        ui.transfer_modal_time     = 0.0f;
+                        ui.transfer_modal_game_idx = real_idx;
+                        ui.transfer_sd_to_usb      = plan.dst_is_usb;
+                        ui.transfer_verifying      = false;
+                        ui.transfer_cancelling     = false;
+                        snprintf(ui.transfer_modal_title, sizeof(ui.transfer_modal_title), "%s", sel->title_name);
+                        slot_phase                 = SLOT_ANIM_TRANSFER_MODAL;
+                        slot_anim_t                = 0.0f;
+                    }
+                }
+            }
+        }
+
         /* Accion principal [A]: Lanzar (insertar asincrono) o Expulsar (extraer asincrono) */
         if (trigger_primary && slot_phase == SLOT_ANIM_IDLE &&
             ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
@@ -714,15 +893,9 @@ int main(int argc, char *argv[]) {
                     startAsyncIoJob(&io_thread, &io_thread_active, &io_job, &catalog, sel, true);
                 } else {
                     if (sel->is_usb && !vgcV2CanAccessUsb(&catalog)) {
-                        ui.overlay_msg        = NULL;
-                        ui.overlay_is_err     = false;
-                        overlay_timer         = 0.0f;
-                        ui.error_modal_active = true;
-                        ui.error_modal_alpha  = 0.0f;
-                        snprintf(ui.error_modal_msg, sizeof(ui.error_modal_msg),
-                                 "Error al montar el juego. Verifica el archivo o el almacenamiento.");
-                        slot_phase            = SLOT_ANIM_ERROR_MODAL;
-                        slot_anim_t           = 0.0f;
+                        showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer,
+                                       "Error al montar el juego",
+                                       "Error al montar el juego. Verifica el archivo o el almacenamiento.");
                     } else {
                         /* 1. Abrir ventana flotante ilustrativa y montar en segundo plano con controles bloqueados */
                         ui.overlay_msg          = NULL;
@@ -773,12 +946,9 @@ int main(int argc, char *argv[]) {
                     /* Error de montaje: cerrar ventana de carga y mostrar alerta modal clara */
                     ui.mount_modal_active   = false;
                     ui.mount_modal_alpha    = 0.0f;
-                    ui.error_modal_active   = true;
-                    ui.error_modal_alpha    = 0.0f;
-                    snprintf(ui.error_modal_msg, sizeof(ui.error_modal_msg),
-                             "Error al montar el juego. Verifica el archivo o el almacenamiento.");
-                    slot_phase              = SLOT_ANIM_ERROR_MODAL;
-                    slot_anim_t             = 0.0f;
+                    showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer,
+                                   "Error al montar el juego",
+                                   "Error al montar el juego. Verifica el archivo o el almacenamiento.");
                 }
             }
         } else if (slot_phase == SLOT_ANIM_MOUNT_MODAL_OUT) {
@@ -833,6 +1003,70 @@ int main(int argc, char *argv[]) {
                 ui.overlay_is_err = false;
                 overlay_timer     = 0.0f;
                 vgcV2ReturnToHomeOnly();
+            }
+        } else if (slot_phase == SLOT_ANIM_TRANSFER_MODAL) {
+            ui.transfer_modal_time += dt;
+            float fade_in = ui.transfer_modal_time / 0.22f;
+            ui.transfer_modal_alpha = easeOutCubic(fade_in);
+
+            uint64_t copied = __atomic_load_n(&move_job.bytes_copied, __ATOMIC_ACQUIRE);
+            uint64_t total  = __atomic_load_n(&move_job.total_bytes,  __ATOMIC_ACQUIRE);
+            if (total > 0) {
+                float p = (float)((double)copied / (double)total);
+                if (p < 0.0f) p = 0.0f;
+                if (p > 1.0f) p = 1.0f;
+                ui.transfer_modal_progress = p;
+            }
+            ui.transfer_verifying = (__atomic_load_n(&move_job.verifying, __ATOMIC_ACQUIRE) != 0);
+
+            if (__atomic_load_n(&move_job.done, __ATOMIC_ACQUIRE) != 0) {
+                finishMoveThread(&move_thread, &move_thread_active);
+                endTransferSystemLocks(&move_locks);
+
+                int res_code = __atomic_load_n(&move_job.result_code, __ATOMIC_ACQUIRE);
+                if (res_code == (int)VGC_V2_MOVE_OK) {
+                    ui.transfer_modal_progress = 1.0f;
+                    if (move_game_idx >= 0 && move_game_idx < catalog.count) {
+                        vgcV2ApplyMovedGame(&catalog, move_game_idx, &move_job.plan);
+                        vgcV2BakeCartridgeSprite(&catalog.games[move_game_idx]);
+                    }
+                    ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+                    rebuildFilteredCatalog(&catalog, &ui, move_job.plan.dst_path);
+                    syncMountedSelectionFlags(&catalog, &ui);
+                    snprintf(post_move_toast, sizeof(post_move_toast),
+                             "Juego movido a %s", move_job.plan.dst_is_usb ? "USB" : "microSD");
+                    slot_phase  = SLOT_ANIM_TRANSFER_MODAL_OUT;
+                    slot_anim_t = 0.0f;
+                } else if (res_code == (int)VGC_V2_MOVE_CANCELLED) {
+                    vgcV2RefreshStorageStats(&catalog);
+                    ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+                    snprintf(post_move_toast, sizeof(post_move_toast), "Transferencia cancelada");
+                    slot_phase  = SLOT_ANIM_TRANSFER_MODAL_OUT;
+                    slot_anim_t = 0.0f;
+                } else {
+                    vgcV2RefreshStorageStats(&catalog);
+                    ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+                    ui.transfer_modal_active = false;
+                    ui.transfer_modal_alpha  = 0.0f;
+                    showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer,
+                                   move_job.error_title, move_job.error_msg);
+                }
+            }
+        } else if (slot_phase == SLOT_ANIM_TRANSFER_MODAL_OUT) {
+            ui.transfer_modal_time += dt;
+            slot_anim_t += dt / 0.22f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+            ui.transfer_modal_alpha = 1.0f - easeOutCubic(slot_anim_t);
+            if (slot_anim_t >= 1.0f) {
+                ui.transfer_modal_active = false;
+                ui.transfer_modal_alpha  = 0.0f;
+                slot_phase               = SLOT_ANIM_IDLE;
+                slot_anim_t              = 0.0f;
+                if (post_move_toast[0]) {
+                    ui.overlay_msg    = post_move_toast;
+                    ui.overlay_is_err = false;
+                    overlay_timer     = 2.6f;
+                }
             }
         } else if (slot_phase == SLOT_ANIM_ERROR_MODAL) {
             slot_anim_t += dt / 0.18f;
@@ -931,6 +1165,11 @@ int main(int argc, char *argv[]) {
         presentFrame(&rc);
     }
 
+    if (move_thread_active) {
+        __atomic_store_n(&move_job.cancel_requested, 1, __ATOMIC_RELEASE);
+        finishMoveThread(&move_thread, &move_thread_active);
+    }
+    endTransferSystemLocks(&move_locks);
     finishAsyncIoThread(&io_thread, &io_thread_active);
     vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2.");
 

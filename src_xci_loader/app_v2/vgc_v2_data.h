@@ -126,4 +126,64 @@ void vgcV2UnmountGame(VgcV2Catalog *cat);
 /* Regreso al Menu Home simulando boton HOME sin cerrar ni terminar la app */
 void vgcV2ReturnToHomeOnly(void);
 
+/* -------------------------------------------------------------------------- */
+/* Transferencia segura de juegos entre microSD y USB (copiar, verificar,     */
+/* renombrar y finalmente eliminar origen)                                    */
+/* -------------------------------------------------------------------------- */
+typedef enum {
+    VGC_V2_MOVE_OK = 0,
+    VGC_V2_MOVE_CANCELLED,
+    VGC_V2_MOVE_ERR_NO_USB,
+    VGC_V2_MOVE_ERR_MOUNTED,
+    VGC_V2_MOVE_ERR_NO_SPACE,
+    VGC_V2_MOVE_ERR_FAT32_LIMIT,
+    VGC_V2_MOVE_ERR_COLLISION,
+    VGC_V2_MOVE_ERR_IO,
+    VGC_V2_MOVE_ERR_VERIFY,
+    VGC_V2_MOVE_ERR_DELETE_SRC
+} VgcV2MoveResult;
+
+typedef struct {
+    char      src_path[512];
+    char      dst_path[512];
+    char      dst_part_path[528];
+    char      dst_dir[256];
+    char      filename[256];
+    char      title_name[256];
+    bool      src_is_usb;
+    bool      dst_is_usb;
+    bool      src_is_split;
+    uint32_t  src_split_count;
+    char      src_split_paths[VGC_MAX_SPLIT_FILES][512];
+    uint64_t  total_bytes;
+    uint8_t   dst_usb_fs_type;
+    char      dst_usb_vol_label[64];
+    uint32_t  initial_usb_gen;
+} VgcV2MovePlan;
+
+typedef struct {
+    VgcV2MovePlan     plan;
+    volatile int      cancel_requested; /* Bandera atomica de cancelacion [B] */
+    volatile int      done;             /* 0 = en progreso, 1 = terminado */
+    volatile int      result_code;      /* VgcV2MoveResult */
+    volatile uint64_t bytes_copied;     /* Progreso real en bytes */
+    volatile uint64_t total_bytes;      /* Tamano total en bytes */
+    volatile int      verifying;        /* 1 durante fflush/fsync/verify/rename/remove */
+    char              error_title[128];
+    char              error_msg[256];
+} VgcV2MoveJob;
+
+/* Ejecuta todas las validaciones previas (USB, montado, espacio, FAT32, colision) y prepara el plan */
+bool vgcV2PrepareMovePlan(VgcV2Catalog *cat, const VgcV2GameEntry *game,
+                          uint64_t mounted_tid, const char *mounted_path,
+                          VgcV2MovePlan *out_plan,
+                          char *err_title, size_t err_title_sz,
+                          char *err_msg, size_t err_msg_sz);
+
+/* Ejecuta la copia por bloques (2 MB), verificacion, renombrado atomico y borrado del origen */
+void vgcV2ExecuteMoveJob(VgcV2MoveJob *job);
+
+/* Actualiza en memoria los metadatos del juego movido (ruta, origen SD/USB, contadores y estadisticas) */
+void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *plan);
+
 #endif /* VGC_V2_DATA_H */

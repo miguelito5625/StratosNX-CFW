@@ -11,6 +11,8 @@
 #include <string.h>
 #include <strings.h>
 #include <dirent.h>
+#include <errno.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -1800,4 +1802,650 @@ void vgcV2ReturnToHomeOnly(void) {
     vgcLog("[XCI-APP-V2] Regreso al Menu Home sin cerrar app: AppletType=%d, HomeBtn_rc=0x%X",
            (int)at, hrc);
 #endif
+}
+
+/* -------------------------------------------------------------------------- */
+/* Transferencia segura de juegos entre microSD y USB                         */
+/* -------------------------------------------------------------------------- */
+static void formatBytesHuman(uint64_t bytes, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    const double gib = 1024.0 * 1024.0 * 1024.0;
+    const double mib = 1024.0 * 1024.0;
+    if (bytes >= (uint64_t)gib) {
+        snprintf(out, out_sz, "%.2f GB", (double)bytes / gib);
+    } else {
+        double mb = (double)bytes / mib;
+        if (mb < 1.0 && bytes > 0) mb = 1.0;
+        snprintf(out, out_sz, "%.0f MB", mb);
+    }
+}
+
+static bool fileExistsRegular(const char *path, uint64_t *out_size) {
+    if (!path || !path[0]) return false;
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        if (out_size) *out_size = (st.st_size >= 0) ? (uint64_t)st.st_size : 0;
+        return true;
+    }
+    return false;
+}
+
+static bool isSdCardFat32ForLargeFile(uint64_t file_size) {
+    const uint64_t kFat32Max = 0xFFFFFFFFULL; /* 4 GiB - 1 byte */
+    if (file_size <= kFat32Max) return false;
+
+#ifdef __SWITCH__
+    bool exfat_supported = false;
+    if (R_SUCCEEDED(fsIsExFatSupported(&exfat_supported)) && !exfat_supported) {
+        return true;
+    }
+
+    /* Si el driver exFAT esta instalado en HOS, probar creacion de archivo de 4 GiB exactos
+     * en sdmc:/ (en FAT32 el driver rechaza inmediatamente con error de rango sin asignar espacio). */
+    FsFileSystem *sd_fs = fsdevGetDeviceFileSystem("sdmc");
+    if (sd_fs) {
+        mkdir("sdmc:/atmosphere", 0777);
+        mkdir("sdmc:/atmosphere/vgc_cache", 0777);
+        const char *probe_rel = "/atmosphere/vgc_cache/_vgc_fat32_probe.tmp";
+        fsFsDeleteFile(sd_fs, probe_rel);
+        Result rc = fsFsCreateFile(sd_fs, probe_rel, 0x100000000LL, 0);
+        fsFsDeleteFile(sd_fs, probe_rel);
+        if (R_FAILED(rc)) {
+            vgcLog("[XCI-APP-V2][MOVE] Sonda FAT32 4GiB en sdmc:/ rechazada (rc=0x%X) -> microSD en FAT32.", rc);
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
+static bool isUsbStillMounted(uint32_t expected_gen) {
+    uint32_t cur_gen = 0;
+    if (!peekUsbStateGeneration(&cur_gen)) {
+        return false;
+    }
+    if (cur_gen == expected_gen) {
+        return true;
+    }
+    VgcUsbStateFile st;
+    if (!readUsbStateFile(&st)) {
+        return false;
+    }
+    return (st.device_connected != 0 && st.has_usable_usb != 0);
+}
+
+bool vgcV2PrepareMovePlan(VgcV2Catalog *cat, const VgcV2GameEntry *game,
+                          uint64_t mounted_tid, const char *mounted_path,
+                          VgcV2MovePlan *out_plan,
+                          char *err_title, size_t err_title_sz,
+                          char *err_msg, size_t err_msg_sz) {
+    if (!cat || !game || !out_plan) return false;
+    memset(out_plan, 0, sizeof(*out_plan));
+    if (err_title && err_title_sz > 0) err_title[0] = '\0';
+    if (err_msg && err_msg_sz > 0)     err_msg[0]   = '\0';
+
+    /* 1. Validacion obligatoria: estado real del almacenamiento USB */
+    {
+        VgcUsbStateFile fresh_usb;
+        memset(&fresh_usb, 0, sizeof(fresh_usb));
+        if (readUsbStateFile(&fresh_usb)) {
+            cat->usb_state       = fresh_usb;
+            cat->usb_state_valid = true;
+            cat->last_usb_gen    = fresh_usb.generation;
+        } else {
+            cat->usb_state_valid = false;
+        }
+        vgcV2RefreshStorageStats(cat);
+    }
+
+    if (!vgcV2CanAccessUsb(cat)) {
+        snprintf(err_title, err_title_sz, "Almacenamiento USB requerido");
+        snprintf(err_msg,   err_msg_sz,   "Conecta un almacenamiento USB para mover juegos.");
+        return false;
+    }
+
+    /* Localizar volumen USB usable (exFAT/NTFS) */
+    const VgcUsbVolumeInfo *usb_vol = NULL;
+    uint32_t vcnt = cat->usb_state.volume_count;
+    if (vcnt > VGC_USB_MAX_VOLUMES) vcnt = VGC_USB_MAX_VOLUMES;
+    for (uint32_t i = 0; i < vcnt; i++) {
+        const VgcUsbVolumeInfo *v = &cat->usb_state.volumes[i];
+        if (v->usable && v->mount_name[0] != '\0' &&
+            (v->fs_type == VGC_USB_FS_EXFAT || v->fs_type == VGC_USB_FS_NTFS)) {
+            usb_vol = v;
+            break;
+        }
+    }
+    if (!usb_vol) {
+        snprintf(err_title, err_title_sz, "Almacenamiento USB requerido");
+        snprintf(err_msg,   err_msg_sz,   "Conecta un almacenamiento USB para mover juegos.");
+        return false;
+    }
+
+    /* 2. Validacion obligatoria: impedir mover el juego actualmente montado/insertado */
+    bool is_mounted = vgcV2IsGameMounted(game, mounted_tid, mounted_path);
+    if (!is_mounted) {
+        VgcV2MountedState live_mst;
+        if (vgcV2ReadMountedState(&live_mst)) {
+            is_mounted = vgcV2IsGameMounted(game, live_mst.title_id, live_mst.xci_path);
+        }
+    }
+    if (is_mounted) {
+        snprintf(err_title, err_title_sz, "Juego actualmente montado");
+        snprintf(err_msg,   err_msg_sz,   "Expulsa el juego antes de moverlo a otro almacenamiento.");
+        return false;
+    }
+
+    /* 3. Calcular tamano exacto del archivo origen (o suma de partes .xc0/.xc1/... si es dividido) */
+    out_plan->src_is_usb      = game->is_usb;
+    out_plan->dst_is_usb      = !game->is_usb;
+    out_plan->initial_usb_gen = cat->usb_state.generation;
+    snprintf(out_plan->src_path,   sizeof(out_plan->src_path),   "%s", game->path);
+    snprintf(out_plan->title_name, sizeof(out_plan->title_name), "%s", game->title_name);
+
+    const char *base_name = strrchr(game->path, '/');
+    base_name = (base_name && base_name[1]) ? (base_name + 1) : game->filename;
+    snprintf(out_plan->filename, sizeof(out_plan->filename), "%s", base_name);
+
+    uint64_t total_size = 0;
+    if (!game->is_usb) {
+        size_t plen = strlen(game->path);
+        bool is_split_src = game->is_split ||
+                            (plen > 4 && strcasecmp(game->path + plen - 4, ".xc0") == 0);
+        if (is_split_src && plen > 4) {
+            out_plan->src_is_split = true;
+            char prefix[512];
+            snprintf(prefix, sizeof(prefix), "%.*s", (int)(plen - 4), game->path);
+            for (uint32_t i = 0; i < VGC_MAX_SPLIT_FILES; i++) {
+                char part_path[528];
+                snprintf(part_path, sizeof(part_path), "%s.xc%u", prefix, (unsigned)i);
+                uint64_t psz = 0;
+                if (!fileExistsRegular(part_path, &psz)) break;
+                if (psz == 0 || total_size > UINT64_MAX - psz) {
+                    snprintf(err_title, err_title_sz, "Archivo XCI inv\xC3\xA1lido");
+                    snprintf(err_msg,   err_msg_sz,   "No se pudo determinar el tama\xC3\xB1o exacto de las partes divididas.");
+                    return false;
+                }
+                snprintf(out_plan->src_split_paths[out_plan->src_split_count],
+                         sizeof(out_plan->src_split_paths[0]), "%.511s", part_path);
+                out_plan->src_split_count++;
+                total_size += psz;
+            }
+            if (out_plan->src_split_count == 0) {
+                snprintf(err_title, err_title_sz, "Archivo no encontrado");
+                snprintf(err_msg,   err_msg_sz,   "No se encontraron las partes del archivo XCI en microSD.");
+                return false;
+            }
+            /* En USB NTFS/exFAT fusionar en un unico .xci limpio */
+            size_t fn_len = strlen(out_plan->filename);
+            if (fn_len > 4 && strcasecmp(out_plan->filename + fn_len - 4, ".xc0") == 0) {
+                out_plan->filename[fn_len - 1] = 'i';
+            }
+        } else {
+            out_plan->src_is_split    = false;
+            out_plan->src_split_count = 1;
+            snprintf(out_plan->src_split_paths[0], sizeof(out_plan->src_split_paths[0]), "%s", game->path);
+            if (!fileExistsRegular(game->path, &total_size) || total_size < 0x200ULL) {
+                snprintf(err_title, err_title_sz, "Archivo no encontrado");
+                snprintf(err_msg,   err_msg_sz,   "No se pudo leer el archivo origen en microSD.");
+                return false;
+            }
+        }
+    } else {
+        out_plan->src_is_split    = false;
+        out_plan->src_split_count = 1;
+        snprintf(out_plan->src_split_paths[0], sizeof(out_plan->src_split_paths[0]), "%s", game->path);
+        if (!fileExistsRegular(game->path, &total_size) || total_size < 0x200ULL) {
+            VgcContext ctx;
+            if (vgcOpen(&ctx, game->path) == VGC_OK) {
+                total_size = ctx.total_xci_size;
+                vgcClose(&ctx);
+            } else {
+                total_size = game->size_bytes;
+            }
+        }
+        if (total_size < 0x200ULL) {
+            snprintf(err_title, err_title_sz, "Archivo no accesible");
+            snprintf(err_msg,   err_msg_sz,   "No se pudo determinar el tama\xC3\xB1o del archivo en USB.");
+            return false;
+        }
+    }
+    out_plan->total_bytes = total_size;
+
+    /* Construir rutas de destino */
+    char usb_root[32];
+    size_t mlen = strnlen(usb_vol->mount_name, sizeof(usb_vol->mount_name));
+    if (mlen > 0 && usb_vol->mount_name[mlen - 1] == '/') {
+        snprintf(usb_root, sizeof(usb_root), "%.*s", (int)(mlen - 1), usb_vol->mount_name);
+    } else {
+        snprintf(usb_root, sizeof(usb_root), "%.*s", (int)mlen, usb_vol->mount_name);
+    }
+
+    if (out_plan->dst_is_usb) {
+        out_plan->dst_usb_fs_type = usb_vol->fs_type;
+        cleanUtf8Title(out_plan->dst_usb_vol_label, sizeof(out_plan->dst_usb_vol_label), usb_vol->label);
+        snprintf(out_plan->dst_dir,  sizeof(out_plan->dst_dir),  "%s/games", usb_root);
+        snprintf(out_plan->dst_path, sizeof(out_plan->dst_path), "%s/games/%s", usb_root, out_plan->filename);
+    } else {
+        snprintf(out_plan->dst_dir,  sizeof(out_plan->dst_dir),  "sdmc:/games");
+        snprintf(out_plan->dst_path, sizeof(out_plan->dst_path), "sdmc:/games/%s", out_plan->filename);
+    }
+    snprintf(out_plan->dst_part_path, sizeof(out_plan->dst_part_path), "%s.part", out_plan->dst_path);
+
+    /* 4. Validacion obligatoria: espacio libre en destino (tamano + 50 MB de margen) */
+    const uint64_t kSafetyMargin = 50ULL * 1024ULL * 1024ULL;
+    uint64_t required_bytes = (total_size <= UINT64_MAX - kSafetyMargin) ? (total_size + kSafetyMargin) : UINT64_MAX;
+    uint64_t dst_total = 0;
+    uint64_t dst_free  = 0;
+    bool     got_space = false;
+
+    if (out_plan->dst_is_usb) {
+        char vfs_root[40];
+        snprintf(vfs_root, sizeof(vfs_root), "%s/", usb_root);
+        got_space = queryPathStatvfsSafe(vfs_root, &dst_total, &dst_free);
+        if (!got_space && cat->usb_storage.has_space_info) {
+            dst_total = cat->usb_storage.total_bytes;
+            dst_free  = cat->usb_storage.free_bytes;
+            got_space = true;
+        }
+    } else {
+        got_space = queryPathStatvfsSafe("sdmc:/", &dst_total, &dst_free);
+#ifdef __SWITCH__
+        if (!got_space) {
+            FsFileSystem *sd_fs = fsdevGetDeviceFileSystem("sdmc");
+            if (sd_fs) {
+                s64 f_sz = 0;
+                if (R_SUCCEEDED(fsFsGetFreeSpace(sd_fs, "/", &f_sz)) && f_sz >= 0) {
+                    dst_free  = (uint64_t)f_sz;
+                    got_space = true;
+                }
+            }
+        }
+#endif
+    }
+
+    if (got_space && dst_free < required_bytes) {
+        uint64_t missing = required_bytes - dst_free;
+        char miss_str[32];
+        formatBytesHuman(missing, miss_str, sizeof(miss_str));
+        snprintf(err_title, err_title_sz, "Espacio insuficiente");
+        snprintf(err_msg,   err_msg_sz,
+                 "No hay espacio suficiente en %s. Faltan %s libres (incluye 50 MB de margen).",
+                 out_plan->dst_is_usb ? "USB" : "microSD", miss_str);
+        return false;
+    }
+
+    /* 5. Validacion obligatoria: limite de 4 GB en sistema de archivos FAT32 */
+    const uint64_t kFat32Max = 0xFFFFFFFFULL;
+    if (total_size > kFat32Max) {
+        if (out_plan->dst_is_usb) {
+            if (usb_vol->fs_type == VGC_USB_FS_FAT32 || usb_vol->fs_type == VGC_USB_FS_FAT12_16) {
+                snprintf(err_title, err_title_sz, "L\xC3\xADmite de FAT32 (4 GB)");
+                snprintf(err_msg,   err_msg_sz,
+                         "El archivo supera los 4 GB y el USB est\xC3\xA1 en FAT32. Usa NTFS o exFAT.");
+                return false;
+            }
+        } else {
+            if (isSdCardFat32ForLargeFile(total_size)) {
+                snprintf(err_title, err_title_sz, "L\xC3\xADmite de FAT32 (4 GB)");
+                snprintf(err_msg,   err_msg_sz,
+                         "El juego supera los 4 GB y la microSD est\xC3\xA1 en FAT32. Usa exFAT o formato dividido.");
+                return false;
+            }
+        }
+    }
+
+    /* 6. Validacion obligatoria: colision de nombres en el almacenamiento destino */
+    bool collision = false;
+    if (out_plan->dst_is_usb) {
+        char alt_root[512];
+        snprintf(alt_root, sizeof(alt_root), "%s/%s", usb_root, out_plan->filename);
+        if (fileExistsRegular(out_plan->dst_path, NULL) || fileExistsRegular(alt_root, NULL)) {
+            collision = true;
+        }
+        if (!collision) {
+            uint32_t fcnt = cat->usb_state.file_count;
+            if (fcnt > VGC_USB_MAX_FILES) fcnt = VGC_USB_MAX_FILES;
+            for (uint32_t i = 0; i < fcnt; i++) {
+                if (strcasecmp(cat->usb_state.files[i].filename, out_plan->filename) == 0) {
+                    collision = true;
+                    break;
+                }
+            }
+        }
+    } else {
+        char alt_xci[512], alt_root[512];
+        snprintf(alt_xci,  sizeof(alt_xci),  "sdmc:/xci/%s", out_plan->filename);
+        snprintf(alt_root, sizeof(alt_root), "sdmc:/%s",     out_plan->filename);
+        if (fileExistsRegular(out_plan->dst_path, NULL) ||
+            fileExistsRegular(alt_xci, NULL) ||
+            fileExistsRegular(alt_root, NULL)) {
+            collision = true;
+        }
+    }
+    if (collision) {
+        snprintf(err_title, err_title_sz, "Archivo existente en destino");
+        snprintf(err_msg,   err_msg_sz,
+                 "Ya existe \"%s\" en %s. Elim\xC3\xADnalo antes para evitar sobrescribirlo.",
+                 out_plan->filename, out_plan->dst_is_usb ? "USB" : "microSD");
+        return false;
+    }
+
+    vgcLog("[XCI-APP-V2][MOVE] Plan validado: '%s' -> '%s' (%llu bytes, split=%u)",
+           out_plan->src_path, out_plan->dst_path,
+           (unsigned long long)out_plan->total_bytes, (unsigned)out_plan->src_split_count);
+    return true;
+}
+
+void vgcV2ExecuteMoveJob(VgcV2MoveJob *job) {
+    if (!job) return;
+    const VgcV2MovePlan *plan = &job->plan;
+
+    __atomic_store_n(&job->bytes_copied, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&job->total_bytes, plan->total_bytes, __ATOMIC_RELEASE);
+    __atomic_store_n(&job->verifying, 0, __ATOMIC_RELEASE);
+
+    /* Buffer de bloques de 2 MB (respaldo a 1 MB si hay presion de memoria) */
+    size_t buf_sz = 2u * 1024u * 1024u;
+    uint8_t *buf = (uint8_t *)malloc(buf_sz);
+    if (!buf) {
+        buf_sz = 1u * 1024u * 1024u;
+        buf = (uint8_t *)malloc(buf_sz);
+    }
+    if (!buf) {
+        snprintf(job->error_title, sizeof(job->error_title), "Error de memoria");
+        snprintf(job->error_msg,   sizeof(job->error_msg),   "No se pudo reservar el b\xC3\xBA""fer de transferencia.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_IO, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    /* Crear directorio destino y abrir archivo temporal atomico .part */
+    mkdir(plan->dst_dir, 0777);
+    FILE *dst_f = fopen(plan->dst_part_path, "wb");
+    if (!dst_f) {
+        int err = errno;
+        vgcLog("[XCI-APP-V2][MOVE][ERR] No se pudo abrir destino '%s' (errno=%d)", plan->dst_part_path, err);
+        free(buf);
+        snprintf(job->error_title, sizeof(job->error_title), "Error al escribir en destino");
+        if (plan->dst_is_usb) {
+            snprintf(job->error_msg, sizeof(job->error_msg),
+                     "No se pudo crear el archivo en USB. Verifica que el USB est\xC3\xA9 conectado y con permisos de escritura.");
+        } else {
+            snprintf(job->error_msg, sizeof(job->error_msg),
+                     "No se pudo crear el archivo en microSD. Verifica el almacenamiento e int\xC3\xA9ntalo de nuevo.");
+        }
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_IO, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    uint64_t copied = 0;
+    uint64_t next_usb_check = 16ULL * 1024ULL * 1024ULL;
+    bool cancelled = false;
+    bool io_failed = false;
+    bool usb_lost  = false;
+
+    if (!plan->src_is_usb) {
+        /* Origen microSD (archivo unico o partes .xc0/.xc1/...) */
+        for (uint32_t pi = 0; pi < plan->src_split_count && !cancelled && !io_failed; pi++) {
+            FILE *src_f = fopen(plan->src_split_paths[pi], "rb");
+            if (!src_f) {
+                io_failed = true;
+                break;
+            }
+            for (;;) {
+                if (__atomic_load_n(&job->cancel_requested, __ATOMIC_ACQUIRE) != 0) {
+                    cancelled = true;
+                    break;
+                }
+                if (copied >= next_usb_check) {
+                    next_usb_check = copied + (16ULL * 1024ULL * 1024ULL);
+                    if (!isUsbStillMounted(plan->initial_usb_gen)) {
+                        usb_lost  = true;
+                        io_failed = true;
+                        break;
+                    }
+                }
+                size_t rb = fread(buf, 1, buf_sz, src_f);
+                if (rb > 0) {
+                    if (fwrite(buf, 1, rb, dst_f) != rb) {
+                        io_failed = true;
+                        if (!isUsbStillMounted(plan->initial_usb_gen)) usb_lost = true;
+                        break;
+                    }
+                    copied += (uint64_t)rb;
+                    __atomic_store_n(&job->bytes_copied, copied, __ATOMIC_RELEASE);
+                }
+                if (rb < buf_sz) {
+                    if (ferror(src_f)) {
+                        io_failed = true;
+                    }
+                    break;
+                }
+            }
+            fclose(src_f);
+        }
+    } else {
+        /* Origen USB: intentar POSIX fopen primero y respaldar con FsStorage (fs.mitm cmd 206) */
+        FILE *src_f = fopen(plan->src_path, "rb");
+        if (src_f) {
+            for (;;) {
+                if (__atomic_load_n(&job->cancel_requested, __ATOMIC_ACQUIRE) != 0) {
+                    cancelled = true;
+                    break;
+                }
+                if (copied >= next_usb_check) {
+                    next_usb_check = copied + (16ULL * 1024ULL * 1024ULL);
+                    if (!isUsbStillMounted(plan->initial_usb_gen)) {
+                        usb_lost  = true;
+                        io_failed = true;
+                        break;
+                    }
+                }
+                size_t rb = fread(buf, 1, buf_sz, src_f);
+                if (rb > 0) {
+                    if (fwrite(buf, 1, rb, dst_f) != rb) {
+                        io_failed = true;
+                        break;
+                    }
+                    copied += (uint64_t)rb;
+                    __atomic_store_n(&job->bytes_copied, copied, __ATOMIC_RELEASE);
+                }
+                if (rb < buf_sz) {
+                    if (ferror(src_f)) {
+                        io_failed = true;
+                        if (!isUsbStillMounted(plan->initial_usb_gen)) usb_lost = true;
+                    }
+                    break;
+                }
+            }
+            fclose(src_f);
+        } else {
+            VgcContext usb_ctx;
+            if (vgcOpen(&usb_ctx, plan->src_path) != VGC_OK) {
+                io_failed = true;
+                if (!isUsbStillMounted(plan->initial_usb_gen)) usb_lost = true;
+            } else {
+                uint64_t rem = plan->total_bytes;
+                while (rem > 0) {
+                    if (__atomic_load_n(&job->cancel_requested, __ATOMIC_ACQUIRE) != 0) {
+                        cancelled = true;
+                        break;
+                    }
+                    if (copied >= next_usb_check) {
+                        next_usb_check = copied + (16ULL * 1024ULL * 1024ULL);
+                        if (!isUsbStillMounted(plan->initial_usb_gen)) {
+                            usb_lost  = true;
+                            io_failed = true;
+                            break;
+                        }
+                    }
+                    size_t chunk = (rem > (uint64_t)buf_sz) ? buf_sz : (size_t)rem;
+                    if (vgcReadAbsoluteBytes(&usb_ctx, copied, buf, chunk) != VGC_OK) {
+                        io_failed = true;
+                        if (!isUsbStillMounted(plan->initial_usb_gen)) usb_lost = true;
+                        break;
+                    }
+                    if (fwrite(buf, 1, chunk, dst_f) != chunk) {
+                        io_failed = true;
+                        break;
+                    }
+                    copied += (uint64_t)chunk;
+                    rem    -= (uint64_t)chunk;
+                    __atomic_store_n(&job->bytes_copied, copied, __ATOMIC_RELEASE);
+                }
+                vgcClose(&usb_ctx);
+            }
+        }
+    }
+
+    free(buf);
+
+    /* Manejo seguro de cancelacion [B]: cerrar, eliminar .part y conservar origen intacto */
+    if (cancelled) {
+        fclose(dst_f);
+        remove(plan->dst_part_path);
+        vgcLog("[XCI-APP-V2][MOVE] Transferencia cancelada por usuario; archivo .part eliminado.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_CANCELLED, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    /* Manejo seguro de error de I/O o desconexion USB en caliente */
+    if (io_failed) {
+        fclose(dst_f);
+        remove(plan->dst_part_path);
+        vgcLog("[XCI-APP-V2][MOVE][ERR] Fallo de I/O durante copia (usb_lost=%d, copied=%llu/%llu)",
+               usb_lost ? 1 : 0, (unsigned long long)copied, (unsigned long long)plan->total_bytes);
+        if (usb_lost) {
+            snprintf(job->error_title, sizeof(job->error_title), "USB desconectado");
+            snprintf(job->error_msg,   sizeof(job->error_msg),
+                     "Se perdi\xC3\xB3 la conexi\xC3\xB3n con el almacenamiento USB. El archivo original se conserva intacto.");
+        } else {
+            snprintf(job->error_title, sizeof(job->error_title), "Error durante la transferencia");
+            snprintf(job->error_msg,   sizeof(job->error_msg),
+                     "Ocurri\xC3\xB3 un error de lectura/escritura. El archivo original se conserva intacto.");
+        }
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_IO, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    /* Fase de confirmacion: 1) fflush + fsync + fclose */
+    __atomic_store_n(&job->verifying, 1, __ATOMIC_RELEASE);
+    bool flush_ok = (fflush(dst_f) == 0);
+    int fd = fileno(dst_f);
+    if (flush_ok && fd >= 0) {
+        (void)fsync(fd);
+    }
+    if (fclose(dst_f) != 0) {
+        flush_ok = false;
+    }
+    if (!flush_ok) {
+        remove(plan->dst_part_path);
+        snprintf(job->error_title, sizeof(job->error_title), "Error al guardar en disco");
+        snprintf(job->error_msg,   sizeof(job->error_msg),
+                 "No se pudo completar el volcado a disco. El archivo original se conserva intacto.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_IO, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    /* Fase de confirmacion: 2) Validar tamano exacto en bytes y cabecera XCI ("HEAD") */
+    uint64_t verified_sz = 0;
+    bool verify_ok = fileExistsRegular(plan->dst_part_path, &verified_sz) &&
+                     (verified_sz == plan->total_bytes);
+    if (verify_ok) {
+        FILE *vf = fopen(plan->dst_part_path, "rb");
+        if (vf) {
+            VgcXciHeader hdr;
+            size_t hread = fread(&hdr, 1, sizeof(hdr), vf);
+            fclose(vf);
+            if (hread != sizeof(hdr) || hdr.magic != VGC_XCI_MAGIC) {
+                verify_ok = false;
+            }
+        } else {
+            verify_ok = false;
+        }
+    }
+    if (!verify_ok) {
+        remove(plan->dst_part_path);
+        vgcLog("[XCI-APP-V2][MOVE][ERR] Verificacion fallida: esperado=%llu obtenido=%llu",
+               (unsigned long long)plan->total_bytes, (unsigned long long)verified_sz);
+        snprintf(job->error_title, sizeof(job->error_title), "Error de verificaci\xC3\xB3n");
+        snprintf(job->error_msg,   sizeof(job->error_msg),
+                 "El archivo copiado no coincidi\xC3\xB3 con el original. Se conserv\xC3\xB3 el juego en su ubicaci\xC3\xB3n original.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_VERIFY, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    /* Fase de confirmacion: 3) Renombrado atomico .part -> .xci */
+    if (rename(plan->dst_part_path, plan->dst_path) != 0) {
+        remove(plan->dst_part_path);
+        vgcLog("[XCI-APP-V2][MOVE][ERR] rename('%s' -> '%s') fallo (errno=%d)",
+               plan->dst_part_path, plan->dst_path, errno);
+        snprintf(job->error_title, sizeof(job->error_title), "Error al finalizar");
+        snprintf(job->error_msg,   sizeof(job->error_msg),
+                 "No se pudo renombrar el archivo en el destino. El archivo original se conserva intacto.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_IO, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    /* Fase de confirmacion: 4) UNICAMENTE tras verificar y renombrar, eliminar origen */
+    bool del_ok = true;
+    for (uint32_t pi = 0; pi < plan->src_split_count; pi++) {
+        if (remove(plan->src_split_paths[pi]) != 0) {
+            del_ok = false;
+            vgcLog("[XCI-APP-V2][MOVE][WARN] No se pudo eliminar origen '%s' (errno=%d)",
+                   plan->src_split_paths[pi], errno);
+        }
+    }
+
+    if (!del_ok) {
+        snprintf(job->error_title, sizeof(job->error_title), "Copia completada con aviso");
+        snprintf(job->error_msg,   sizeof(job->error_msg),
+                 "Juego copiado y verificado en destino, pero el origen es de solo lectura y no se elimin\xC3\xB3.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_DELETE_SRC, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
+    vgcLog("[XCI-APP-V2][MOVE][OK] Juego movido exitosamente: '%s' -> '%s' (%llu bytes)",
+           plan->src_path, plan->dst_path, (unsigned long long)plan->total_bytes);
+    __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_OK, __ATOMIC_RELEASE);
+    __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+}
+
+void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *plan) {
+    if (!cat || !plan || game_idx < 0 || game_idx >= cat->count) return;
+    VgcV2GameEntry *g = &cat->games[game_idx];
+
+    bool was_usb = g->is_usb;
+    snprintf(g->path,     sizeof(g->path),     "%s", plan->dst_path);
+    snprintf(g->filename, sizeof(g->filename), "%s", plan->filename);
+    g->is_usb      = plan->dst_is_usb;
+    g->is_split    = false;
+    g->size_bytes  = plan->total_bytes;
+    if (plan->dst_is_usb) {
+        g->usb_fs_type = plan->dst_usb_fs_type;
+        snprintf(g->usb_vol_label, sizeof(g->usb_vol_label), "%s", plan->dst_usb_vol_label);
+    } else {
+        g->usb_fs_type      = VGC_USB_FS_NONE;
+        g->usb_vol_label[0] = '\0';
+    }
+
+    if (was_usb != g->is_usb) {
+        if (g->is_usb) {
+            if (cat->sd_count > 0) cat->sd_count--;
+            cat->usb_count++;
+        } else {
+            if (cat->usb_count > 0) cat->usb_count--;
+            cat->sd_count++;
+        }
+    }
+
+    vgcV2RefreshStorageStats(cat);
 }

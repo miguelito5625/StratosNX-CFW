@@ -31,6 +31,7 @@ CODEPOINTS = list(range(32, 127)) + [
     0x2013, # –
     0x2014, # —
     0x2026, # …
+    0x2192, # →
 ]
 
 FONTS_SPEC = [

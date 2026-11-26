@@ -187,10 +187,22 @@ typedef struct {
     int             mount_modal_game_idx; /* Indice real en catalog->games[] para ilustrar el cartucho */
     char            mount_modal_title[256];
 
-    /* Alerta modal de error al montar */
+    /* Alerta modal de error o aviso */
     bool            error_modal_active;
     float           error_modal_alpha;    /* 0..1 entrada/salida suave */
+    char            error_modal_title[128];
     char            error_modal_msg[256];
+
+    /* Ventana flotante ilustrativa de transferencia (microSD <-> USB) */
+    bool            transfer_modal_active;
+    float           transfer_modal_alpha;    /* 0..1 desvanecimiento suave entrada/salida */
+    float           transfer_modal_progress; /* 0..1 progreso real de bytes copiados */
+    float           transfer_modal_time;     /* Tiempo animado del cartucho deslizandose y destellos */
+    int             transfer_modal_game_idx; /* Indice real en catalog->games[] para miniatura real */
+    bool            transfer_sd_to_usb;      /* true: microSD -> USB, false: USB -> microSD */
+    bool            transfer_verifying;      /* true durante fflush/fsync/verificacion/renombrado */
+    bool            transfer_cancelling;     /* true tras pulsar [B] Cancelar */
+    char            transfer_modal_title[256];
 
     /* Secuencia de animacion de entrada de la interfaz principal */
     bool            intro_active;         /* true mientras corre fade-in base / stagger / focus */
@@ -229,7 +241,9 @@ typedef enum {
     VGC_V2_HIT_SIDE_CART,
     VGC_V2_HIT_BTN_LAUNCH,
     VGC_V2_HIT_BTN_BACK,
+    VGC_V2_HIT_BTN_MOVE,
     VGC_V2_HIT_BTN_EXIT,
+    VGC_V2_HIT_TRANSFER_CANCEL,
     VGC_V2_HIT_FILTER_ALL,
     VGC_V2_HIT_FILTER_SD,
     VGC_V2_HIT_FILTER_USB,

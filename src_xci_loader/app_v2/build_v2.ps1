@@ -1,4 +1,4 @@
-﻿# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
+# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
 param(
     [switch]$RegenAssets,
     [switch]$DeploySD

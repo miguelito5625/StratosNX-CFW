@@ -801,8 +801,8 @@ static void buildStaticBackground(VgcV2Renderer *r) {
         }
     }
 
-    /* 2. Pildora blanca flotante en el footer (x=378..902, y=626..682 en 1280x720) */
-    float pill_w = 524.0f * S;
+    /* 2. Pildora blanca flotante en el footer (x=312..968, y=626..682 en 1280x720) */
+    float pill_w = 656.0f * S;
     float pill_h = 56.0f * S;
     float pill_x = ((float)W - pill_w) * 0.5f;
     float pill_y = 626.0f * S;
@@ -838,7 +838,7 @@ static void buildStaticBackground(VgcV2Renderer *r) {
     strokeRoundedRectAA(bg, (uint32_t)W, W, H, pill_x, pill_y, pill_w, pill_h, pill_r,
                         1.2f * S, RGBA8(212, 218, 228, 220), false);
 
-    /* 3. Opciones minimalistas dentro de la pildora: (A) Lanzar   (B) Atrás   (+) Salir */
+    /* 3. Opciones minimalistas dentro de la pildora: (A) Lanzar   (B) Atrás   (Y) Mover   (+) Salir */
     const uint32_t icon_col = RGBA8(74, 84, 98, 255);
     const uint32_t text_col = RGBA8(46, 54, 66, 255);
     float btn_cy = pill_y + pill_h * 0.5f;
@@ -846,7 +846,7 @@ static void buildStaticBackground(VgcV2Renderer *r) {
     float text_base = btn_cy + 8.5f * S;
 
     /* Item 1: (A) Lanzar */
-    float x1 = pill_x + 56.0f * S;
+    float x1 = pill_x + 48.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x1, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         float gw = measureTextScaled(&g_font_btn, "A", S, 0.0f);
@@ -855,7 +855,7 @@ static void buildStaticBackground(VgcV2Renderer *r) {
     }
 
     /* Item 2: (B) Atrás */
-    float x2 = pill_x + 234.0f * S;
+    float x2 = pill_x + 216.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x2, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         float gw = measureTextScaled(&g_font_btn, "B", S, 0.0f);
@@ -863,15 +863,24 @@ static void buildStaticBackground(VgcV2Renderer *r) {
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x2 + 24.0f * S, text_base, "Atr\xC3\xA1s", text_col, S, 0.0f, false);
     }
 
-    /* Item 3: (+) Salir */
-    float x3 = pill_x + 392.0f * S;
+    /* Item 3: (Y) Mover */
+    float x3 = pill_x + 362.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x3, btn_cy, btn_r, 1.8f * S, icon_col);
+    {
+        float gw = measureTextScaled(&g_font_btn, "Y", S, 0.0f);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_btn, x3 - gw * 0.5f, btn_cy + 6.8f * S, "Y", icon_col, S, 0.0f, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x3 + 24.0f * S, text_base, "Mover", text_col, S, 0.0f, false);
+    }
+
+    /* Item 4: (+) Salir */
+    float x4 = pill_x + 516.0f * S;
+    drawCircleOutlineAA(bg, (uint32_t)W, W, H, x4, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         /* Cruz '+' dibujada vectorialmente para simetria perfecta dentro del circulo */
         float arm = 6.5f * S;
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x3 - arm, btn_cy, x3 + arm, btn_cy, 1.15f * S, icon_col, false);
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x3, btn_cy - arm, x3, btn_cy + arm, 1.15f * S, icon_col, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x3 + 24.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4 - arm, btn_cy, x4 + arm, btn_cy, 1.15f * S, icon_col, false);
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4, btn_cy - arm, x4, btn_cy + arm, 1.15f * S, icon_col, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x4 + 24.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
     }
 
     /* 4. Titulo "XCI Loader NX" limpio arriba a la izquierda */
@@ -1015,13 +1024,13 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
 
     /* 4b. Pre-renderizado de las dos variantes del boton (A) en la pildora footer: Lanzar vs Expulsar */
     {
-        float pill_w = 524.0f * S;
+        float pill_w = 656.0f * S;
         float pill_h = 56.0f * S;
         float pill_x = ((float)r->fb_w - pill_w) * 0.5f;
         float pill_y = 626.0f * S;
-        r->footer_x0 = clampi((int)floorf(pill_x + 76.0f * S), 0, r->fb_w - 1);
+        r->footer_x0 = clampi((int)floorf(pill_x + 68.0f * S), 0, r->fb_w - 1);
         r->footer_y0 = clampi((int)floorf(pill_y + 8.0f * S), 0, r->fb_h - 1);
-        r->footer_w  = clampi((int)ceilf(138.0f * S), 32, r->fb_w - r->footer_x0);
+        r->footer_w  = clampi((int)ceilf(124.0f * S), 32, r->fb_w - r->footer_x0);
         r->footer_h  = clampi((int)ceilf(40.0f * S), 16, r->fb_h - r->footer_y0);
         size_t fcnt  = (size_t)r->footer_w * (size_t)r->footer_h;
         r->footer_launch_spr = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
@@ -1047,7 +1056,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
             }
             float btn_cy = pill_y + pill_h * 0.5f;
             float text_base = btn_cy + 8.5f * S - (float)r->footer_y0;
-            float text_x = (pill_x + 56.0f * S + 24.0f * S) - (float)r->footer_x0;
+            float text_x = (pill_x + 48.0f * S + 24.0f * S) - (float)r->footer_x0;
             drawTextBuffer(r->footer_eject_spr, (uint32_t)r->footer_w, r->footer_w, r->footer_h,
                            &g_font_pill, text_x, text_base, "Expulsar",
                            RGBA8(46, 54, 66, 255), S, 0.0f, false);
@@ -2989,6 +2998,342 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
                           RGBA8(96, 114, 136, (uint8_t)(a * 245.0f)), 0.86f * S, false);
 }
 
+static void drawModalStorageBadge(uint32_t *bb, uint32_t stride_px, int W, int H,
+                                  float cx, float cy, float bw, float bh,
+                                  bool is_usb, float alpha) {
+    if (alpha <= 0.01f) return;
+    float bx = cx - bw * 0.5f;
+    float by = cy - bh * 0.5f;
+    float rad = bw * 0.19f;
+
+    /* Resplandor azul neon exterior */
+    drawPillOuterGlow(bb, stride_px, W, H, bx, by, bw, bh, rad,
+                      0.0f, bw * 0.24f, 24, 210, 255, alpha * 165.0f, false);
+
+    /* Relleno degradado azul neon vibrante identico a los badges de cartucho */
+    fillRoundedRectAA(bb, stride_px, W, H, bx, by, bw, bh, rad,
+                      RGBA8(32, 198, 255, (uint8_t)(alpha * 255.0f)),
+                      RGBA8(0, 128, 240, (uint8_t)(alpha * 255.0f)), false);
+
+    /* Borde luminoso blanco/cian */
+    strokeRoundedRectAA(bb, stride_px, W, H, bx + 1.5f, by + 1.5f, bw - 3.0f, bh - 3.0f, rad - 1.5f,
+                        2.6f, RGBA8(215, 250, 255, (uint8_t)(alpha * 250.0f)), false);
+
+    /* Icono blanco interior escalado proporcionalmente */
+    float sc = bw / 46.0f;
+    uint32_t white = RGBA8(255, 255, 255, (uint8_t)(alpha * 255.0f));
+    if (is_usb) {
+        fillCircleAA(bb, stride_px, W, H, cx, cy + 11.0f * sc, 3.6f * sc, white, false);
+        drawLineCapsuleAA(bb, stride_px, W, H, cx, cy + 9.0f * sc, cx, cy - 10.5f * sc, 1.4f * sc, white, false);
+        fillTriangleAA(bb, stride_px, W, H,
+                       cx, cy - 15.5f * sc,
+                       cx - 4.4f * sc, cy - 8.8f * sc,
+                       cx + 4.4f * sc, cy - 8.8f * sc,
+                       white, false);
+        drawLineCapsuleAA(bb, stride_px, W, H, cx, cy + 4.5f * sc, cx - 7.5f * sc, cy - 0.5f * sc, 1.25f * sc, white, false);
+        drawLineCapsuleAA(bb, stride_px, W, H, cx - 7.5f * sc, cy - 0.5f * sc, cx - 7.5f * sc, cy - 5.2f * sc, 1.25f * sc, white, false);
+        fillCircleAA(bb, stride_px, W, H, cx - 7.5f * sc, cy - 6.0f * sc, 2.5f * sc, white, false);
+        drawLineCapsuleAA(bb, stride_px, W, H, cx, cy + 2.0f * sc, cx + 7.5f * sc, cy - 3.0f * sc, 1.25f * sc, white, false);
+        drawLineCapsuleAA(bb, stride_px, W, H, cx + 7.5f * sc, cy - 3.0f * sc, cx + 7.5f * sc, cy - 7.2f * sc, 1.25f * sc, white, false);
+        fillRoundedRectAA(bb, stride_px, W, H, cx + 5.1f * sc, cy - 10.4f * sc, 4.8f * sc, 4.8f * sc, 0.9f * sc, white, white, false);
+    } else {
+        float w = 21.0f * sc, h = 27.0f * sc;
+        float x0 = cx - w * 0.5f, y0 = cy - h * 0.5f;
+        int ix0 = clampi((int)floorf(x0 - 1.5f), 0, W - 1);
+        int iy0 = clampi((int)floorf(y0 - 1.5f), 0, H - 1);
+        int ix1 = clampi((int)ceilf(x0 + w + 1.5f), 0, W - 1);
+        int iy1 = clampi((int)ceilf(y0 + h + 1.5f), 0, H - 1);
+        float inv_sc = 1.0f / sc;
+        for (int py = iy0; py <= iy1; py++) {
+            float ly = (((float)py + 0.5f) - y0) * inv_sc;
+            uint32_t *row = &bb[py * stride_px];
+            for (int px = ix0; px <= ix1; px++) {
+                float lx = (((float)px + 0.5f) - x0) * inv_sc;
+                float d_box = sdfRoundedBox(lx, ly, 10.5f, 13.5f, 10.5f, 13.5f, 2.2f);
+                float d_bevel = ((lx - 15.0f) + (6.0f - ly)) * 0.7071f - 1.6f;
+                float d = (d_box > d_bevel) ? d_box : d_bevel;
+                float d_notch = -sdfRoundedBox(lx, ly, 22.0f, 13.5f, 3.6f, 2.5f, 0.8f);
+                if (d_notch > d) d = d_notch;
+                if (ly >= 2.2f && ly <= 8.5f) {
+                    for (int s = 0; s < 4; s++) {
+                        float sx = 4.2f + s * 3.5f;
+                        float ds = -sdfRoundedBox(lx, ly, sx, 5.3f, 0.85f, 2.9f, 0.4f);
+                        if (ds > d) d = ds;
+                    }
+                }
+                float d_px = d * sc;
+                if (d_px < 0.75f) {
+                    float cov = clampf(0.5f - d_px, 0.0f, 1.0f);
+                    uint8_t a = (uint8_t)(cov * alpha * 255.0f);
+                    if (a > 0) row[px] = blendOver(row[px], 255, 255, 255, a);
+                }
+            }
+        }
+    }
+}
+
+/* Flecha curva luminosa en azul cian desde el icono izquierdo hacia el derecho */
+static void drawCurvedTransferArrow(uint32_t *bb, uint32_t stride_px, int W, int H,
+                                    float x_start, float x_end, float y_base, float arch_h,
+                                    float t, float S, float alpha) {
+    if (alpha <= 0.01f) return;
+    const int segs = 22;
+    float prev_x = x_start;
+    float prev_y = y_base;
+    float wave_pos = fmodf(t * 0.85f, 1.25f) - 0.12f;
+
+    for (int i = 1; i <= segs; i++) {
+        float u = (float)i / (float)segs;
+        float x = x_start + (x_end - x_start) * u;
+        float y = y_base - sinf(u * (float)M_PI) * arch_h;
+        float glow_boost = clampf(1.0f - fabsf(u - wave_pos) * 3.6f, 0.0f, 1.0f);
+        float thickness = (3.4f + 2.0f * u) * S;
+
+        /* Halo difuso cian */
+        drawLineCapsuleAA(bb, stride_px, W, H, prev_x, prev_y, x, y, thickness + 3.4f * S,
+                          RGBA8(56, 224, 255, (uint8_t)(alpha * (52.0f + 56.0f * glow_boost))), false);
+        /* Nucleo luminoso degradado */
+        uint8_t cr = (uint8_t)(74.0f + 110.0f * glow_boost);
+        uint8_t cg = (uint8_t)(216.0f + 34.0f * glow_boost);
+        uint8_t cb = 255;
+        uint8_t ca = (uint8_t)(alpha * (140.0f + 95.0f * u));
+        drawLineCapsuleAA(bb, stride_px, W, H, prev_x, prev_y, x, y, thickness, RGBA8(cr, cg, cb, ca), false);
+        prev_x = x;
+        prev_y = y;
+    }
+
+    /* Punta triangular luminosa apuntando a la derecha */
+    float tip_x = x_end + 14.0f * S;
+    float tip_y = y_base + 1.5f * S;
+    float bx = x_end - 8.0f * S;
+    fillTriangleAA(bb, stride_px, W, H,
+                   tip_x, tip_y,
+                   bx, y_base - 14.0f * S,
+                   bx + 2.0f * S, y_base + 12.5f * S,
+                   RGBA8(72, 226, 255, (uint8_t)(alpha * 235.0f)), false);
+}
+
+/* Anillo circular de porcentaje real (ej. "62%") */
+static void drawProgressRingWithPercent(uint32_t *bb, uint32_t stride_px, int W, int H,
+                                        float cx, float cy, float radius, float thickness,
+                                        float prog, float S, float alpha) {
+    if (alpha <= 0.01f) return;
+    prog = clampf(prog, 0.0f, 1.0f);
+    float half_t = thickness * 0.5f;
+    int ix0 = clampi((int)floorf(cx - radius - half_t - 3.0f), 0, W - 1);
+    int ix1 = clampi((int)ceilf(cx + radius + half_t + 3.0f), 0, W - 1);
+    int iy0 = clampi((int)floorf(cy - radius - half_t - 3.0f), 0, H - 1);
+    int iy1 = clampi((int)ceilf(cy + radius + half_t + 3.0f), 0, H - 1);
+    const float two_pi = (float)(2.0 * M_PI);
+    const float start_ang = -(float)(M_PI * 0.5);
+    const float fill_ang = prog * two_pi;
+
+    for (int py = iy0; py <= iy1; py++) {
+        float dy = (float)py + 0.5f - cy;
+        uint32_t *row = &bb[py * stride_px];
+        for (int px = ix0; px <= ix1; px++) {
+            float dx = (float)px + 0.5f - cx;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float d = fabsf(dist - radius) - half_t;
+            if (d < 1.5f) {
+                float cov = clampf(0.55f - d, 0.0f, 1.0f);
+                if (cov > 0.01f) {
+                    /* Pista gris suave */
+                    uint8_t ta = (uint8_t)(cov * 115.0f * alpha + 0.5f);
+                    if (ta > 0) row[px] = blendOver(row[px], 190, 206, 222, ta);
+
+                    /* Arco activo azul neon */
+                    if (prog > 0.002f) {
+                        float ang = atan2f(dy, dx);
+                        float rel = fmodf(ang - start_ang, two_pi);
+                        if (rel < 0.0f) rel += two_pi;
+                        if (rel <= fill_ang) {
+                            uint8_t fa = (uint8_t)(cov * 245.0f * alpha + 0.5f);
+                            if (fa > 0) row[px] = blendOver(row[px], 18, 178, 246, fa);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    char pct_txt[16];
+    int pct = clampi((int)(prog * 100.0f + 0.5f), 0, 100);
+    snprintf(pct_txt, sizeof(pct_txt), "%d%%", pct);
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_badge_b,
+                          cx, cy + 5.5f * S, pct_txt, radius * 1.85f,
+                          RGBA8(36, 62, 86, (uint8_t)(alpha * 255.0f)), 0.78f * S, false);
+}
+
+static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
+                              const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+    const int W = r->fb_w;
+    const int H = r->fb_h;
+    const float S = r->scale;
+    const float a = clampf(ui->transfer_modal_alpha, 0.0f, 1.0f);
+    if (a <= 0.005f) return;
+
+    const float t = ui->transfer_modal_time;
+    const float slide_y = (1.0f - a) * 14.0f * S;
+    const float cw = 376.0f * S;
+    const float ch = 486.0f * S;
+    const float cx = (float)W * 0.5f;
+    const float cy = (float)H * 0.5f + slide_y;
+    const float x0 = cx - cw * 0.5f;
+    const float y0 = cy - ch * 0.5f;
+    const float rad = 24.0f * S;
+
+    /* Sombra difusa + halo glassmorphism blanco/cian */
+    drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 10.0f * S, cw, ch, rad,
+                      0.0f, 26.0f * S, 16, 36, 58, a * 92.0f, false);
+    drawPillOuterGlow(bb, stride_px, W, H, x0, y0, cw, ch, rad,
+                      0.0f, 14.0f * S, 180, 232, 255, a * 78.0f, false);
+
+    /* Ventana modal blanca translucida con bordes redondeados */
+    fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
+                      RGBA8(255, 255, 255, (uint8_t)(a * 238.0f)),
+                      RGBA8(236, 246, 255, (uint8_t)(a * 230.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.6f * S,
+                        RGBA8(255, 255, 255, (uint8_t)(a * 248.0f)), false);
+
+    /* --- Ilustracion superior dinamica --- */
+    /* Si microSD -> USB: izquierda=microSD, derecha=USB; si USB -> microSD: izquierda=USB, derecha=microSD */
+    bool left_is_usb  = !ui->transfer_sd_to_usb;
+    bool right_is_usb =  ui->transfer_sd_to_usb;
+    float icon_y = y0 + 148.0f * S;
+    float icon_dx = 122.0f * S;
+    float icon_w  = 64.0f * S;
+    float icon_h  = 70.0f * S;
+
+    drawModalStorageBadge(bb, stride_px, W, H, cx - icon_dx, icon_y, icon_w, icon_h, left_is_usb, a);
+    drawModalStorageBadge(bb, stride_px, W, H, cx + icon_dx, icon_y, icon_w, icon_h, right_is_usb, a);
+
+    /* Flecha curva luminosa en azul cian en direccion izquierda -> derecha */
+    drawCurvedTransferArrow(bb, stride_px, W, H,
+                            cx - 80.0f * S, cx + 68.0f * S,
+                            icon_y - 6.0f * S, 36.0f * S, t, S, a);
+
+    /* Miniatura real del cartucho seleccionado deslizandose suavemente en la direccion de la flecha */
+    float glide_phase = fmodf(t * 0.55f, 1.0f);
+    float glide_ease  = glide_phase * glide_phase * (3.0f - 2.0f * glide_phase);
+    float cart_x = cx + (glide_ease * 2.0f - 1.0f) * 24.0f * S;
+    float cart_y = y0 + 108.0f * S - sinf(glide_ease * (float)M_PI) * 8.0f * S;
+    float cart_ang = -0.05f + glide_ease * 0.10f;
+
+    const uint32_t *cspr = NULL;
+    if (cat && ui->transfer_modal_game_idx >= 0 && ui->transfer_modal_game_idx < cat->count) {
+        cspr = cat->games[ui->transfer_modal_game_idx].cart_sprite;
+    }
+    if (cspr && a > 0.15f) {
+        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cart_x, cart_y, cart_ang, 0.44f * S, true, H, a);
+    }
+
+    /* Destellos estelares azul cian alrededor del cartucho */
+    float sp1 = 0.55f + 0.45f * sinf(t * 3.8f);
+    float sp2 = 0.55f + 0.45f * sinf(t * 3.8f + 2.1f);
+    float sp3 = 0.55f + 0.45f * sinf(t * 3.8f + 4.2f);
+    drawSparkleStarAA(bb, stride_px, W, H, cx - 56.0f * S, y0 + 82.0f * S, 9.5f * S,
+                      RGBA8(72, 224, 255, (uint8_t)(a * 225.0f * sp1)));
+    drawSparkleStarAA(bb, stride_px, W, H, cx + 62.0f * S, y0 + 74.0f * S, 8.0f * S,
+                      RGBA8(96, 232, 255, (uint8_t)(a * 210.0f * sp2)));
+    drawSparkleStarAA(bb, stride_px, W, H, cx + 52.0f * S, y0 + 162.0f * S, 6.5f * S,
+                      RGBA8(120, 236, 255, (uint8_t)(a * 195.0f * sp3)));
+
+    /* --- Titulo "Moviendo..." + nombre real del juego --- */
+    const char *hdr_txt = ui->transfer_cancelling ? "Cancelando..."
+                        : (ui->transfer_verifying ? "Verificando..." : "Moviendo...");
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
+                          cx, y0 + 252.0f * S, hdr_txt, cw - 40.0f * S,
+                          RGBA8(26, 42, 60, (uint8_t)(a * 255.0f)), 1.06f * S, false);
+
+    const char *gtitle = (ui->transfer_modal_title[0]) ? ui->transfer_modal_title : "Cartucho Nintendo Switch";
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                          cx, y0 + 284.0f * S, gtitle, cw - 44.0f * S,
+                          RGBA8(64, 82, 102, (uint8_t)(a * 255.0f)), 0.96f * S, false);
+
+    /* --- Pildora de direccion: "microSD → USB" o "USB → microSD" --- */
+    const char *dir_txt = ui->transfer_sd_to_usb
+        ? "microSD \xE2\x86\x92 USB"
+        : "USB \xE2\x86\x92 microSD";
+    float dir_tw = measureTextScaled(&g_font_badge_b, dir_txt, 0.88f * S, 0.0f);
+    float dp_w = dir_tw + 28.0f * S;
+    float dp_h = 28.0f * S;
+    float dp_x = cx - dp_w * 0.5f;
+    float dp_y = y0 + 298.0f * S;
+    fillRoundedRectAA(bb, stride_px, W, H, dp_x, dp_y, dp_w, dp_h, dp_h * 0.5f,
+                      RGBA8(224, 236, 248, (uint8_t)(a * 235.0f)),
+                      RGBA8(212, 228, 244, (uint8_t)(a * 235.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H, dp_x, dp_y, dp_w, dp_h, dp_h * 0.5f, 1.1f * S,
+                        RGBA8(184, 206, 226, (uint8_t)(a * 210.0f)), false);
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_badge_b,
+                          cx, dp_y + dp_h * 0.69f, dir_txt, dp_w - 14.0f * S,
+                          RGBA8(56, 86, 114, (uint8_t)(a * 255.0f)), 0.88f * S, false);
+
+    /* --- Fila de progreso: anillo con porcentaje real + barra horizontal delgada azul neon --- */
+    float prog = clampf(ui->transfer_modal_progress, 0.0f, 1.0f);
+    float row_y = y0 + 366.0f * S;
+    float ring_cx = x0 + 62.0f * S;
+    drawProgressRingWithPercent(bb, stride_px, W, H, ring_cx, row_y, 23.0f * S, 4.2f * S, prog, S, a);
+
+    float bar_x = x0 + 98.0f * S;
+    float bar_w = cw - 134.0f * S;
+    float bar_h = 10.0f * S;
+    float bar_y = row_y - bar_h * 0.5f;
+    fillRoundedRectAA(bb, stride_px, W, H, bar_x, bar_y, bar_w, bar_h, bar_h * 0.5f,
+                      RGBA8(206, 218, 232, (uint8_t)(a * 225.0f)),
+                      RGBA8(218, 228, 240, (uint8_t)(a * 225.0f)), false);
+    if (prog > 0.002f) {
+        float fill_w = bar_w * prog;
+        if (fill_w < bar_h) fill_w = bar_h;
+        fillRoundedRectAA(bb, stride_px, W, H, bar_x, bar_y, fill_w, bar_h, bar_h * 0.5f,
+                          RGBA8(24, 214, 255, (uint8_t)(a * 252.0f)),
+                          RGBA8(14, 158, 242, (uint8_t)(a * 252.0f)), false);
+        float sh_w = 42.0f * S;
+        float sh_t = fmodf(t * 0.95f, 1.0f);
+        float sh_x = bar_x + sh_t * (fill_w - sh_w);
+        if (fill_w > sh_w + 4.0f * S) {
+            fillRoundedRectAA(bb, stride_px, W, H, sh_x, bar_y, sh_w, bar_h, bar_h * 0.5f,
+                              RGBA8(180, 248, 255, (uint8_t)(a * 165.0f)),
+                              RGBA8(110, 236, 255, (uint8_t)(a * 135.0f)), false);
+        }
+    }
+
+    /* --- Texto complementario "Por favor, espera..." --- */
+    const char *wait_txt = ui->transfer_cancelling ? "Deteniendo y limpiando archivo temporal..."
+                         : (ui->transfer_verifying ? "Verificando integridad y finalizando..."
+                                                   : "Por favor, espera...");
+    drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
+                          cx + 14.0f * S, row_y + 29.0f * S, wait_txt, cw - 44.0f * S,
+                          RGBA8(82, 100, 122, (uint8_t)(a * 245.0f)), 0.88f * S, false);
+
+    /* --- Boton inferior "[B] Cancelar" --- */
+    float bw = 166.0f * S;
+    float bh = 40.0f * S;
+    float bx = cx - bw * 0.5f;
+    float by = y0 + ch - 56.0f * S;
+    drawPillOuterGlow(bb, stride_px, W, H, bx, by + 3.0f * S, bw, bh, bh * 0.5f,
+                      0.0f, 10.0f * S, 96, 114, 134, a * 58.0f, false);
+    fillRoundedRectAA(bb, stride_px, W, H, bx, by, bw, bh, bh * 0.5f,
+                      RGBA8(255, 255, 255, (uint8_t)(a * 248.0f)),
+                      RGBA8(242, 247, 252, (uint8_t)(a * 248.0f)), false);
+    strokeRoundedRectAA(bb, stride_px, W, H, bx, by, bw, bh, bh * 0.5f, 1.3f * S,
+                        RGBA8(202, 214, 228, (uint8_t)(a * 235.0f)), false);
+
+    uint32_t btn_col = ui->transfer_cancelling
+        ? RGBA8(140, 152, 166, (uint8_t)(a * 220.0f))
+        : RGBA8(56, 68, 84, (uint8_t)(a * 255.0f));
+    float bc_x = bx + 34.0f * S;
+    float bc_y = by + bh * 0.5f;
+    drawCircleOutlineAA(bb, stride_px, W, H, bc_x, bc_y, 11.5f * S, 1.6f * S, btn_col);
+    {
+        float gw = measureTextScaled(&g_font_btn, "B", 0.82f * S, 0.0f);
+        drawTextBuffer(bb, stride_px, W, H, &g_font_btn,
+                       bc_x - gw * 0.5f, bc_y + 5.4f * S, "B", btn_col, 0.82f * S, 0.0f, false);
+        drawTextBuffer(bb, stride_px, W, H, &g_font_ui,
+                       bc_x + 20.0f * S, bc_y + 6.5f * S, "Cancelar", btn_col, 0.98f * S, 0.0f, false);
+    }
+}
+
 static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
                            const VgcV2UiState *ui) {
     const int W = r->fb_w;
@@ -2997,8 +3342,8 @@ static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
     const float a = clampf(ui->error_modal_alpha, 0.0f, 1.0f);
     if (a <= 0.005f) return;
 
-    const float cw = 516.0f * S;
-    const float ch = 258.0f * S;
+    const float cw = 540.0f * S;
+    const float ch = 264.0f * S;
     const float cx = (float)W * 0.5f;
     const float cy = (float)H * 0.5f + (1.0f - a) * 10.0f * S;
     const float x0 = cx - cw * 0.5f;
@@ -3022,9 +3367,10 @@ static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
     fillCircleAA(bb, stride_px, W, H, cx, ic_y + 10.0f * S, 2.8f * S,
                  RGBA8(255, 255, 255, (uint8_t)(a * 255.0f)), false);
 
+    const char *etitle = (ui->error_modal_title[0]) ? ui->error_modal_title : "Error al montar el juego";
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
-                          cx, y0 + 112.0f * S, "Error al montar el juego", cw - 48.0f * S,
-                          RGBA8(146, 30, 44, (uint8_t)(a * 255.0f)), 0.92f * S, false);
+                          cx, y0 + 112.0f * S, etitle, cw - 44.0f * S,
+                          RGBA8(146, 30, 44, (uint8_t)(a * 255.0f)), 0.90f * S, false);
 
     const char *msg = (ui->error_modal_msg[0]) ? ui->error_modal_msg
                     : "Error al montar el juego. Verifica el archivo o el almacenamiento.";
@@ -3072,6 +3418,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
     const uint32_t bb_stride = (uint32_t)W;
 
     bool modal_active = (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) ||
+                        (ui->transfer_modal_active && ui->transfer_modal_alpha > 0.005f) ||
                         (ui->error_modal_active && ui->error_modal_alpha > 0.005f);
     bool  intro_active = ui->intro_active;
     float ui_alpha     = intro_active ? clampf(ui->intro_ui_alpha, 0.0f, 1.0f) : 1.0f;
@@ -3460,8 +3807,11 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
         }
     }
 
-    /* 6c. Ventana flotante ilustrativa de montaje o alerta modal de error (glassmorphism) */
-    if (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) {
+    /* 6c. Ventana flotante ilustrativa de montaje, transferencia o alerta modal (glassmorphism) */
+    if (ui->transfer_modal_active && ui->transfer_modal_alpha > 0.005f) {
+        applyBackdropBlurAndDim(r, bb, ui->transfer_modal_alpha);
+        drawTransferModal(r, bb, bb_stride, cat, ui);
+    } else if (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) {
         applyBackdropBlurAndDim(r, bb, ui->mount_modal_alpha);
         drawMountingModal(r, bb, bb_stride, cat, ui);
     } else if (ui->error_modal_active && ui->error_modal_alpha > 0.005f) {
@@ -3540,15 +3890,29 @@ VgcV2HitAction vgcV2HitTest(const VgcV2Renderer *r, const VgcV2Catalog *cat,
         }
     }
 
-    /* Pildora inferior: (A) Lanzar, (B) Atras, (+) Salir */
-    float pill_w = 524.0f * S;
+    /* Si el modal de transferencia esta activo, solo permitir tocar "[B] Cancelar" */
+    if (ui->transfer_modal_active && ui->transfer_modal_alpha > 0.25f) {
+        float ch = 486.0f * S;
+        float cx = W * 0.5f, cy = (float)r->fb_h * 0.5f;
+        float y0 = cy - ch * 0.5f;
+        float bw = 176.0f * S, bh = 48.0f * S;
+        float bx = cx - bw * 0.5f, by = y0 + ch - 60.0f * S;
+        if (fx >= bx && fx <= bx + bw && fy >= by && fy <= by + bh) {
+            return VGC_V2_HIT_TRANSFER_CANCEL;
+        }
+        return VGC_V2_HIT_NONE;
+    }
+
+    /* Pildora inferior: (A) Lanzar, (B) Atras, (Y) Mover, (+) Salir */
+    float pill_w = 656.0f * S;
     float pill_x = (W - pill_w) * 0.5f;
     float pill_y = 620.0f * S;
     float pill_h = 68.0f * S;
     if (fy >= pill_y && fy <= pill_y + pill_h && fx >= pill_x && fx <= pill_x + pill_w) {
         float rel_x = (fx - pill_x) / S;
-        if (rel_x < 195.0f) return VGC_V2_HIT_BTN_LAUNCH;
-        if (rel_x < 355.0f) return VGC_V2_HIT_BTN_BACK;
+        if (rel_x < 192.0f) return VGC_V2_HIT_BTN_LAUNCH;
+        if (rel_x < 338.0f) return VGC_V2_HIT_BTN_BACK;
+        if (rel_x < 490.0f) return VGC_V2_HIT_BTN_MOVE;
         return VGC_V2_HIT_BTN_EXIT;
     }
 
