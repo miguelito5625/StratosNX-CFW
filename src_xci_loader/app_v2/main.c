@@ -13,46 +13,12 @@
 #include "../common/vgc_debug.h"
 #include "vgc_v2_data.h"
 #include "vgc_v2_render.h"
-#include "vgc_v2_splash.h"
 
 typedef enum {
-    INTRO_SPLASH_VIDEO = 0,
-    INTRO_CROSSFADE,
-    INTRO_UI_FADE,
-    INTRO_CARTS_STAGGER,
+    INTRO_CARTS_STAGGER = 0,
     INTRO_FOCUS_REVEAL,
     INTRO_DONE
 } IntroPhase;
-
-typedef struct {
-    VgcV2Catalog  *catalog;
-    volatile bool  done;
-} StartupScanJob;
-
-static void startupScanWorkerFunc(void *arg) {
-    StartupScanJob *job = (StartupScanJob *)arg;
-    if (!job || !job->catalog) return;
-    vgcV2CatalogRescan(job->catalog, false, NULL, NULL);
-    vgcV2BakeAllCartridges(job->catalog);
-    __sync_synchronize();
-    job->done = true;
-}
-
-static void presentRawBackbuf(Framebuffer *fb, const uint32_t *bb, int w, int h) {
-    if (!fb || !bb) return;
-    u32 stride_bytes = 0;
-    uint32_t *dst = (uint32_t *)framebufferBegin(fb, &stride_bytes);
-    if (!dst) return;
-    uint32_t stride_px = stride_bytes / sizeof(uint32_t);
-    if (stride_px == (uint32_t)w) {
-        memcpy(dst, bb, (size_t)w * (size_t)h * sizeof(uint32_t));
-    } else {
-        for (int y = 0; y < h; y++) {
-            memcpy(&dst[(size_t)y * stride_px], &bb[(size_t)y * (size_t)w], (size_t)w * sizeof(uint32_t));
-        }
-    }
-    framebufferEnd(fb);
-}
 
 typedef struct {
     Framebuffer   *fb;
@@ -282,8 +248,7 @@ int main(int argc, char *argv[]) {
     (void)argc;
     (void)argv;
 
-    Result set_rc   = setInitialize();
-    Result romfs_rc = romfsInit();
+    Result set_rc = setInitialize();
 
     Framebuffer fb;
     NWindow *win = nwindowGetDefault();
@@ -294,7 +259,6 @@ int main(int argc, char *argv[]) {
     VgcV2Renderer renderer;
     if (!vgcV2RenderInit(&renderer, VGC_V2_DESIGN_W, VGC_V2_DESIGN_H)) {
         framebufferClose(&fb);
-        if (R_SUCCEEDED(romfs_rc)) romfsExit();
         if (R_SUCCEEDED(set_rc)) setExit();
         return 1;
     }
@@ -314,50 +278,66 @@ int main(int argc, char *argv[]) {
     AppRenderCtx rc = { &fb, true, &renderer, &catalog, &ui };
 
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
-    vgcLog("[XCI-APP-V2] StarDust XCI Loader NX iniciado (set_rc=0x%X, romfs_rc=0x%X).", set_rc, romfs_rc);
+    vgcLog("[XCI-APP-V2] StarDust XCI Loader NX iniciado (set_rc=0x%X).", set_rc);
 
-    /* Abrir video de introduccion (RomFS embebido con respaldo en SD) */
-    VgcV2SplashPlayer splash;
-    bool has_splash = false;
-    if (R_SUCCEEDED(romfs_rc)) {
-        has_splash = vgcV2SplashOpen(&splash, "romfs:/splash.vsp", VGC_V2_DESIGN_W, VGC_V2_DESIGN_H);
-    }
-    if (!has_splash) {
-        has_splash = vgcV2SplashOpen(&splash, "sdmc:/switch/XCI Loader NX/splash.vsp", VGC_V2_DESIGN_W, VGC_V2_DESIGN_H);
-    }
-    if (has_splash) {
-        vgcV2SplashSeekTime(&splash, 0.0f);
-    }
-
-    /* Escaneo asincrono del catalogo y horneado de cartuchos en segundo plano durante el video */
-    Thread scan_thread;
-    bool scan_thread_active = false;
-    StartupScanJob scan_job;
-    memset(&scan_job, 0, sizeof(scan_job));
-    scan_job.catalog = &catalog;
-    scan_job.done    = false;
-    {
-        Result trc = threadCreate(&scan_thread, startupScanWorkerFunc, &scan_job, NULL, 0x40000, 0x2C, -2);
-        if (R_SUCCEEDED(trc) && R_SUCCEEDED(threadStart(&scan_thread))) {
-            scan_thread_active = true;
-        } else {
-            if (R_SUCCEEDED(trc)) threadClose(&scan_thread);
-            startupScanWorkerFunc(&scan_job);
-        }
-    }
-
-    bool catalog_finalized = false;
-    IntroPhase intro_phase = has_splash ? INTRO_SPLASH_VIDEO : INTRO_UI_FADE;
-    float intro_t          = 0.0f;
-    float app_elapsed      = 0.0f;
-    float stagger_total    = 0.0f;
-
+    /* Mostrar interfaz base limpia sin cartuchos durante el escaneo inicial */
     ui.intro_active       = true;
-    ui.intro_ui_alpha     = 0.0f;
+    ui.intro_ui_alpha     = 1.0f;
     ui.intro_cart_elapsed = -1.0f;
     ui.intro_focus_alpha  = 0.0f;
-    ui.overlay_msg        = NULL;
+    ui.overlay_msg        = "Escaneando juegos en microSD y USB...";
     ui.overlay_is_err     = false;
+    presentFrame(&rc);
+
+    vgcV2CatalogRescan(&catalog, false, onProgressUpdate, &rc);
+    vgcV2BakeAllCartridges(&catalog);
+
+    ui.filter_mode    = VGC_V2_FILTER_ALL;
+    ui.usb_connected  = vgcV2CanAccessUsb(&catalog);
+
+    /* Detectar estado persistente nativo del cartucho actualmente montado al abrir la app */
+    {
+        VgcV2MountedState mst;
+        if (vgcV2ReadMountedState(&mst)) {
+            ui.mounted_title_id = mst.title_id;
+            snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
+            vgcLog("[XCI-APP-V2] Cartucho montado detectado al inicio: tid=0x%016llX path='%s'",
+                   (unsigned long long)ui.mounted_title_id, ui.mounted_path);
+        }
+    }
+    rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+    syncMountedSelectionFlags(&catalog, &ui);
+    if (ui.selected_is_mounted) {
+        ui.dock_open       = 1.0f;
+        ui.dock_depth      = 1.0f;
+        ui.neighbor_spread = 1.0f;
+    }
+    ui.overlay_msg    = NULL;
+    ui.overlay_is_err = false;
+
+    int vis_n = vgcV2CountVisibleCarts(&catalog, &ui);
+    float stagger_total = (vis_n > 0)
+        ? ((float)(vis_n - 1) * VGC_V2_INTRO_STAGGER_DELAY + VGC_V2_INTRO_CART_DUR)
+        : 0.0f;
+    IntroPhase intro_phase = (stagger_total > 0.0f) ? INTRO_CARTS_STAGGER : INTRO_DONE;
+    float intro_t          = 0.0f;
+    float app_elapsed      = 0.0f;
+
+    if (intro_phase == INTRO_CARTS_STAGGER) {
+        ui.intro_active       = true;
+        ui.intro_ui_alpha     = 1.0f;
+        ui.intro_cart_elapsed = 0.0f;
+        ui.intro_focus_alpha  = 0.0f;
+    } else {
+        ui.intro_active       = false;
+        ui.intro_ui_alpha     = 1.0f;
+        ui.intro_cart_elapsed = 10.0f;
+        ui.intro_focus_alpha  = 1.0f;
+    }
+
+    vgcLog("[XCI-APP-V2] Catalogo listo: %d XCI (%d microSD, %d USB, usb_conn=%d, mounted=%d, vis=%d).",
+           catalog.count, catalog.sd_count, catalog.usb_count,
+           ui.usb_connected ? 1 : 0, ui.selected_is_mounted ? 1 : 0, vis_n);
 
     bool          prev_touched    = false;
     float         usb_poll_acc    = 0.0f;
@@ -387,7 +367,7 @@ int main(int argc, char *argv[]) {
         ui.time_sec += dt;
         app_elapsed += dt;
 
-        /* Secuencia de introduccion: Splash 6.0s -> Crossfade luminoso -> Fade-in base -> Stagger izq->der -> Enfoque */
+        /* Animacion de entrada de los cartuchos (izquierda -> derecha) y enfoque central */
         if (intro_phase != INTRO_DONE) {
             padUpdate(&pad);
             u64 intro_down = padGetButtonsDown(&pad);
@@ -402,110 +382,8 @@ int main(int argc, char *argv[]) {
             const u64 kSkipMask = HidNpadButton_A | HidNpadButton_B | HidNpadButton_X | HidNpadButton_Y |
                                   HidNpadButton_Plus | HidNpadButton_L | HidNpadButton_R |
                                   HidNpadButton_Left | HidNpadButton_Right;
-            bool user_interrupt = (app_elapsed > 0.25f) && ((intro_down & kSkipMask) != 0 || intro_tapped);
+            bool user_interrupt = (app_elapsed > 0.15f) && ((intro_down & kSkipMask) != 0 || intro_tapped);
 
-            if (intro_phase == INTRO_SPLASH_VIDEO) {
-                intro_t += dt;
-                if (intro_t >= VGC_V2_SPLASH_MAX_SEC || user_interrupt) {
-                    /* Detener estrictamente en 6.0 s (o al interrumpir) e iniciar crossfade luminoso */
-                    vgcV2SplashSeekTime(&splash, (intro_t > VGC_V2_SPLASH_MAX_SEC) ? VGC_V2_SPLASH_MAX_SEC : intro_t);
-                    intro_phase = INTRO_CROSSFADE;
-                    intro_t     = 0.0f;
-                } else {
-                    vgcV2SplashSeekTime(&splash, intro_t);
-                    u32 stride_bytes = 0;
-                    uint32_t *dst = (uint32_t *)framebufferBegin(&fb, &stride_bytes);
-                    if (dst) {
-                        vgcV2SplashPresent(&splash, dst, stride_bytes / sizeof(uint32_t));
-                        framebufferEnd(&fb);
-                    }
-                    continue;
-                }
-            }
-
-            if (intro_phase == INTRO_CROSSFADE) {
-                /* Crossfade luminoso suave (280 ms) desde el video hacia el fondo blanco/gris claro */
-                intro_t += dt / 0.28f;
-                float cf_t = (intro_t > 1.0f) ? 1.0f : intro_t;
-                vgcV2SplashCompositeCrossfade(&splash, NULL, renderer.backbuf,
-                                              VGC_V2_DESIGN_W, VGC_V2_DESIGN_H, cf_t);
-                presentRawBackbuf(&fb, renderer.backbuf, VGC_V2_DESIGN_W, VGC_V2_DESIGN_H);
-
-                if (intro_t >= 1.0f) {
-                    /* Asegurar catalogo listo antes de revelar la interfaz base */
-                    __sync_synchronize();
-                    if (scan_job.done || !scan_thread_active) {
-                        if (scan_thread_active) {
-                            threadWaitForExit(&scan_thread);
-                            threadClose(&scan_thread);
-                            scan_thread_active = false;
-                        }
-                        if (!catalog_finalized) {
-                            ui.filter_mode   = VGC_V2_FILTER_ALL;
-                            ui.usb_connected = vgcV2CanAccessUsb(&catalog);
-                            VgcV2MountedState mst;
-                            if (vgcV2ReadMountedState(&mst)) {
-                                ui.mounted_title_id = mst.title_id;
-                                snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
-                            }
-                            rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
-                            syncMountedSelectionFlags(&catalog, &ui);
-                            if (ui.selected_is_mounted) {
-                                ui.dock_open       = 1.0f;
-                                ui.dock_depth      = 1.0f;
-                                ui.neighbor_spread = 1.0f;
-                            }
-                            int vis_n = vgcV2CountVisibleCarts(&catalog, &ui);
-                            stagger_total = (vis_n > 0)
-                                ? ((float)(vis_n - 1) * VGC_V2_INTRO_STAGGER_DELAY + VGC_V2_INTRO_CART_DUR)
-                                : 0.0f;
-                            vgcLog("[XCI-APP-V2] Catalogo listo tras splash: %d XCI (%d microSD, %d USB, vis=%d).",
-                                   catalog.count, catalog.sd_count, catalog.usb_count, vis_n);
-                            catalog_finalized = true;
-                        }
-                        vgcV2SplashClose(&splash);
-                        updateLocalClock(&ui);
-                        intro_phase           = INTRO_UI_FADE;
-                        intro_t               = 0.0f;
-                        ui.intro_active       = true;
-                        ui.intro_ui_alpha     = 0.0f;
-                        ui.intro_cart_elapsed = -1.0f;
-                        ui.intro_focus_alpha  = 0.0f;
-                    }
-                }
-                continue;
-            }
-
-            /* Garantizar catalogo finalizado si no hubo splash */
-            if (!catalog_finalized) {
-                if (scan_thread_active) {
-                    threadWaitForExit(&scan_thread);
-                    threadClose(&scan_thread);
-                    scan_thread_active = false;
-                }
-                ui.filter_mode   = VGC_V2_FILTER_ALL;
-                ui.usb_connected = vgcV2CanAccessUsb(&catalog);
-                VgcV2MountedState mst;
-                if (vgcV2ReadMountedState(&mst)) {
-                    ui.mounted_title_id = mst.title_id;
-                    snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
-                }
-                rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
-                syncMountedSelectionFlags(&catalog, &ui);
-                if (ui.selected_is_mounted) {
-                    ui.dock_open       = 1.0f;
-                    ui.dock_depth      = 1.0f;
-                    ui.neighbor_spread = 1.0f;
-                }
-                int vis_n = vgcV2CountVisibleCarts(&catalog, &ui);
-                stagger_total = (vis_n > 0)
-                    ? ((float)(vis_n - 1) * VGC_V2_INTRO_STAGGER_DELAY + VGC_V2_INTRO_CART_DUR)
-                    : 0.0f;
-                catalog_finalized = true;
-                updateLocalClock(&ui);
-            }
-
-            /* Permitir interrumpir inmediatamente la animacion de entrada si el usuario pulsa un boton */
             if (user_interrupt) {
                 intro_phase           = INTRO_DONE;
                 ui.intro_active       = false;
@@ -516,29 +394,7 @@ int main(int argc, char *argv[]) {
                 continue;
             }
 
-            if (intro_phase == INTRO_UI_FADE) {
-                /* Fade-in suave y rapido de la interfaz base (280 ms) */
-                intro_t += dt / 0.28f;
-                if (intro_t >= 1.0f) {
-                    ui.intro_ui_alpha     = 1.0f;
-                    ui.intro_cart_elapsed = 0.0f;
-                    ui.intro_focus_alpha  = 0.0f;
-                    intro_t               = 0.0f;
-                    intro_phase           = (stagger_total > 0.0f) ? INTRO_CARTS_STAGGER : INTRO_DONE;
-                    if (intro_phase == INTRO_DONE) {
-                        ui.intro_active      = false;
-                        ui.intro_focus_alpha = 1.0f;
-                    }
-                } else {
-                    ui.intro_ui_alpha = easeOutCubic(intro_t);
-                }
-                presentFrame(&rc);
-                continue;
-            }
-
             if (intro_phase == INTRO_CARTS_STAGGER) {
-                /* Entrada secuencial 1 por 1 estrictamente de izquierda a derecha */
-                ui.intro_ui_alpha = 1.0f;
                 ui.intro_cart_elapsed += dt;
                 if (ui.intro_cart_elapsed >= stagger_total) {
                     ui.intro_cart_elapsed = stagger_total + 1.0f;
@@ -550,7 +406,6 @@ int main(int argc, char *argv[]) {
             }
 
             if (intro_phase == INTRO_FOCUS_REVEAL) {
-                /* Enfoque final: zoom/elevacion + brillo neon cian + fade-in titulo/Update/DLC (260 ms) */
                 intro_t += dt / 0.26f;
                 if (intro_t >= 1.0f) {
                     ui.intro_focus_alpha = 1.0f;
@@ -1076,21 +931,12 @@ int main(int argc, char *argv[]) {
         presentFrame(&rc);
     }
 
-    if (scan_thread_active) {
-        threadWaitForExit(&scan_thread);
-        threadClose(&scan_thread);
-        scan_thread_active = false;
-    }
-    vgcV2SplashClose(&splash);
     finishAsyncIoThread(&io_thread, &io_thread_active);
     vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2.");
 
     vgcV2CatalogFree(&catalog);
     vgcV2RenderFree(&renderer);
     framebufferClose(&fb);
-    if (R_SUCCEEDED(romfs_rc)) {
-        romfsExit();
-    }
     if (R_SUCCEEDED(set_rc)) {
         setExit();
     }
