@@ -18,6 +18,7 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+#include <sys/iosupport.h>
 #endif
 
 /* Cache binaria v2 ('VGCB') identica byte a byte a xci_loader v1 para compartir portadas */
@@ -1182,8 +1183,20 @@ static void scanUsbGamesFromState(VgcV2Catalog *cat, bool force_refresh_cache,
     }
 }
 
+static bool isPosixDeviceRegistered(const char *path) {
+    if (!path || !path[0]) return false;
+#ifdef __SWITCH__
+    if (strchr(path, ':') == NULL) return true;
+    int dev = FindDevice(path);
+    return (dev >= 0 && devoptab_list[dev] != NULL);
+#else
+    return true;
+#endif
+}
+
 static bool queryPathStatvfsSafe(const char *path, uint64_t *out_total, uint64_t *out_free) {
     if (!path || !path[0] || !out_total || !out_free) return false;
+    if (!isPosixDeviceRegistered(path)) return false;
     struct statvfs stv;
     memset(&stv, 0, sizeof(stv));
     if (statvfs(path, &stv) != 0) return false;
@@ -1822,12 +1835,29 @@ static void formatBytesHuman(uint64_t bytes, char *out, size_t out_sz) {
 
 static bool fileExistsRegular(const char *path, uint64_t *out_size) {
     if (!path || !path[0]) return false;
+    if (!isPosixDeviceRegistered(path)) return false;
     struct stat st;
     if (stat(path, &st) == 0) {
         if (out_size) *out_size = (st.st_size >= 0) ? (uint64_t)st.st_size : 0;
         return true;
     }
     return false;
+}
+
+static int safeRemovePath(const char *path) {
+    if (!isPosixDeviceRegistered(path)) {
+        errno = EROFS;
+        return -1;
+    }
+    return remove(path);
+}
+
+static int safeMkdirPath(const char *path) {
+    if (!isPosixDeviceRegistered(path)) {
+        errno = EROFS;
+        return -1;
+    }
+    return mkdir(path, 0777);
 }
 
 static bool isSdCardFat32ForLargeFile(uint64_t file_size) {
@@ -2026,6 +2056,15 @@ bool vgcV2PrepareMovePlan(VgcV2Catalog *cat, const VgcV2GameEntry *game,
         cleanUtf8Title(out_plan->dst_usb_vol_label, sizeof(out_plan->dst_usb_vol_label), usb_vol->label);
         snprintf(out_plan->dst_dir,  sizeof(out_plan->dst_dir),  "%s/games", usb_root);
         snprintf(out_plan->dst_path, sizeof(out_plan->dst_path), "%s/games/%s", usb_root, out_plan->filename);
+
+        /* Validar que exista un dispositivo POSIX montado en devoptab para escritura en USB */
+        if (!isPosixDeviceRegistered(out_plan->dst_path)) {
+            vgcLog("[XCI-APP-V2][MOVE][WARN] Dispositivo '%s' no registrado en devoptab (USB solo lectura via fs.mitm).", usb_root);
+            snprintf(err_title, err_title_sz, "USB en modo solo lectura");
+            snprintf(err_msg,   err_msg_sz,
+                     "El almacenamiento USB est\xC3\xA1 montado solo para lectura. No se puede escribir en USB desde la app.");
+            return false;
+        }
     } else {
         snprintf(out_plan->dst_dir,  sizeof(out_plan->dst_dir),  "sdmc:/games");
         snprintf(out_plan->dst_path, sizeof(out_plan->dst_path), "sdmc:/games/%s", out_plan->filename);
@@ -2160,8 +2199,20 @@ void vgcV2ExecuteMoveJob(VgcV2MoveJob *job) {
         return;
     }
 
+    /* Verificar que el dispositivo destino este registrado en devoptab antes de tocar mkdir/fopen */
+    if (!isPosixDeviceRegistered(plan->dst_part_path)) {
+        vgcLog("[XCI-APP-V2][MOVE][ERR] Destino '%s' no tiene devoptab POSIX registrado.", plan->dst_part_path);
+        free(buf);
+        snprintf(job->error_title, sizeof(job->error_title), "Destino de solo lectura");
+        snprintf(job->error_msg,   sizeof(job->error_msg),
+                 "El almacenamiento destino no permite escritura desde la app.");
+        __atomic_store_n(&job->result_code, (int)VGC_V2_MOVE_ERR_IO, __ATOMIC_RELEASE);
+        __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+        return;
+    }
+
     /* Crear directorio destino y abrir archivo temporal atomico .part */
-    mkdir(plan->dst_dir, 0777);
+    safeMkdirPath(plan->dst_dir);
     FILE *dst_f = fopen(plan->dst_part_path, "wb");
     if (!dst_f) {
         int err = errno;
@@ -2227,8 +2278,8 @@ void vgcV2ExecuteMoveJob(VgcV2MoveJob *job) {
             fclose(src_f);
         }
     } else {
-        /* Origen USB: intentar POSIX fopen primero y respaldar con FsStorage (fs.mitm cmd 206) */
-        FILE *src_f = fopen(plan->src_path, "rb");
+        /* Origen USB: intentar POSIX fopen solo si devoptab existe; si no, leer via FsStorage (fs.mitm cmd 206) */
+        FILE *src_f = isPosixDeviceRegistered(plan->src_path) ? fopen(plan->src_path, "rb") : NULL;
         if (src_f) {
             for (;;) {
                 if (__atomic_load_n(&job->cancel_requested, __ATOMIC_ACQUIRE) != 0) {
@@ -2397,7 +2448,7 @@ void vgcV2ExecuteMoveJob(VgcV2MoveJob *job) {
     /* Fase de confirmacion: 4) UNICAMENTE tras verificar y renombrar, eliminar origen */
     bool del_ok = true;
     for (uint32_t pi = 0; pi < plan->src_split_count; pi++) {
-        if (remove(plan->src_split_paths[pi]) != 0) {
+        if (safeRemovePath(plan->src_split_paths[pi]) != 0) {
             del_ok = false;
             vgcLog("[XCI-APP-V2][MOVE][WARN] No se pudo eliminar origen '%s' (errno=%d)",
                    plan->src_split_paths[pi], errno);
