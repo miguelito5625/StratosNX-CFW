@@ -1,4 +1,4 @@
-# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
+﻿# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
 param(
     [switch]$RegenAssets,
     [switch]$DeploySD
@@ -35,6 +35,7 @@ $sources = @(
     @("src_xci_loader/common/vgc_core.c",      "src_xci_loader/build/v2_vgc_core.o",   $false),
     @("src_xci_loader/common/vgc_debug.c",     "src_xci_loader/build/v2_vgc_debug.o",  $false),
     @("src_xci_loader/app_v2/vgc_v2_data.c",   "src_xci_loader/build/v2_data.o",       $false),
+    @("src_xci_loader/app_v2/vgc_v2_splash.c", "src_xci_loader/build/v2_splash.o",     $true),
     @("src_xci_loader/app_v2/vgc_v2_render.c", "src_xci_loader/build/v2_render.o",     $true),
     @("src_xci_loader/app_v2/main.c",          "src_xci_loader/build/v2_main.o",       $true)
 )
@@ -50,6 +51,7 @@ Write-Host "[LD] src_xci_loader/build/xci_loader_v2.elf"
 & aarch64-none-elf-gcc @LDFLAGS `
     src_xci_loader/build/v2_main.o `
     src_xci_loader/build/v2_data.o `
+    src_xci_loader/build/v2_splash.o `
     src_xci_loader/build/v2_render.o `
     src_xci_loader/build/v2_vgc_core.o `
     src_xci_loader/build/v2_vgc_debug.o `
@@ -61,9 +63,16 @@ Write-Host "[NACP] src_xci_loader/build/xci_loader_v2.nacp"
 if ($LASTEXITCODE -ne 0) { throw "nacptool failed" }
 
 Write-Host "[NRO] src_xci_loader/build/XCI Loader NX.nro"
-& elf2nro src_xci_loader/build/xci_loader_v2.elf "src_xci_loader/build/XCI Loader NX.nro" `
-    --icon=src_xci_loader/app_v2/icon_v2.jpg `
-    --nacp=src_xci_loader/build/xci_loader_v2.nacp
+$nroArgs = @(
+    "src_xci_loader/build/xci_loader_v2.elf",
+    "src_xci_loader/build/XCI Loader NX.nro",
+    "--icon=src_xci_loader/app_v2/icon_v2.jpg",
+    "--nacp=src_xci_loader/build/xci_loader_v2.nacp"
+)
+if (Test-Path "src_xci_loader/app_v2/romfs/splash.vsp") {
+    $nroArgs += "--romfsdir=src_xci_loader/app_v2/romfs"
+}
+& elf2nro @nroArgs
 if ($LASTEXITCODE -ne 0) { throw "elf2nro failed" }
 
 $dstDir = "SD_card_root\switch\XCI Loader NX"

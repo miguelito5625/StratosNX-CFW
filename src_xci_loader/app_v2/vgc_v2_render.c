@@ -873,6 +873,19 @@ static void buildStaticBackground(VgcV2Renderer *r) {
         drawLineCapsuleAA(bg, (uint32_t)W, W, H, x3, btn_cy - arm, x3, btn_cy + arm, 1.15f * S, icon_col, false);
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x3 + 24.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
     }
+
+    /* 4. Titulo "XCI Loader NX" limpio arriba a la izquierda */
+    {
+        const float tx = 26.0f * S;
+        const float ty = 50.0f * S;
+        const float ts = 0.90f * S;
+        const char *brand_main = "XCI Loader ";
+        float main_w = measureTextScaled(&g_font_title, brand_main, ts, 0.0f);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_title, tx, ty,
+                       brand_main, RGBA8(36, 68, 92, 255), ts, 0.0f, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_title, tx + main_w, ty,
+                       "NX", RGBA8(20, 168, 240, 255), ts, 0.2f, false);
+    }
 }
 
 static void computeArcTransform(const VgcV2Renderer *r, float rel,
@@ -1553,8 +1566,11 @@ void vgcV2BakeAllCartridges(VgcV2Catalog *cat) {
 static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                                  int fb_w, int fb_h,
                                  const uint32_t *spr, float cx, float cy,
-                                 float angle_rad, float scale, bool draw_shadow, int clip_max_y) {
-    if (!r || !spr || scale <= 0.05f) return;
+                                 float angle_rad, float scale, bool draw_shadow, int clip_max_y,
+                                 float opacity) {
+    if (!r || !spr || scale <= 0.05f || opacity <= 0.005f) return;
+    const uint32_t op256 = (opacity >= 0.995f) ? 256u : (uint32_t)(clampf(opacity, 0.0f, 1.0f) * 256.0f + 0.5f);
+    if (op256 == 0u) return;
     const int sw = VGC_V2_CART_SPR_W;
     const int sh = VGC_V2_CART_SPR_H;
     const float half_sw = (float)sw * 0.5f;
@@ -1610,7 +1626,8 @@ static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t 
                 for (int k = k0; k <= k1; k++) {
                     uint8_t sa = smask[(v >> 16) * mw + (u >> 16)];
                     if (sa != 0) {
-                        dst_row[k] = blendOver(dst_row[k], 38, 48, 64, sa);
+                        if (op256 < 256u) sa = (uint8_t)((sa * op256) >> 8);
+                        if (sa != 0) dst_row[k] = blendOver(dst_row[k], 38, 48, 64, sa);
                     }
                     u += du_dx;
                     v += dv_dx;
@@ -1677,11 +1694,16 @@ static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t 
                     if (((c00 & c10 & c01 & c11) >> 24) == 0xFFu) {
                         uint32_t g = (((c00 >> 8) & 0xFFu) * w00 + ((c10 >> 8) & 0xFFu) * w10 +
                                       ((c01 >> 8) & 0xFFu) * w01 + ((c11 >> 8) & 0xFFu) * w11 + 128u) >> 8;
-                        dst_row[i] = 0xFF000000u | rb | (g << 8);
+                        if (op256 == 256u) {
+                            dst_row[i] = 0xFF000000u | rb | (g << 8);
+                        } else {
+                            dst_row[i] = blendOver(dst_row[i], (uint8_t)(rb & 0xFFu), (uint8_t)g, (uint8_t)(rb >> 16), (uint8_t)((255u * op256) >> 8));
+                        }
                     } else {
                         uint32_t ga = ((((c00 >> 8) & 0x00FF00FFu) * w00 + ((c10 >> 8) & 0x00FF00FFu) * w10 +
                                         ((c01 >> 8) & 0x00FF00FFu) * w01 + ((c11 >> 8) & 0x00FF00FFu) * w11 + 0x00800080u) >> 8) & 0x00FF00FFu;
                         uint32_t a = ga >> 16;
+                        if (op256 < 256u) a = (a * op256) >> 8;
                         if (a > 0) {
                             dst_row[i] = blendOver(dst_row[i], (uint8_t)(rb & 0xFFu), (uint8_t)(ga & 0xFFu), (uint8_t)(rb >> 16), (uint8_t)a);
                         }
@@ -1733,11 +1755,16 @@ static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t 
                     if (((c00 & c10 & c01 & c11) >> 24) == 0xFFu) {
                         uint32_t g = (((c00 >> 8) & 0xFFu) * w00 + ((c10 >> 8) & 0xFFu) * w10 +
                                       ((c01 >> 8) & 0xFFu) * w01 + ((c11 >> 8) & 0xFFu) * w11 + 128u) >> 8;
-                        dst_row[k] = 0xFF000000u | rb | (g << 8);
+                        if (op256 == 256u) {
+                            dst_row[k] = 0xFF000000u | rb | (g << 8);
+                        } else {
+                            dst_row[k] = blendOver(dst_row[k], (uint8_t)(rb & 0xFFu), (uint8_t)g, (uint8_t)(rb >> 16), (uint8_t)((255u * op256) >> 8));
+                        }
                     } else {
                         uint32_t ga = ((((c00 >> 8) & 0x00FF00FFu) * w00 + ((c10 >> 8) & 0x00FF00FFu) * w10 +
                                         ((c01 >> 8) & 0x00FF00FFu) * w01 + ((c11 >> 8) & 0x00FF00FFu) * w11 + 0x00800080u) >> 8) & 0x00FF00FFu;
                         uint32_t a = ga >> 16;
+                        if (op256 < 256u) a = (a * op256) >> 8;
                         if (a > 0) {
                             dst_row[k] = blendOver(dst_row[k], (uint8_t)(rb & 0xFFu), (uint8_t)(ga & 0xFFu), (uint8_t)(rb >> 16), (uint8_t)a);
                         }
@@ -2503,6 +2530,38 @@ static float computeRelativeOffset(int index, float anim_pos, int count) {
     return (float)index - anim_pos;
 }
 
+static inline float easeOutCubicRender(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+
+/* Curva ease-out con un asentamiento natural muy sutil (~1.8% overshoot suave) */
+static inline float easeOutSettleRender(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float c1 = 0.42f;
+    const float c3 = c1 + 1.0f;
+    float u = t - 1.0f;
+    return 1.0f + c3 * u * u * u + c1 * u * u;
+}
+
+int vgcV2CountVisibleCarts(const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+    if (!cat || !ui) return 0;
+    int count = clampi(ui->filtered_count, 0, cat->count);
+    int vis_n = 0;
+    for (int i = 0; i < count; i++) {
+        int real_idx = ui->filtered_indices[i];
+        if (real_idx < 0 || real_idx >= cat->count) continue;
+        float rel = computeRelativeOffset(i, ui->anim_pos, count);
+        if (fabsf(rel) <= 3.85f && vis_n < 16) {
+            vis_n++;
+        }
+    }
+    return vis_n;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Renderizado completo de un frame 60 FPS en RAM cacheable + blit lineal WC  */
 /* -------------------------------------------------------------------------- */
@@ -2860,7 +2919,7 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
         cspr = cat->games[ui->mount_modal_game_idx].cart_sprite;
     }
     if (cspr && a > 0.15f) {
-        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cx, cart_cy, -0.025f, 0.45f, false, H);
+        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cx, cart_cy, -0.025f, 0.45f, false, H, a);
     } else {
         /* Respaldo minimalista si no hubiera sprite */
         float kw = 82.0f * S, kh = 118.0f * S;
@@ -3014,15 +3073,19 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
 
     bool modal_active = (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) ||
                         (ui->error_modal_active && ui->error_modal_alpha > 0.005f);
+    bool  intro_active = ui->intro_active;
+    float ui_alpha     = intro_active ? clampf(ui->intro_ui_alpha, 0.0f, 1.0f) : 1.0f;
+    float focus_alpha  = intro_active ? clampf(ui->intro_focus_alpha, 0.0f, 1.0f) : 1.0f;
+    bool  full_redraw  = modal_active || (ui_alpha < 0.995f);
 
-    /* 1. Restaurar filas dinamicas (o pantalla completa si hay/hubo modal que atenuo el footer) */
-    if (modal_active || r->modal_was_active) {
+    /* 1. Restaurar filas dinamicas (o pantalla completa si hay/hubo modal o fade-in inicial) */
+    if (full_redraw || r->modal_was_active) {
         memcpy(bb, r->bg_cache, (size_t)W * (size_t)H * sizeof(uint32_t));
         r->footer_cached_mode = -1;
     } else {
         memcpy(bb, r->bg_cache, (size_t)W * (size_t)r->dirty_h * sizeof(uint32_t));
     }
-    r->modal_was_active = modal_active;
+    r->modal_was_active = full_redraw;
 
     /* 2. Flechas minimalistas pre-renderizadas en extremos izquierdo y derecho (despejadas de la tarjeta superior derecha) */
     float nudge_l = ui->arrow_flash_l * 4.0f * S;
@@ -3099,7 +3162,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
 
     /* 3. Carrusel curvo de cartuchos Nintendo Switch */
     if (count > 0) {
-        typedef struct { int idx; float rel; float abs_rel; } VisibleCard;
+        typedef struct { int idx; float rel; float abs_rel; int order_lr; } VisibleCard;
         VisibleCard vis[16];
         int vis_n = 0;
 
@@ -3112,11 +3175,28 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 vis[vis_n].idx = real_idx;
                 vis[vis_n].rel = rel;
                 vis[vis_n].abs_rel = ar;
+                vis[vis_n].order_lr = 0;
                 vis_n++;
             }
         }
 
-        /* Ordenar de afuera hacia adentro (el cartucho central se dibuja al final) */
+        /* Asignar orden estricto de izquierda a derecha (rel ascendente) para la animacion escalonada */
+        if (intro_active && vis_n > 0) {
+            for (int i = 0; i < vis_n - 1; i++) {
+                for (int j = i + 1; j < vis_n; j++) {
+                    if (vis[j].rel < vis[i].rel) {
+                        VisibleCard tmp = vis[i];
+                        vis[i] = vis[j];
+                        vis[j] = tmp;
+                    }
+                }
+            }
+            for (int i = 0; i < vis_n; i++) {
+                vis[i].order_lr = i;
+            }
+        }
+
+        /* Ordenar de afuera hacia adentro para profundidad de pintado (el central al final) */
         for (int i = 0; i < vis_n - 1; i++) {
             for (int j = i + 1; j < vis_n; j++) {
                 if (vis[j].abs_rel > vis[i].abs_rel) {
@@ -3135,17 +3215,37 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 center_vis_idx = i;
                 continue;
             }
+            float card_opacity = 1.0f;
+            float slide_x = 0.0f;
+            float slide_y = 0.0f;
+            float tilt_off = 0.0f;
+            float sc_mul = 1.0f;
+            if (intro_active) {
+                float local_t = clampf((ui->intro_cart_elapsed - (float)vis[i].order_lr * VGC_V2_INTRO_STAGGER_DELAY) /
+                                       VGC_V2_INTRO_CART_DUR, 0.0f, 1.0f);
+                if (local_t <= 0.001f) continue;
+                float pos_e = easeOutSettleRender(local_t);
+                float op_e  = easeOutCubicRender(clampf(local_t / 0.55f, 0.0f, 1.0f));
+                float sc_e  = easeOutCubicRender(local_t);
+                slide_x      = -240.0f * S * (1.0f - pos_e);
+                slide_y      =   12.0f * S * (1.0f - pos_e);
+                tilt_off     =  -0.12f     * (1.0f - pos_e);
+                sc_mul       = 0.85f + 0.15f * sc_e;
+                card_opacity = op_e;
+            }
             float rel_adj = vis[i].rel;
             if (spread > 0.001f) {
                 rel_adj += (rel_adj > 0.0f ? 0.145f : -0.145f) * spread;
             }
             float cx, cy, ang, sc;
             computeArcTransform(r, rel_adj, &cx, &cy, &ang, &sc);
-            drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[i].idx].cart_sprite, cx, cy, ang, sc, true, H);
+            drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[i].idx].cart_sprite,
+                                 cx + slide_x, cy + slide_y, ang + tilt_off, sc * sc_mul,
+                                 true, H, card_opacity);
         }
 
-        float dock_open  = clampf(ui->dock_open, 0.0f, 1.0f);
-        float dock_depth = clampf(ui->dock_depth, 0.0f, 1.0f);
+        float dock_open  = clampf(ui->dock_open, 0.0f, 1.0f) * focus_alpha;
+        float dock_depth = clampf(ui->dock_depth, 0.0f, 1.0f) * focus_alpha;
         float descend_px = dock_depth * 44.0f * S;
         int   cart_clip  = (dock_open > 0.05f && dock_depth > 0.01f) ? r->dock_clip_y : H;
 
@@ -3155,17 +3255,48 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                                 r->dock_x0, r->dock_y0, dock_open);
         }
 
-        /* Marco luminoso cian/neon pre-calculado centrado (desciende solidariamente con el cartucho) */
-        float pulse = 0.93f + 0.07f * sinf(ui->time_sec * 2.4f);
-        if (ui->click_flash > 0.01f) pulse = clampf(pulse + ui->click_flash * 0.25f, 0.0f, 1.0f);
-        blitCenterSelectionGlowFast(r, bb, bb_stride, pulse, (int)lroundf(descend_px), cart_clip);
+        /* Marco luminoso cian/neon pre-calculado centrado (solo se revela en la fase de enfoque) */
+        if (focus_alpha > 0.005f) {
+            float pulse = (0.93f + 0.07f * sinf(ui->time_sec * 2.4f)) * focus_alpha;
+            if (ui->click_flash > 0.01f) pulse = clampf(pulse + ui->click_flash * 0.25f, 0.0f, 1.0f);
+            blitCenterSelectionGlowFast(r, bb, bb_stride, pulse, (int)lroundf(descend_px), cart_clip);
+        }
 
-        /* Dibujar el cartucho que ocupa el centro (descendiendo y recortado al entrar en la ranura) */
+        /* Dibujar el cartucho que ocupa el centro (con entrada izq->der y zoom/elevacion final de enfoque) */
         if (center_vis_idx >= 0) {
-            float cx, cy, ang, sc;
-            computeArcTransform(r, vis[center_vis_idx].rel, &cx, &cy, &ang, &sc);
-            drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[center_vis_idx].idx].cart_sprite,
-                                 cx, cy + descend_px, ang, sc, false, cart_clip);
+            float card_opacity = 1.0f;
+            float slide_x = 0.0f;
+            float slide_y = 0.0f;
+            float tilt_off = 0.0f;
+            float sc_mul = 1.0f;
+            bool  draw_center = true;
+            if (intro_active) {
+                float local_t = clampf((ui->intro_cart_elapsed - (float)vis[center_vis_idx].order_lr * VGC_V2_INTRO_STAGGER_DELAY) /
+                                       VGC_V2_INTRO_CART_DUR, 0.0f, 1.0f);
+                if (local_t <= 0.001f) {
+                    draw_center = false;
+                } else {
+                    float pos_e = easeOutSettleRender(local_t);
+                    float op_e  = easeOutCubicRender(clampf(local_t / 0.55f, 0.0f, 1.0f));
+                    float sc_e  = easeOutCubicRender(local_t);
+                    float foc_e = easeOutCubicRender(focus_alpha);
+                    /* Antes del enfoque final permanece al nivel de los vecinos; al enfocarse se eleva y hace zoom */
+                    float focus_sc_mul = 0.962f + 0.038f * foc_e;
+                    float focus_y_off  = 5.5f * S * (1.0f - foc_e);
+                    slide_x      = -240.0f * S * (1.0f - pos_e);
+                    slide_y      =   12.0f * S * (1.0f - pos_e) + focus_y_off;
+                    tilt_off     =  -0.12f     * (1.0f - pos_e);
+                    sc_mul       = (0.85f + 0.15f * sc_e) * focus_sc_mul;
+                    card_opacity = op_e;
+                }
+            }
+            if (draw_center) {
+                float cx, cy, ang, sc;
+                computeArcTransform(r, vis[center_vis_idx].rel, &cx, &cy, &ang, &sc);
+                drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[center_vis_idx].idx].cart_sprite,
+                                     cx + slide_x, cy + descend_px + slide_y, ang + tilt_off, sc * sc_mul,
+                                     false, cart_clip, card_opacity);
+            }
         }
 
         /* Bisel frontal translucido de la ranura (cubre suavemente la mitad inferior del cartucho) */
@@ -3233,9 +3364,15 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 snprintf(r->meta_cached_title, sizeof(r->meta_cached_title), "%s", g->title_name);
                 snprintf(r->meta_cached_ver, sizeof(r->meta_cached_ver), "%s", ver_tag);
             }
-            blitRgbaSpriteRect(bb, bb_stride, W, H, r->meta_cache, r->meta_w, r->meta_h,
-                               r->meta_x0, r->meta_y0,
-                               r->meta_used_x0, r->meta_used_y0, r->meta_used_x1, r->meta_used_y1);
+            if (focus_alpha >= 0.995f) {
+                blitRgbaSpriteRect(bb, bb_stride, W, H, r->meta_cache, r->meta_w, r->meta_h,
+                                   r->meta_x0, r->meta_y0,
+                                   r->meta_used_x0, r->meta_used_y0, r->meta_used_x1, r->meta_used_y1);
+            } else if (focus_alpha > 0.005f) {
+                int dy_slide = (int)lroundf((1.0f - focus_alpha) * 8.0f * S);
+                blitRgbaSpriteAlpha(bb, bb_stride, W, H, r->meta_cache, r->meta_w, r->meta_h,
+                                    r->meta_x0, r->meta_y0 + dy_slide, focus_alpha);
+            }
         }
     } else {
         /* Estado vacio limpio y minimalista segun el filtro activo */
@@ -3330,6 +3467,23 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
     } else if (ui->error_modal_active && ui->error_modal_alpha > 0.005f) {
         applyBackdropBlurAndDim(r, bb, ui->error_modal_alpha);
         drawErrorModal(r, bb, bb_stride, ui);
+    }
+
+    /* 6d. Fade-in global suave de la interfaz base (250-300 ms tras el crossfade del video) */
+    if (ui_alpha < 0.995f) {
+        uint32_t a256  = (uint32_t)(ui_alpha * 256.0f + 0.5f);
+        if (a256 > 256u) a256 = 256u;
+        uint32_t ia256 = 256u - a256;
+        /* Color luminoso blanco/gris claro (#F2F4F7 -> R=242, G=244, B=247) */
+        const uint32_t base_rb = 0x00F700F2u;
+        const uint32_t base_g  = 244u;
+        const size_t total = (size_t)W * (size_t)H;
+        for (size_t i = 0; i < total; i++) {
+            uint32_t p  = bb[i];
+            uint32_t rb = (((p & 0x00FF00FFu) * a256 + base_rb * ia256) >> 8) & 0x00FF00FFu;
+            uint32_t g  = ((((p >> 8) & 0xFFu) * a256 + base_g * ia256) >> 8);
+            bb[i] = 0xFF000000u | rb | (g << 8);
+        }
     }
 
     /* 7. Transferencia lineal pura (write-only burst) de RAM cacheable -> framebuffer WC */

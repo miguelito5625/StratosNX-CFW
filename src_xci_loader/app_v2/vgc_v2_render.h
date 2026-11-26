@@ -191,11 +191,24 @@ typedef struct {
     bool            error_modal_active;
     float           error_modal_alpha;    /* 0..1 entrada/salida suave */
     char            error_modal_msg[256];
+
+    /* Secuencia de animacion de entrada de la interfaz principal */
+    bool            intro_active;         /* true mientras corre fade-in base / stagger / focus */
+    float           intro_ui_alpha;       /* 0..1 fade-in suave de la interfaz base (250-300 ms) */
+    float           intro_cart_elapsed;   /* Segundos transcurridos en la entrada escalonada izq->der */
+    float           intro_focus_alpha;    /* 0..1 zoom/elevacion + brillo cian + fade-in de metadatos */
 } VgcV2UiState;
+
+/* Constantes de ritmo de la animacion escalonada de cartuchos (izquierda -> derecha) */
+#define VGC_V2_INTRO_STAGGER_DELAY 0.075f /* 75 ms entre cartuchos */
+#define VGC_V2_INTRO_CART_DUR      0.380f /* 380 ms por cartucho */
 
 /* Inicializa el renderizador y pre-renderiza el fondo estatico + curva Wii + footer pill */
 bool vgcV2RenderInit(VgcV2Renderer *r, int fb_w, int fb_h);
 void vgcV2RenderFree(VgcV2Renderer *r);
+
+/* Devuelve la cantidad de cartuchos visibles en el arco para calcular la duracion exacta del stagger */
+int vgcV2CountVisibleCarts(const VgcV2Catalog *cat, const VgcV2UiState *ui);
 
 /* Pre-renderiza el sprite fisico del cartucho Switch (carcasa + cabecera roja + arte + badge SD/USB) */
 void vgcV2BakeCartridgeSprite(VgcV2GameEntry *g);
