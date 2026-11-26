@@ -1448,6 +1448,150 @@ static bool writeMountedStateAtomicWithRetry(const VgcV2MountedState *st) {
     return false;
 }
 
+#ifdef __SWITCH__
+/* Verifica activamente que fs.mitm, ncm (NcmStorageId_GameCard) y ns hayan terminado de montar
+ * el cartucho virtual antes de regresar al Menu Home (critico para archivos XCI / Super-XCI grandes). */
+static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expected_handle, uint64_t expected_tid) {
+    Result ncm_rc = ncmInitialize();
+    Result ns_rc  = nsInitialize();
+
+    FsDeviceOperator devop;
+    memset(&devop, 0, sizeof(devop));
+    Result devop_rc = fsOpenDeviceOperator(&devop);
+
+    NcmApplicationContentMetaKey *gc_keys =
+        (NcmApplicationContentMetaKey *)calloc(32, sizeof(NcmApplicationContentMetaKey));
+    NsApplicationContentMetaStatus *ns_statuses =
+        (NsApplicationContentMetaStatus *)calloc(64, sizeof(NsApplicationContentMetaStatus));
+
+    uint64_t target_tid = isValidAppTitleId(expected_tid) ? (expected_tid & ~0xFFFULL) : 0ULL;
+    bool     fs_devop_ok = R_FAILED(devop_rc);
+    bool     ncm_gc_ok   = R_FAILED(ncm_rc) || (gc_keys == NULL);
+    bool     ns_gc_ok    = R_FAILED(ns_rc) || (ns_statuses == NULL);
+    uint32_t last_handle = 0;
+    int      ncm_ready_iter = -1;
+    uint32_t waited_ms   = 0;
+
+    /* Hasta 25.0 s (250 x 100 ms) para cubrir Super-XCI grandes / USB con cientos de NCAs */
+    for (int i = 0; i < 250; i++) {
+        /* Confirmar periodicamente que vgc_mounted.bin sigue apuntando a este XCI */
+        if ((i % 5) == 0) {
+            VgcV2MountedState cur_st;
+            if (!vgcV2ReadMountedState(&cur_st) ||
+                (expected_path && expected_path[0] && strcasecmp(cur_st.xci_path, expected_path) != 0)) {
+                vgcLog("[XCI-APP-V2][MOUNT-VERIFY][WARN] vgc_mounted.bin cambio o desaparecio durante espera (%u ms).",
+                       (unsigned)waited_ms);
+                break;
+            }
+            if (expected_handle == 0 && cur_st.virtual_handle != 0) {
+                expected_handle = cur_st.virtual_handle;
+            }
+        }
+
+        /* 1. Verificar que fs.mitm reporta cartucho insertado con el handle activo esperado */
+        if (R_SUCCEEDED(devop_rc)) {
+            bool inserted = false;
+            FsGameCardHandle gh = { 0 };
+            if (R_SUCCEEDED(fsDeviceOperatorIsGameCardInserted(&devop, &inserted)) && inserted) {
+                if (R_SUCCEEDED(fsDeviceOperatorGetGameCardHandle(&devop, &gh))) {
+                    last_handle = gh.value;
+                    fs_devop_ok = (expected_handle == 0 || gh.value == expected_handle);
+                } else {
+                    fs_devop_ok = false;
+                }
+            } else {
+                fs_devop_ok = false;
+            }
+        }
+
+        /* 2. Verificar que NCM ya activo y poblo la base de datos NcmStorageId_GameCard */
+        if (fs_devop_ok && R_SUCCEEDED(ncm_rc) && gc_keys) {
+            NcmContentMetaDatabase gc_db;
+            if (R_SUCCEEDED(ncmOpenContentMetaDatabase(&gc_db, NcmStorageId_GameCard))) {
+                s32 total = 0, written = 0;
+                if (R_SUCCEEDED(ncmContentMetaDatabaseListApplication(&gc_db, &total, &written,
+                                                                      gc_keys, 32,
+                                                                      NcmContentMetaType_Application)) &&
+                    written > 0) {
+                    bool matched = false;
+                    for (s32 k = 0; k < written; k++) {
+                        uint64_t app_id = gc_keys[k].application_id & ~0xFFFULL;
+                        if (app_id == 0) app_id = gc_keys[k].key.id & ~0xFFFULL;
+                        if (target_tid == 0) {
+                            if (isValidAppTitleId(app_id)) target_tid = app_id;
+                            matched = true;
+                            break;
+                        } else if (app_id == target_tid) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    ncm_gc_ok = matched;
+                } else {
+                    ncm_gc_ok = false;
+                }
+                ncmContentMetaDatabaseClose(&gc_db);
+            } else {
+                ncm_gc_ok = false;
+            }
+
+            if (ncm_gc_ok && ncm_ready_iter < 0) {
+                ncm_ready_iter = i;
+            }
+        }
+
+        /* 3. Verificar que NS registro el contenido del juego en NcmStorageId_GameCard */
+        if (fs_devop_ok && ncm_gc_ok && R_SUCCEEDED(ns_rc) && ns_statuses) {
+            if (target_tid == 0) {
+                ns_gc_ok = true;
+            } else {
+                s32 out_cnt = 0;
+                ns_gc_ok = false;
+                if (R_SUCCEEDED(nsListApplicationContentMetaStatus(target_tid, 0, ns_statuses, 64, &out_cnt)) &&
+                    out_cnt > 0) {
+                    for (s32 s = 0; s < out_cnt; s++) {
+                        if (ns_statuses[s].storageID == NcmStorageId_GameCard) {
+                            ns_gc_ok = true;
+                            break;
+                        }
+                    }
+                }
+                /* Respaldo: si NCM ya cargo el GameCard hace >= 2.5 s pero NS no lista GameCard (ej. duplicado eShop) */
+                if (!ns_gc_ok && ncm_ready_iter >= 0 && (i - ncm_ready_iter) >= 25) {
+                    vgcLog("[XCI-APP-V2][MOUNT-VERIFY] NCM listo hace >=2.5 s sin entrada NS GameCard; continuando.");
+                    ns_gc_ok = true;
+                }
+            }
+        }
+
+        if (fs_devop_ok && ncm_gc_ok && ns_gc_ok) {
+            break;
+        }
+
+        svcSleepThread(100000000ULL); /* 100 ms */
+        waited_ms += 100;
+    }
+
+    if (R_SUCCEEDED(devop_rc)) fsDeviceOperatorClose(&devop);
+    if (R_SUCCEEDED(ns_rc))    nsExit();
+    if (R_SUCCEEDED(ncm_rc))   ncmExit();
+    free(ns_statuses);
+    free(gc_keys);
+
+    bool mount_ready = fs_devop_ok && ncm_gc_ok;
+    vgcLog("[XCI-APP-V2][MOUNT-VERIFY] Fin espera montaje HOS: ready=%d waited=%u ms fs_devop=%d(h=0x%08X/exp=0x%08X) ncm_gc=%d ns_gc=%d tid=0x%016llX",
+           mount_ready ? 1 : 0, (unsigned)waited_ms,
+           fs_devop_ok ? 1 : 0, (unsigned)last_handle, (unsigned)expected_handle,
+           ncm_gc_ok ? 1 : 0, ns_gc_ok ? 1 : 0, (unsigned long long)target_tid);
+
+    if (mount_ready) {
+        /* Breve pausa para que qlaunch termine de refrescar el icono del cartucho */
+        svcSleepThread(250000000ULL); /* 250 ms */
+    }
+    return mount_ready;
+}
+#endif
+
 bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2ProgressCb cb, void *userdata) {
     if (!cat || !game) return false;
     const char *path = game->path;
@@ -1538,8 +1682,8 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
     bool confirmed    = false;
     bool mount_failed = false;
 #ifdef __SWITCH__
-    /* Esperar hasta 8.0 s (160 x 50 ms) para cubrir el handshake limpio de expulsion + apertura USB */
-    for (int i = 0; i < 160; i++) {
+    /* Esperar hasta 15.0 s (300 x 50 ms) para cubrir expulsion previa + apertura de archivos XCI grandes / USB */
+    for (int i = 0; i < 300; i++) {
         svcSleepThread(50000000ULL);
         VgcV2StatusPacket sp;
         if (readStatusPacket(&sp) && strcasecmp(sp.xci_path, path) == 0) {
@@ -1561,13 +1705,19 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
         return false;
     }
 
+    uint32_t active_handle = st.virtual_handle;
     if (confirmed) {
-        setStatus(cat, "Cartucho insertado. Volviendo al Menu Home...", false);
-        vgcLog("[XCI-APP-V2][OK] Sysmodulo confirmo insercion del cartucho virtual.");
+        VgcV2MountedState cur_st;
+        if (vgcV2ReadMountedState(&cur_st) && strcasecmp(cur_st.xci_path, path) == 0) {
+            active_handle = cur_st.virtual_handle;
+        }
+        vgcLog("[XCI-APP-V2][OK] Sysmodulo confirmo insercion del cartucho virtual (h=0x%08X). Verificando montaje en HOS...",
+               (unsigned)active_handle);
     } else {
         /* Nunca truncar vgc_mounted.bin si el sysmodulo ya lo escribio para este XCI */
         VgcV2MountedState cur_st;
         if (vgcV2ReadMountedState(&cur_st) && strcasecmp(cur_st.xci_path, path) == 0) {
+            active_handle = cur_st.virtual_handle;
             vgcLog("[XCI-APP-V2][AVISO] Timeout esperando vgc_status.bin, pero vgc_mounted.bin ya coincide (h=0x%08X, sin sobrescribir).",
                    (unsigned)cur_st.virtual_handle);
         } else {
@@ -1580,11 +1730,22 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
 #endif
             }
             writeMountedStateAtomicWithRetry(&st);
+            active_handle = st.virtual_handle;
             vgcLog("[XCI-APP-V2][AVISO] Timeout esperando vgc_status.bin -> vgc_mounted.bin escrito atomicamente (h=0x%08X).",
                    (unsigned)st.virtual_handle);
         }
-        setStatus(cat, "Cartucho registrado. Volviendo al Menu Home...", false);
     }
+
+#ifdef __SWITCH__
+    /* Esperar a que Horizon OS (fs.mitm + ncm + ns) termine de montar el GameCard antes de volver al Home */
+    uint64_t expected_tid = getBaseApplicationId(game);
+    if (!isValidAppTitleId(expected_tid) && isValidAppTitleId(st.title_id)) {
+        expected_tid = st.title_id & ~0xFFFULL;
+    }
+    waitForHorizonMountComplete(path, active_handle, expected_tid);
+#endif
+
+    setStatus(cat, "Cartucho montado. Volviendo al Menu Home...", false);
     if (cb) cb(cat->status_msg, userdata);
     return true;
 }
@@ -1632,32 +1793,11 @@ void vgcV2UnmountGame(VgcV2Catalog *cat) {
     setStatus(cat, "Cartucho virtual expulsado", false);
 }
 
-void vgcV2ReturnToHomeClean(void) {
+void vgcV2ReturnToHomeOnly(void) {
 #ifdef __SWITCH__
     AppletType at = appletGetAppletType();
     Result hrc = appletPerformSystemButtonPressingIfInFocus(AppletSystemButtonType_HomeButtonShortPressing);
-    Result erc = 0;
-    if (R_FAILED(hrc) && at == AppletType_LibraryApplet) {
-        erc = appletRequestExitToSelf();
-    }
-    vgcLog("[XCI-APP-V2] Regreso limpio al Menu Home: AppletType=%d, HomeBtn_rc=0x%X, ExitSelf_rc=0x%X",
-           (int)at, hrc, erc);
-
-    bool exit_signaled = false;
-    for (int w = 0; w < 60; w++) {
-        if (!appletMainLoop()) {
-            exit_signaled = true;
-            break;
-        }
-        if (w == 20 && at == AppletType_LibraryApplet && R_SUCCEEDED(hrc)) {
-            erc = appletRequestExitToSelf();
-            vgcLog("[XCI-APP-V2] Solicitud adicional appletRequestExitToSelf() -> rc=0x%X", erc);
-        }
-        svcSleepThread(20000000ULL);
-    }
-    vgcLog("[XCI-APP-V2] Fin espera de transicion Home (exit_signaled=%d).", exit_signaled ? 1 : 0);
-    if (envHasNextLoad()) {
-        envSetNextLoad("", "");
-    }
+    vgcLog("[XCI-APP-V2] Regreso al Menu Home sin cerrar app: AppletType=%d, HomeBtn_rc=0x%X",
+           (int)at, hrc);
 #endif
 }

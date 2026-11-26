@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Regla obligatoria de control de versiones local con Git tras cada modificacion en el proyecto.
+---
+
 # Regla Obligatoria: Control de Versiones Local con Git
 
 Cada vez que el usuario solicite realizar modificaciones en el proyecto (código fuente, scripts, configuraciones, UI o binarios desplegados):

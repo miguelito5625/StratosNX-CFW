@@ -34,6 +34,7 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
 | **E-22** | 2026-11-25 | `ns` / `es` (tickets huérfanos en EmuMMC) + `ams_mitm` (Pruebas 19A–22) | Error **`2016-0375`** (`Module 16 = ns`, Desc `375`, `0x2EE10`) al iniciar *Mario Kart 8 Deluxe `(1G+1U+1D)`*, *SUPER MARIO ODYSSEY `(1G+1U)`* y *Mario Strikers `(1G+1U)`* | La traza selectiva `C-24` (Prueba 21) demostró que `es` conservaba **tickets huérfanos** de instalaciones NSP previas, haciendo que `ns` pidiera `OpenFile('/<RightsId>.tik') -> 0x202` sobre Super-XCI sin titlerights; al recrear una EmuMMC limpia (Prueba 22), **`2016-0375` desapareció al 100 %** y *Odyssey* + *Mario Strikers* arrancan y funcionan normalmente | **Resuelto y validado en consola (Prueba 22: 0 errores `2016-0375`, *Odyssey* y *Strikers* OK)** |
 | **E-23** | 2026-11-25 | `libstratosphere` (`sf_cmif_domain_manager.cpp`), `ams_mitm` (`fs_mitm_service.cpp`) y `xci_loader_v2.nro` (`vgc_v2_data.c`) (Prueba 20) | 1) **Congelamiento silencioso de la consola** durante el montaje de *MK8* (`L230` en Prueba 20; mismo patrón en `L476` de Prueba 18); 2) **`XCI Loader v2` mostraba `v1.0.0`** en Super-XCI con parche | 1) Colisión de IDs bajos de dominio en `EntryManager::AllocateSpecificEntries()` entre `IFile`/`IDirectory` virtuales y objetos ancla del `fs` real; 2) `vgc_v2_data.c` degradaba `v4.0.0` a `v1.0.0` con NACP residual de `ns` y saltaba Control NCAs de parches | **Resuelto y validado en consola (Pruebas 21 y 22: 0 congelamientos, versiones Super-XCI OK)** |
 | **E-24** | 2026-11-25 | `ams_mitm` (`fs_mitm_service.cpp`, `fsmitm_vgc.cpp`) (Prueba 22 en EmuMMC limpia) | *Mario Kart 8 Deluxe `(1G+1U+1D)`* (`0100152000022000`) ya supera `ns`, crea proceso (`TurboS.nss`) y monta RomFS `v4.0.0` (`bktr=1`), pero crashea con **`2168-0006` (`0xCA8`)** en `ContentsThread` → `nn::fs::QueryMountAddOnContentCacheSize` recibiendo FS **`2002-2520` (`0x13B002`, `GameCardAccessFailed`)** | Al montar un DLC (Add-On Content `0x0100152000023001`), `nn::fs` llama `fsp-srv cmd 202` (`OpenDataStorageByDataId`) con **`storage_id = 0` (`ncm::StorageId::None`)** para que `fs` resuelva la ruta vía `lr`; el handler de `fs.mitm` solo interceptaba `storage_id == StorageId::GameCard (2)`, dejando pasar `cmd 202` al `fs` real, que intentó leer `@GcS56474301://a3e030a3...nca` de la ranura física vacía | **Corregido en `C-25`, compilado, empaquetado y verificado bit a bit en `SD_card_root\` y `D:\` (listo para Prueba 23)** |
+| **E-25** | 2026-11-26 | `XCI Loader NX.nro` (`src_xci_loader/app_v2/main.c`, `vgc_v2_data.c`, `vgc_v2_data.h`) | 1) Al terminar de montar un `.xci`, la app intentaba cerrarse y regresar al Menú Home simultáneamente, quedando en ocasiones sin terminar de cerrarse; 2) En archivos `.xci` / Super-XCI grandes, la app regresaba al Home antes de que Horizon OS terminara de montar el cartucho virtual | 1) `SLOT_ANIM_INSERT_HOLD` salía de `while (appletMainLoop())` e invocaba `appletRequestExitToSelf()` + `envSetNextLoad("", "")` junto con `HomeButtonShortPressing`, compitiendo entre suspensión al Home y cierre de proceso; 2) `vgcV2MountGame()` daba el montaje por completado apenas el sysmódulo escribía `vgc_status.bin` (`150 ms` tras `vgc_mounted.bin`), sin esperar a que `fs.mitm`, `ncm` (`NcmStorageId_GameCard`) y `ns` terminaran de indexar y montar el GameCard | **Corregido en `C-26`, compilado y sincronizado en `SD_card_root\` y `D:\` (pendiente de prueba en consola)** |
 
 ---
 
@@ -875,6 +876,30 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
   - `atmosphere\package3` (`8,388,608 B`, 8/8 KIPs SHA-256 `OK`, `MATCH=True`): `SHA256 a9b15d5b1d2a9aab0a0d91e8cc51b2f692a0cbcbe40e1d56d2a92990fb1dcb8e`
 - **Limpieza e invariantes verificados en `D:\`:** Eliminados `vgc_debug.log`, `vgc_mounted.bin`, `vgc_status.bin` y `vgc_eject_ack.flag` previos; `0` KIPs sueltos en `D:\atmosphere\kips\`; `fusee.bin` oficial (`112,160 B`) en `bootloader\payloads\` y `StarDust\payloads\`; `system_settings.ini` presente; `boot2.flag=True` en `4200000000000562` y `420000000000000B`.
 - **Estado:** Compilado, empaquetado y desplegado bit a bit en `SD_card_root\` y `D:\`; pendiente de validación en consola real (Prueba 23) con *Mario Kart 8 Deluxe `(1G+1U+1D)`* y su DLC *Booster Course Pass*.
+
+---
+
+### C-26 / E-25 — `XCI Loader NX` v2: Regreso al Menú Home Sin Cerrar la App y Verificación Real de Fin de Montaje en Horizon OS para Archivos Grandes (2026-11-26 05:02)
+- **Componentes:**
+  - `src_xci_loader/app_v2/vgc_v2_data.h`, `src_xci_loader/app_v2/vgc_v2_data.c`, `src_xci_loader/app_v2/main.c` → `SD_card_root/switch/XCI Loader NX/XCI Loader NX.nro` y `D:\switch\XCI Loader NX\XCI Loader NX.nro`
+- **Síntoma reportado en consola:**
+  1. Al finalizar el montaje de un `.xci`, `XCI Loader NX` intentaba regresar al Home y cerrarse al mismo tiempo, provocando que en ocasiones la app no terminara de cerrarse limpiamente.
+  2. Con archivos `.xci` / Super-XCI grandes, la app regresaba al Menú Home antes de que el cartucho virtual terminara de montarse en Horizon OS.
+- **Causa raíz:**
+  1. Tras `SLOT_ANIM_INSERT_HOLD`, `main.c` rompía `while (appletMainLoop())` (`return_to_home = true; break;`) y `vgcV2ReturnToHomeClean()` combinaba `appletPerformSystemButtonPressingIfInFocus(AppletSystemButtonType_HomeButtonShortPressing)` con `appletRequestExitToSelf()` y `envSetNextLoad("", "")`, generando una condición de carrera entre la transición al Menú Home y el cierre del proceso.
+  2. `vgcV2MountGame()` retornaba éxito en cuanto el sysmódulo escribía `vgc_status.bin` (`150 ms` después de publicar `vgc_mounted.bin`), cuando `fs.mitm`, `ncm` (`NcmStorageId_GameCard`) y `ns` aún seguían indexando NCAs y registrando el GameCard de archivos grandes.
+- **Solución aplicada:**
+  1. **Regreso al Home sin cerrar la app (`vgcV2ReturnToHomeOnly()` en `vgc_v2_data.c` y `main.c`):**
+     - Eliminado el cierre/salida tras montar: `SLOT_ANIM_INSERT_HOLD` vuelve a `SLOT_ANIM_IDLE` y llama únicamente a `appletPerformSystemButtonPressingIfInFocus(AppletSystemButtonType_HomeButtonShortPressing)` sin `break`, sin `appletRequestExitToSelf()` y sin `envSetNextLoad("", "")`.
+     - Al reanudar la app desde el Menú Home (`raw_dt > 0.5f`), resincroniza `vgc_mounted.bin` para mantener coherente el estado visual del cartucho montado.
+  2. **Verificación activa de montaje completo en Horizon OS (`waitForHorizonMountComplete()` en `vgc_v2_data.c`):**
+     - Ampliado el tiempo de espera de `vgc_status.bin` de `8 s` a `15 s` (`300 × 50 ms`).
+     - Antes de confirmar el montaje y regresar al Home, verifica hasta `25 s` (`250 × 100 ms`) en 3 etapas: (a) `FsDeviceOperator` (`fsDeviceOperatorIsGameCardInserted` + `fsDeviceOperatorGetGameCardHandle` == `expected_handle`), (b) `ncmOpenContentMetaDatabase(NcmStorageId_GameCard)` + `ncmContentMetaDatabaseListApplication` confirmando la aplicación montada, y (c) `nsListApplicationContentMetaStatus` confirmando entrada en `NcmStorageId_GameCard` (con respaldo tras `2.5 s` si `ncm` ya está listo), más `250 ms` de estabilización para `qlaunch`, con traza `[XCI-APP-V2][MOUNT-VERIFY]` en `vgc_debug.log`.
+     - Mientras el hilo asíncrono de montaje sigue trabajando tras la animación de inserción, se mantiene el indicador `"Montando cartucho virtual..."` en pantalla.
+- **Binario recompilado (0 errores, 0 advertencias) y sincronizado en `SD_card_root\` y `D:\`:**
+  - `switch\XCI Loader NX\XCI Loader NX.nro` (`571,771 B`): `SHA256 A5CC870C82D73FC62BC7101A0744E15EC6D0D5BE62F477E84B05627EE63A506B`
+- **Estado:** Compilado y desplegado en `SD_card_root\` y `D:\`; pendiente de validación en consola real con archivos `.xci` grandes.
+
 
 
 

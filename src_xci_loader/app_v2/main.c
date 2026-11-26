@@ -305,7 +305,6 @@ int main(int argc, char *argv[]) {
            catalog.count, catalog.sd_count, catalog.usb_count,
            ui.usb_connected ? 1 : 0, ui.selected_is_mounted ? 1 : 0);
 
-    bool          return_to_home  = false;
     bool          prev_touched    = false;
     float         usb_poll_acc    = 0.0f;
     float         sd_stat_acc     = 0.0f;
@@ -327,10 +326,24 @@ int main(int argc, char *argv[]) {
 
     while (appletMainLoop()) {
         uint64_t now_tick = armGetSystemTick();
-        float dt = (float)((double)(now_tick - last_tick) / tick_freq);
+        float raw_dt = (float)((double)(now_tick - last_tick) / tick_freq);
+        float dt = raw_dt;
         last_tick = now_tick;
         if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
         ui.time_sec += dt;
+
+        /* Si la app estuvo suspendida en segundo plano (tras volver al Menu Home), resincronizar estado montado */
+        if (raw_dt > 0.5f && slot_phase == SLOT_ANIM_IDLE) {
+            VgcV2MountedState mst;
+            if (vgcV2ReadMountedState(&mst)) {
+                ui.mounted_title_id = mst.title_id;
+                snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", mst.xci_path);
+            } else {
+                ui.mounted_title_id = 0;
+                ui.mounted_path[0]  = '\0';
+            }
+            syncMountedSelectionFlags(&catalog, &ui);
+        }
 
         bool input_locked = (slot_phase != SLOT_ANIM_IDLE);
 
@@ -632,6 +645,10 @@ int main(int argc, char *argv[]) {
             }
 
             __sync_synchronize();
+            if (slot_anim_t >= 1.0f && !io_job.done) {
+                ui.overlay_msg    = "Montando cartucho virtual...";
+                ui.overlay_is_err = false;
+            }
             if (slot_anim_t >= 1.0f && io_job.done) {
                 finishAsyncIoThread(&io_thread, &io_thread_active);
                 if (io_job.success) {
@@ -643,6 +660,8 @@ int main(int argc, char *argv[]) {
                         ui.mounted_title_id = (io_job.game->title_id != 0) ? io_job.game->title_id : io_job.game->package_id;
                         snprintf(ui.mounted_path, sizeof(ui.mounted_path), "%s", io_job.game->path);
                     }
+                    ui.overlay_msg         = NULL;
+                    ui.overlay_is_err      = false;
                     ui.selected_is_mounted = true;
                     ui.show_inserted_pill  = true;
                     ui.footer_show_eject   = true;
@@ -664,8 +683,12 @@ int main(int argc, char *argv[]) {
         } else if (slot_phase == SLOT_ANIM_INSERT_HOLD) {
             slot_anim_t += dt;
             if (slot_anim_t >= 0.42f) {
-                return_to_home = true;
-                break;
+                slot_phase        = SLOT_ANIM_IDLE;
+                slot_anim_t       = 0.0f;
+                ui.overlay_msg    = NULL;
+                ui.overlay_is_err = false;
+                overlay_timer     = 0.0f;
+                vgcV2ReturnToHomeOnly();
             }
         } else if (slot_phase == SLOT_ANIM_INSERT_REVERT) {
             slot_anim_t += dt / 0.36f;
@@ -761,10 +784,7 @@ int main(int argc, char *argv[]) {
     }
 
     finishAsyncIoThread(&io_thread, &io_thread_active);
-    vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2 (return_to_home=%d).", return_to_home ? 1 : 0);
-    if (return_to_home) {
-        vgcV2ReturnToHomeClean();
-    }
+    vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2.");
 
     vgcV2CatalogFree(&catalog);
     vgcV2RenderFree(&renderer);

@@ -123,7 +123,7 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
 /* Expulsion del cartucho virtual */
 void vgcV2UnmountGame(VgcV2Catalog *cat);
 
-/* Regreso limpio al Menu Home tras montar el cartucho (sin crash en Applet/Title) */
-void vgcV2ReturnToHomeClean(void);
+/* Regreso al Menu Home simulando boton HOME sin cerrar ni terminar la app */
+void vgcV2ReturnToHomeOnly(void);
 
 #endif /* VGC_V2_DATA_H */
