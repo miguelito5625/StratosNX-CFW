@@ -1504,12 +1504,8 @@ void vgcV2CatalogRescan(VgcV2Catalog *cat, bool force_refresh_cache, VgcV2Progre
 
     enrichCatalogWithInstalledUpdatesAndDlc(cat);
     vgcV2RefreshStorageStats(cat);
-
-    if (cat->usb_state_valid && cat->usb_state.has_fat32_usb && !cat->usb_state.has_usable_usb) {
-        setStatus(cat, "USB en FAT32 no compatible (usa NTFS o exFAT)", true);
-    } else {
-        setStatus(cat, "", false);
-    }
+    /* Las notificaciones de formato USB no compatible las gestiona el sistema nativo del sysmodulo */
+    setStatus(cat, "", false);
 }
 
 bool vgcV2CatalogPollUsbHotplug(VgcV2Catalog *cat, int *selected_idx, VgcV2ProgressCb cb, void *userdata) {

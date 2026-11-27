@@ -1041,6 +1041,40 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
   - `switch/HomeNX/HomeNX.nro` (`50,171,763 B`): `SHA256 6FE888F2826DD4DD1CA20983CE4C9A58A43DBBA44FBC3E1EF968250EA8BF78B8`
 - **Estado:** Compilado, verificado y desplegado en `SD_card_root/` y microSD `D:\` (con limpieza verificada de logs previos); pendiente de validación de tiempos y estabilidad en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
 
+---
+
+### C-32 — Sistema de Notificaciones Nativas de Nintendo Switch para Conexión y Desconexión USB (2026-11-27 11:10)
+- **Componentes:**
+  - `src_xci_loader/common/vgc_usb_notify.h` (protocolo binario de eventos USB `vgc_usb_notify.bin` y helper `vgcUsbFormatGb`)
+  - `nintSwitch/atmosfork/atmosphere/stratosphere/ams_mitm/source/fs_mitm/fsmitm_usb.cpp` → `ams_mitm.kip` → `SD_card_root/atmosphere/package3`
+  - `src_xci_loader/sysmodule/gen_osd_font.py`, `osd_font.h`, `osd_banner.h`, `main.c` → `SD_card_root/atmosphere/contents/4200000000000562/exefs.nsp`
+  - `src_xci_loader/app_v2/main.c`, `vgc_v2_data.c` → `SD_card_root/switch/XCI Loader NX/XCI Loader NX.nro`
+- **Arquitectura implementada:**
+  1. **Productor de eventos USB, etiquetas y espacio real en `ams_mitm` (`fsmitm_usb.cpp`):**
+     - Extracción de la etiqueta real del volumen en **exFAT** (entrada `0x83` del directorio raíz), **NTFS** (MFT `3` `$Volume` atributo `0x60` `$VOLUME_NAME`), **FAT32/FAT16/12** (`ATTR_VOLUME_ID` raíz + VBR) y **ext2/3/4** (superbloque `+0x438`), con respaldo automático al nombre hardware SCSI INQUIRY / `VID:PID`.
+     - Cálculo real y optimizado (`64 KB` SCSI directo + `__builtin_popcountll`) de espacio **total, utilizado y libre** en **exFAT** (bitmap `0x81`) y nuevo motor para **NTFS** (MFT `6` `$Bitmap`, también expuesto en `VgcUsbFileSystem::DoGetFreeSpaceSize`/`DoGetTotalSpaceSize`), más verificación real de acceso al directorio raíz antes de confirmar el montaje.
+     - Detección ampliada de formatos incompatibles (`FAT32`, `FAT16/12`, `ext2`, `ext3`, `ext4`, `HFS+`, `APFS`, `Linux`, `Desconocido`) y errores de acceso en particiones `exFAT`/`NTFS` dañadas.
+     - Publicación atómica en buffer circular `sdmc:/atmosphere/vgc_usb_notify.bin` (`magic='NBSU'`, secuencia monotónica `seq`, emparejamiento 1:1 `notified_connected` + etiqueta persistida `notify_label` por dispositivo para garantizar desconexión con nombre exacto y cero duplicados), preservando 100 % la compatibilidad binaria de `vgc_usb_state.bin`.
+  2. **Presentador nativo del sistema Nintendo Switch en el sysmódulo `4200000000000562` (`osd_banner.h`, `osd_font.h`, `main.c`):**
+     - Renderizador de tarjetas de notificación estilo Horizon OS (`544×104` `RGBA4444` en capa gestionada `vi:m` sobre todos los `ViLayerStack`s, dentro del límite `INNER_HEAP_SIZE = 0xE0000` / `896 KB`), adaptable automáticamente al tema Claro/Oscuro real del sistema (`setsysGetColorSetId()`), con fuente proporcional antialiasing UTF-8 (`osd_font.h` en `.rodata`, `22.6 KB`, cero heap), iconos vectoriales semánticos, barra de uso de capacidad y animación suave de entrada/salida.
+     - **Al conectar exFAT/NTFS accesible:** muestra formato, nombre/etiqueta y `Total / Usado / Libre (GB)` + barra de uso.
+     - **Al conectar otro formato (o fallo de acceso):** muestra notificación de error indicando incompatibilidad y recomendando `exFAT o NTFS`.
+     - **Al desconectar USB:** muestra notificación nativa con el nombre/etiqueta del dispositivo retirado y actualiza el estado interno anti-duplicados (`g_usb_tracked[]` + `g_usb_last_seq`).
+     - Cola FIFO no reentrante (`OSD_QUEUE_CAP = 8`) con polling continuo de `vgc_cmd.bin` y `vgc_usb_notify.bin` (cabecera rápida de `16 B`) y limpieza de `vgc_usb_notify.bin` residual al arranque.
+  3. **Eliminación de notificaciones propias de USB en `XCI Loader NX` (`app_v2/main.c`, `vgc_v2_data.c`):**
+     - Suprimidos el toast `"USB desconectado"`, el aviso de progreso hot-plug `"Actualizando dispositivos USB..."`, el banner de error `"USB en FAT32 no compatible"` y el toast de filtro USB sin unidad conectada; el catálogo, filtros L/R, barras de almacenamiento y transferencias siguen operando en segundo plano sin ventanas ni notificaciones propias.
+- **Verificación automatizada realizada:**
+  - Compilación limpia (`0` errores) de `ams_mitm.kip`, `vgc_sysmodule.elf` (`hosversionSet`, `setsysGetColorSetId`, `osdShowNotification`, `pollUsbNotifyFile` verificados) y `XCI Loader NX.nro`.
+  - `_Static_assert` en `aarch64-none-elf-gcc` confirmando `12/12` tamaños y offsets exactos (`VgcUsbNotifyEvent = 128 B`, `VgcUsbNotifyFile = 1,040 B`).
+  - Pruebas de ajuste tipográfico (`19/19` cadenas dentro de `448 px` sin desbordamiento), conteo de bits de bitmaps y simulación de deduplicación/ráfagas plug-unplug (`100 % PASS`).
+- **Binarios compilados y verificados bit a bit entre `SD_card_root/` y `D:\`:**
+  - `ams_mitm.kip` (`541,536 B`): `SHA256 0A1F3C990DD2EF8821415541778D8A1F66C387298B6856365F0EAAC75198D42F`
+  - `atmosphere/package3` (`8,388,608 B`, 8/8 KIPs SHA-256 `OK`, `MATCH=True`): `SHA256 187F153D755CE358936EB52B687626A105F3E5366D913715309A49622F9F9ED7`
+  - `atmosphere/contents/4200000000000562/exefs.nsp` (`152,427 B`, `MATCH=True`): `SHA256 71E87DC861A382790A5958F352C20EEA80D5BF3392290964DC66C21EA3F3E6E5`
+  - `switch/XCI Loader NX/XCI Loader NX.nro` (`665,979 B`, `MATCH=True`): `SHA256 F124FAFE414B585FA4B6EC680894B9610168C615F174B6D76FFD9D4CD8CC2184`
+- **Limpieza verificada en `D:\`:** Eliminados `D:\atmosphere\logs\dns_mitm_startup.log` y `D:\atmosphere\logs\vgc_debug.log` (`0` logs/reportes restantes en todos los directorios objetivo; `0` KIPs sueltos; configuraciones y carátulas intactas).
+- **Estado:** Compilado, verificado y desplegado en `SD_card_root/` y microSD `D:\`; listo para pruebas en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
+
 
 
 

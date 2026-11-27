@@ -5,15 +5,17 @@
 
 #include "../common/vgc_core.h"
 #include "../common/vgc_debug.h"
+#include "../common/vgc_usb_state.h"
+#include "../common/vgc_usb_notify.h"
 #include "osd_banner.h"
 #include "net_logger.h"
 
-/* 896 KB de heap interno (ahorra 1.6 MB en System Pool para FW 23.0.1, suficiente para nvdrv:s + OSD 480x64) */
+/* 896 KB de heap interno (ahorra 1.6 MB en System Pool para FW 23.0.1, suficiente para nvdrv:s + OSD 544x104 RGBA4444) */
 #define INNER_HEAP_SIZE 0xE0000
 size_t nx_inner_heap_size = INNER_HEAP_SIZE;
 char   nx_inner_heap[INNER_HEAP_SIZE];
 
-/* Configuración de libnx para renderizado OSD ligero desde sysmodule */
+/* Configuracion de libnx para renderizado OSD ligero desde sysmodule */
 u32 __nx_nv_service_type = NvServiceType_System;
 u32 __nx_nv_transfermem_size = 0x40000;
 
@@ -72,7 +74,7 @@ typedef struct {
     uint32_t magic;                 /* 'VGCM' (0x5647434D) */
     uint32_t virtual_handle;        /* 0x56474301 */
     uint64_t secure_offset;         /* Offset absoluto en bytes */
-    uint64_t secure_size;           /* Tamaño en bytes */
+    uint64_t secure_size;           /* Tamano en bytes */
     uint64_t title_id;              /* Title ID / Program ID */
     char     xci_path[512];         /* Ruta al archivo XCI */
 } VgcMountedState;
@@ -107,7 +109,261 @@ static VgcContext g_vgc_ctx;
 static bool g_mounted = false;
 static uint32_t g_next_vgc_handle = 0x56474301u;
 
+/* ---------------- Cola FIFO no reentrante de notificaciones nativas del sistema ---------------- */
+#define OSD_QUEUE_CAP 8
+static OsdNotification g_osd_queue[OSD_QUEUE_CAP];
+static uint32_t g_osd_q_head  = 0;
+static uint32_t g_osd_q_tail  = 0;
+static uint32_t g_osd_q_count = 0;
+
+static void vgcOsdEnqueue(const OsdNotification *n) {
+    if (!n) return;
+    if (g_osd_q_count >= OSD_QUEUE_CAP) {
+        /* Descartar el mas antiguo para priorizar los eventos recientes */
+        g_osd_q_head = (g_osd_q_head + 1u) % OSD_QUEUE_CAP;
+        g_osd_q_count--;
+    }
+    g_osd_queue[g_osd_q_tail] = *n;
+    g_osd_q_tail = (g_osd_q_tail + 1u) % OSD_QUEUE_CAP;
+    g_osd_q_count++;
+}
+
+static bool vgcOsdDequeue(OsdNotification *out) {
+    if (!out || g_osd_q_count == 0) return false;
+    *out = g_osd_queue[g_osd_q_head];
+    g_osd_q_head = (g_osd_q_head + 1u) % OSD_QUEUE_CAP;
+    g_osd_q_count--;
+    return true;
+}
+
+static bool vgcOsdHasPending(void) {
+    return g_osd_q_count > 0;
+}
+
+static void vgcOsdEnqueueSimple(OsdNotifyStyle style, const char *title, const char *line1,
+                                uint32_t duration_ms, uint32_t min_hold_ms) {
+    OsdNotification n;
+    memset(&n, 0, sizeof(n));
+    n.style       = style;
+    n.duration_ms = duration_ms;
+    n.min_hold_ms = min_hold_ms;
+    if (title) snprintf(n.title, sizeof(n.title), "%s", title);
+    if (line1) snprintf(n.line1, sizeof(n.line1), "%s", line1);
+    vgcOsdEnqueue(&n);
+}
+
+/* ---------------- Seguimiento interno anti-duplicados de dispositivos USB ---------------- */
+#define USB_TRACK_CAP 8
+typedef struct {
+    bool    active;
+    int32_t if_id;
+    char    last_name[64];
+} UsbTrackedDevice;
+
+static UsbTrackedDevice g_usb_tracked[USB_TRACK_CAP];
+static uint32_t g_usb_last_seq     = 0;
+static uint32_t g_usb_poll_divider = 0;
+
+static int usbFindTracked(int32_t if_id) {
+    for (int i = 0; i < USB_TRACK_CAP; i++) {
+        if (g_usb_tracked[i].active && g_usb_tracked[i].if_id == if_id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void usbTrackConnect(int32_t if_id, const char *name) {
+    int idx = usbFindTracked(if_id);
+    if (idx < 0) {
+        for (int i = 0; i < USB_TRACK_CAP; i++) {
+            if (!g_usb_tracked[i].active) { idx = i; break; }
+        }
+    }
+    if (idx < 0) idx = 0;
+    g_usb_tracked[idx].active = true;
+    g_usb_tracked[idx].if_id  = if_id;
+    snprintf(g_usb_tracked[idx].last_name, sizeof(g_usb_tracked[idx].last_name),
+             "%s", (name && name[0]) ? name : "Dispositivo USB");
+}
+
+static bool usbTrackDisconnect(int32_t if_id, char *out_fallback_name, size_t out_sz) {
+    int idx = usbFindTracked(if_id);
+    if (idx < 0) return false;
+    if (out_fallback_name && out_sz > 0) {
+        snprintf(out_fallback_name, out_sz, "%s", g_usb_tracked[idx].last_name);
+    }
+    memset(&g_usb_tracked[idx], 0, sizeof(g_usb_tracked[idx]));
+    return true;
+}
+
+static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
+    if (!ev || ev->seq == 0) return;
+
+    const char *dev_name = (ev->device_name[0] != '\0') ? ev->device_name : "Dispositivo USB";
+    const char *fs_name  = (ev->fs_name[0] != '\0') ? ev->fs_name : vgcUsbFsTypeToString(ev->fs_type);
+
+    OsdNotification n;
+    memset(&n, 0, sizeof(n));
+
+    switch (ev->event_type) {
+        case VGC_USB_NOTIFY_CONNECTED_OK: {
+            usbTrackConnect(ev->device_if_id, dev_name);
+            n.style       = OSD_STYLE_USB_OK;
+            n.duration_ms = 5200;
+            n.min_hold_ms = 1800;
+            snprintf(n.title, sizeof(n.title), "USB conectado \xC2\xB7 %s", fs_name);
+            snprintf(n.line1, sizeof(n.line1), "%s", dev_name);
+
+            if (ev->space_valid && ev->total_bytes > 0) {
+                char tot_s[24], used_s[24], free_s[24];
+                vgcUsbFormatGb(ev->total_bytes, tot_s, sizeof(tot_s));
+                vgcUsbFormatGb(ev->used_bytes,  used_s, sizeof(used_s));
+                vgcUsbFormatGb(ev->free_bytes,  free_s, sizeof(free_s));
+                snprintf(n.line2, sizeof(n.line2), "Total: %s \xC2\xB7 Usado: %s \xC2\xB7 Libre: %s",
+                         tot_s, used_s, free_s);
+                n.show_bar = true;
+                uint64_t pct = (ev->used_bytes <= ev->total_bytes)
+                    ? ((ev->used_bytes * 100ULL + (ev->total_bytes / 2ULL)) / ev->total_bytes)
+                    : 100ULL;
+                if (pct > 100ULL) pct = 100ULL;
+                n.bar_pct = (uint8_t)pct;
+            } else if (ev->total_bytes > 0) {
+                char tot_s[24];
+                vgcUsbFormatGb(ev->total_bytes, tot_s, sizeof(tot_s));
+                snprintf(n.line2, sizeof(n.line2), "Formato: %s \xC2\xB7 Capacidad: %s", fs_name, tot_s);
+            } else {
+                snprintf(n.line2, sizeof(n.line2), "Dispositivo %s listo para usar.", fs_name);
+            }
+
+            vgcLog("[SYSMODULE][USB-NOTIFY] Conectado OK (seq=%u if=%d): '%s' [%s] %s",
+                   ev->seq, ev->device_if_id, dev_name, fs_name, n.line2);
+            vgcOsdEnqueue(&n);
+            break;
+        }
+
+        case VGC_USB_NOTIFY_UNSUPPORTED_FS: {
+            usbTrackConnect(ev->device_if_id, dev_name);
+            n.style       = OSD_STYLE_USB_ERROR;
+            n.duration_ms = 5600;
+            n.min_hold_ms = 2000;
+            snprintf(n.title, sizeof(n.title), "USB no compatible (%s)", fs_name);
+            snprintf(n.line1, sizeof(n.line1), "%s", dev_name);
+            snprintf(n.line2, sizeof(n.line2), "Formato no compatible. Usa exFAT o NTFS.");
+
+            vgcLog("[SYSMODULE][USB-NOTIFY] Formato no compatible (seq=%u if=%d): '%s' [%s]",
+                   ev->seq, ev->device_if_id, dev_name, fs_name);
+            vgcOsdEnqueue(&n);
+            break;
+        }
+
+        case VGC_USB_NOTIFY_ACCESS_ERROR: {
+            usbTrackConnect(ev->device_if_id, dev_name);
+            n.style       = OSD_STYLE_USB_ERROR;
+            n.duration_ms = 5600;
+            n.min_hold_ms = 2000;
+            snprintf(n.title, sizeof(n.title), "Error de acceso USB (%s)", fs_name);
+            snprintf(n.line1, sizeof(n.line1), "%s", dev_name);
+            snprintf(n.line2, sizeof(n.line2), "No se pudo leer la unidad. Usa exFAT o NTFS.");
+
+            vgcLog("[SYSMODULE][USB-NOTIFY] Error de acceso (seq=%u if=%d): '%s' [%s]",
+                   ev->seq, ev->device_if_id, dev_name, fs_name);
+            vgcOsdEnqueue(&n);
+            break;
+        }
+
+        case VGC_USB_NOTIFY_DISCONNECTED: {
+            char cached_name[64];
+            cached_name[0] = '\0';
+            bool was_tracked = usbTrackDisconnect(ev->device_if_id, cached_name, sizeof(cached_name));
+            if (!was_tracked && ev->device_name[0] == '\0') {
+                /* Evitar notificacion duplicada o fantasma */
+                vgcLog("[SYSMODULE][USB-NOTIFY] Desconexion ignorada (if=%d ya retirado, seq=%u).",
+                       ev->device_if_id, ev->seq);
+                break;
+            }
+            const char *eff_name = (ev->device_name[0] != '\0') ? ev->device_name
+                                 : (cached_name[0] != '\0' ? cached_name : "Dispositivo USB");
+
+            n.style       = OSD_STYLE_USB_EJECT;
+            n.duration_ms = 3800;
+            n.min_hold_ms = 1400;
+            snprintf(n.title, sizeof(n.title), "USB desconectado");
+            snprintf(n.line1, sizeof(n.line1), "%s", eff_name);
+            snprintf(n.line2, sizeof(n.line2), "El dispositivo USB fue desconectado.");
+
+            vgcLog("[SYSMODULE][USB-NOTIFY] Desconectado (seq=%u if=%d): '%s'",
+                   ev->seq, ev->device_if_id, eff_name);
+            vgcOsdEnqueue(&n);
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+static void pollUsbNotifyFile(void) {
+    /* Comprobar cada ~100 ms (4 ciclos de 25 ms) con lectura de cabecera de 16 bytes */
+    g_usb_poll_divider++;
+    if ((g_usb_poll_divider & 3u) != 0u) return;
+
+    FILE *f = fopen(VGC_USB_NOTIFY_PATH, "rb");
+    if (!f) return;
+
+    uint32_t hdr[4] = {0, 0, 0, 0};
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+        fclose(f);
+        return;
+    }
+    if (hdr[0] != VGC_USB_NOTIFY_MAGIC || hdr[1] != VGC_USB_NOTIFY_VERSION) {
+        fclose(f);
+        return;
+    }
+
+    const uint32_t latest_seq = hdr[2];
+    if (latest_seq == 0) {
+        /* Reinicio limpio publicado por fs.mitm al iniciar */
+        if (g_usb_last_seq != 0) {
+            g_usb_last_seq = 0;
+            memset(g_usb_tracked, 0, sizeof(g_usb_tracked));
+        }
+        fclose(f);
+        return;
+    }
+
+    if (latest_seq <= g_usb_last_seq) {
+        fclose(f);
+        return;
+    }
+
+    VgcUsbNotifyFile nf;
+    memset(&nf, 0, sizeof(nf));
+    fseek(f, 0, SEEK_SET);
+    size_t rb = fread(&nf, 1, sizeof(nf), f);
+    fclose(f);
+    if (rb != sizeof(nf)) return;
+
+    uint32_t cnt = nf.count;
+    if (cnt > VGC_USB_NOTIFY_RING) cnt = VGC_USB_NOTIFY_RING;
+
+    for (uint32_t i = 0; i < cnt; i++) {
+        const VgcUsbNotifyEvent *ev = &nf.events[i];
+        if (ev->seq == 0 || ev->seq <= g_usb_last_seq) continue;
+        g_usb_last_seq = ev->seq;
+        handleUsbNotifyEvent(ev);
+    }
+    if (nf.latest_seq > g_usb_last_seq) {
+        g_usb_last_seq = nf.latest_seq;
+    }
+}
+
 static void pollCommandFile(void);
+
+static void pollAllEvents(void) {
+    pollCommandFile();
+    pollUsbNotifyFile();
+}
 
 static bool fileExists(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -294,7 +550,9 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
            from_usb ? "USB" : "microSD", vhandle, (unsigned long long)sec_offset,
            (unsigned long long)sec_size, (unsigned long long)title_id, disp_name);
 
-    osdShowBannerToast(from_usb ? "CARTUCHO XCI USB MONTADO" : "CARTUCHO XCI MONTADO OK", disp_name, 2200, NULL);
+    vgcOsdEnqueueSimple(OSD_STYLE_SUCCESS,
+                        from_usb ? "Cartucho XCI USB montado" : "Cartucho XCI montado",
+                        disp_name, 2400, 1200);
 }
 
 static void handleFastMountRequest(const char *xci_path, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *title_name) {
@@ -351,7 +609,7 @@ static void handleUnmountRequest(void) {
         performCleanEjection(true);
         writeStatusFile(2, 0, 0, 0, "");
         vgcLog("[SYSMODULE] Cartucho virtual desmontado.");
-        osdShowBannerToast("CARTUCHO XCI EXPULSADO", "RANURA VIRTUAL VACIA", 2500, NULL);
+        vgcOsdEnqueueSimple(OSD_STYLE_INFO, "Cartucho XCI expulsado", "Ranura virtual vac\xC3\xAD" "a", 2400, 1200);
     } else {
         writeStatusFile(2, 0, 0, 0, "");
     }
@@ -393,7 +651,7 @@ static bool isQlaunchRunning(u64 *out_pid) {
     /* Program ID 0x0100000000001000 = qlaunch (Home Menu) */
     Result rc = pmdmntGetProcessId(&pid, 0x0100000000001000ULL);
     if (out_pid) *out_pid = pid;
-    /* Un ProcessId real en Horizon OS es un entero pequeño (no un ProgramId de 64 bits) */
+    /* Un ProcessId real en Horizon OS es un entero pequeno (no un ProgramId de 64 bits) */
     return R_SUCCEEDED(rc) && pid != 0 && pid < 0x100000ULL;
 }
 
@@ -401,7 +659,7 @@ int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
 
-    /* Esperar brevemente a que sdmc esté completamente disponible en el arranque */
+    /* Esperar brevemente a que sdmc este completamente disponible en el arranque */
     for (int i = 0; i < 20; i++) {
         FILE *tf = fopen("sdmc:/boot.dat", "rb");
         if (tf) {
@@ -412,7 +670,7 @@ int main(int argc, char* argv[]) {
         svcSleepThread(100000000ULL); /* 100 ms */
     }
 
-    /* 1. Inicializar el archivo único de log desde el arranque del sistema */
+    /* 1. Inicializar el archivo unico de log desde el arranque del sistema */
     u32 hos_ver = hosversionGet();
     vgcInitBootLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[BOOT][SYSMODULE] Iniciando sysmodulo XCI Loader (TID 4200000000000562, Heap=896KB, HOS=%u.%u.%u, setsys_rc=0x%08X, pmdmnt_rc=0x%08X)...",
@@ -421,7 +679,7 @@ int main(int argc, char* argv[]) {
     /* 2. Asegurar estado neutro en hardware al arrancar la consola */
     vgcSysmoduleInitNeutralState();
 
-    /* 3. Limpiar cualquier estado residual de la sesión anterior y escribir flag de boot OK */
+    /* 3. Limpiar cualquier estado residual de la sesion anterior y escribir flag de boot OK */
     remove("sdmc:/atmosphere/vgc_mounted.bin");
     remove("sdmc:/atmosphere/vgc_mounted.tmp");
     remove("sdmc:/atmosphere/vgc_cmd.bin");
@@ -429,6 +687,10 @@ int main(int argc, char* argv[]) {
     remove("sdmc:/atmosphere/vgc_status.bin");
     remove("sdmc:/atmosphere/vgc_status.tmp");
     remove("sdmc:/atmosphere/vgc_eject_ack.flag");
+    remove(VGC_USB_NOTIFY_PATH);
+    remove("sdmc:/atmosphere/vgc_usb_notify.tmp");
+    memset(g_usb_tracked, 0, sizeof(g_usb_tracked));
+    g_usb_last_seq = 0;
     writeBootOkFlag();
 
     vgcLog("[BOOT][OK] SYSMODULO XCI LOADER OK - Servicio cargado correctamente al arranque.");
@@ -440,7 +702,7 @@ int main(int argc, char* argv[]) {
     int osd_attempts = 0;
 
     while (1) {
-        pollCommandFile();
+        pollAllEvents();
 
         if (!osd_shown) {
             u64 qlaunch_pid = 0;
@@ -454,7 +716,14 @@ int main(int argc, char* argv[]) {
                 if (qlaunch_ready_ms >= 3000) {
                     osd_attempts++;
                     vgcLog("[BOOT][OSD] Mostrando banner en pantalla (intento %d): 'SYSMODULO XCI LOADER OK'", osd_attempts);
-                    if (osdShowBannerToast("SYSMODULO XCI LOADER OK", "STARDUST CFW - VIRTUAL GAMECARD LISTO", 7000, pollCommandFile)) {
+                    OsdNotification boot_n;
+                    memset(&boot_n, 0, sizeof(boot_n));
+                    boot_n.style       = OSD_STYLE_SUCCESS;
+                    boot_n.duration_ms = 5000;
+                    boot_n.min_hold_ms = 2500;
+                    snprintf(boot_n.title, sizeof(boot_n.title), "SYSMODULO XCI LOADER OK");
+                    snprintf(boot_n.line1, sizeof(boot_n.line1), "StarDust CFW \xC2\xB7 Virtual GameCard y USB listos");
+                    if (osdShowNotification(&boot_n, pollAllEvents, vgcOsdHasPending)) {
                         osd_shown = true;
                         vgcLog("[BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.");
                     } else if (osd_attempts >= 5) {
@@ -465,10 +734,18 @@ int main(int argc, char* argv[]) {
                     }
                 }
             }
-        }
+        } else {
+            /* Despachar cola FIFO de notificaciones nativas (USB conectado/error/desconectado y montaje XCI) */
+            OsdNotification next_n;
+            if (vgcOsdDequeue(&next_n)) {
+                if (!osdShowNotification(&next_n, pollAllEvents, vgcOsdHasPending)) {
+                    /* Breve reintento unico si el display estaba en transicion (ej. cambio dock/portatil) */
+                    svcSleepThread(300000000ULL);
+                    osdShowNotification(&next_n, pollAllEvents, vgcOsdHasPending);
+                }
+            }
 
-        if (osd_shown) {
-            /* Iniciar envio de logs en tiempo real por Wi-Fi solo tras arrancar qlaunch y cerrar la capa OSD */
+            /* Iniciar envio de logs en tiempo real por Wi-Fi tras arrancar qlaunch y cerrar la capa OSD */
             vgcNetLogPoll();
         }
 

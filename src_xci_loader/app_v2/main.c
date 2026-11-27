@@ -310,11 +310,9 @@ static void applyFilterMode(const VgcV2Catalog *cat, VgcV2UiState *ui, VgcV2Filt
     if (!cat || !ui) return;
     if (mode < 0 || mode >= VGC_V2_FILTER_COUNT) mode = VGC_V2_FILTER_ALL;
 
-    /* Validacion estricta: impedir filtro USB si el dispositivo no esta montado/accesible */
+    /* Validacion estricta: impedir filtro USB si el dispositivo no esta montado/accesible
+     * (sin mostrar notificaciones propias de XCI Loader NX; el sistema nativo notifica USB). */
     if (mode == VGC_V2_FILTER_USB && !vgcV2CanAccessUsb(cat)) {
-        ui->overlay_msg    = "USB desconectado: conecta un almacenamiento NTFS/exFAT";
-        ui->overlay_is_err = false;
-        if (overlay_timer) *overlay_timer = 2.6f;
         return;
     }
 
@@ -600,9 +598,9 @@ int main(int argc, char *argv[]) {
                     snprintf(prev_path, sizeof(prev_path), "%s", catalog.games[ridx].path);
                 }
             }
-            bool was_usb_conn = ui.usb_connected;
             int dummy_sel = 0;
-            if (vgcV2CatalogPollUsbHotplug(&catalog, &dummy_sel, onProgressUpdate, &rc)) {
+            /* Actualizar catalogo y almacenamiento en silencio sin ventanas ni toasts propios de USB */
+            if (vgcV2CatalogPollUsbHotplug(&catalog, &dummy_sel, NULL, NULL)) {
                 vgcV2BakeAllCartridges(&catalog);
                 ui.usb_connected = vgcV2CanAccessUsb(&catalog);
                 if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
@@ -610,15 +608,9 @@ int main(int argc, char *argv[]) {
                 }
                 rebuildFilteredCatalog(&catalog, &ui, prev_path);
                 syncMountedSelectionFlags(&catalog, &ui);
-                if (was_usb_conn && !ui.usb_connected) {
-                    ui.overlay_msg    = "USB desconectado";
-                    ui.overlay_is_err = false;
-                    overlay_timer     = 2.2f;
-                } else {
-                    ui.overlay_msg    = NULL;
-                    ui.overlay_is_err = false;
-                    overlay_timer     = 0.0f;
-                }
+                ui.overlay_msg    = NULL;
+                ui.overlay_is_err = false;
+                overlay_timer     = 0.0f;
             }
         }
 
@@ -739,9 +731,15 @@ int main(int argc, char *argv[]) {
         /* Gatillos L / R: selector de filtro rapido (Todos | microSD | USB) */
         if (kDown & HidNpadButton_L) {
             VgcV2FilterMode prev_mode = (VgcV2FilterMode)(((int)ui.filter_mode + VGC_V2_FILTER_COUNT - 1) % VGC_V2_FILTER_COUNT);
+            if (prev_mode == VGC_V2_FILTER_USB && !vgcV2CanAccessUsb(&catalog)) {
+                prev_mode = VGC_V2_FILTER_SD;
+            }
             applyFilterMode(&catalog, &ui, prev_mode, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
         } else if (kDown & HidNpadButton_R) {
             VgcV2FilterMode next_mode = (VgcV2FilterMode)(((int)ui.filter_mode + 1) % VGC_V2_FILTER_COUNT);
+            if (next_mode == VGC_V2_FILTER_USB && !vgcV2CanAccessUsb(&catalog)) {
+                next_mode = VGC_V2_FILTER_ALL;
+            }
             applyFilterMode(&catalog, &ui, next_mode, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
         }
 
