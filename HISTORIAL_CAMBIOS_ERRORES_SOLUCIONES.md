@@ -36,6 +36,7 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
 | **E-24** | 2026-11-25 | `ams_mitm` (`fs_mitm_service.cpp`, `fsmitm_vgc.cpp`) (Prueba 22 en EmuMMC limpia) | *Mario Kart 8 Deluxe `(1G+1U+1D)`* (`0100152000022000`) ya supera `ns`, crea proceso (`TurboS.nss`) y monta RomFS `v4.0.0` (`bktr=1`), pero crashea con **`2168-0006` (`0xCA8`)** en `ContentsThread` → `nn::fs::QueryMountAddOnContentCacheSize` recibiendo FS **`2002-2520` (`0x13B002`, `GameCardAccessFailed`)** | Al montar un DLC (Add-On Content `0x0100152000023001`), `nn::fs` llama `fsp-srv cmd 202` (`OpenDataStorageByDataId`) con **`storage_id = 0` (`ncm::StorageId::None`)** para que `fs` resuelva la ruta vía `lr`; el handler de `fs.mitm` solo interceptaba `storage_id == StorageId::GameCard (2)`, dejando pasar `cmd 202` al `fs` real, que intentó leer `@GcS56474301://a3e030a3...nca` de la ranura física vacía | **Corregido en `C-25`, compilado, empaquetado y verificado bit a bit en `SD_card_root\` y `D:\` (listo para Prueba 23)** |
 | **E-25** | 2026-11-26 | `XCI Loader NX.nro` (`src_xci_loader/app_v2/main.c`, `vgc_v2_data.c`, `vgc_v2_data.h`) | 1) Al terminar de montar un `.xci`, la app intentaba cerrarse y regresar al Menú Home simultáneamente, quedando en ocasiones sin terminar de cerrarse; 2) En archivos `.xci` / Super-XCI grandes, la app regresaba al Home antes de que Horizon OS terminara de montar el cartucho virtual | 1) `SLOT_ANIM_INSERT_HOLD` salía de `while (appletMainLoop())` e invocaba `appletRequestExitToSelf()` + `envSetNextLoad("", "")` junto con `HomeButtonShortPressing`, compitiendo entre suspensión al Home y cierre de proceso; 2) `vgcV2MountGame()` daba el montaje por completado apenas el sysmódulo escribía `vgc_status.bin` (`150 ms` tras `vgc_mounted.bin`), sin esperar a que `fs.mitm`, `ncm` (`NcmStorageId_GameCard`) y `ns` terminaran de indexar y montar el GameCard | **Corregido en `C-26`, compilado y sincronizado en `SD_card_root\` y `D:\` (pendiente de prueba en consola)** |
 | **E-26** | 2026-11-26 | `ams_mitm` (`fsmitm_usb.cpp`, `fs_mitm_service.cpp`) + `XCI Loader NX.nro` (`vgc_v2_data.c`) | Al intentar mover un `.xci` de microSD a USB con `[Y] Mover`, la app se cerró con `2168-0002` (`Data Abort` en `0x68`) dentro de `mkdir("usb0:/games")` | `usb0:` solo estaba montado en `fs.mitm` como `IStorage` de solo lectura (cmd `206`), sin dispositivo POSIX registrado en `devoptab`; `mkdir()` de `newlib/libnx` no verifica `FindDevice() == -1` y desreferencia `devoptab_list[-1]` (`NULL + 0x68`) | **Resuelto en `C-27` (motor exFAT R/W + `IFileSystem` en `fs.mitm` y montaje `fsdevMountDevice("usb0")` en `XCI Loader NX`)** |
+| **E-27** | 2026-11-26 | `CardsNX` (`XciManager.cpp`, `CardsActivity.cpp`) | Al pulsar `A` para montar un XCI en la página `XCI` de CardsNX, no aparecía el estado visual de carga sobre la carátula | `XciManager::mount()` retenía `m_mutex` durante todo `vgcV2MountGame()`, bloqueando al hilo principal de renderizado en `drawCardExtras()` → `m_xci.isMounted(g)` hasta terminar el montaje | **Resuelto en `C-30` (`m_mountedMutex` dedicado + `mount`/`unmount` fuera de `m_mutex`, recompilado y sincronizado en `SD_card_root\` y `D:\`)** |
 
 ---
 
@@ -978,6 +979,26 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
   - `switch/HomeNX/HomeNX.nro` (`50,171,763 B`): `SHA256 ABD4A48C6EA61AF0559464613158ED20EA78C74218AC15B275BA8B539DA99675`
   - `switch/SwitchU/cards/lang.tsv` (`229,571 B`): `SHA256 35DB158C61433CF37C4E20F93B9B20E5D0AA1482A1C1C381BBC8D8D392347927`
 - **Estado:** Compilado, verificado por SHA-256 y sincronizado en `SD_card_root/` y microSD `D:\`.
+
+---
+
+### C-30 / E-27 — Corrección de Bloqueo de `m_mutex` en `XciManager` que Ocultaba el Overlay Inline de Montaje en CardsNX (2026-11-26 22:20)
+- **Componentes:**
+  - `repohomenx/projects/cards/src/XciManager.hpp`, `XciManager.cpp`
+  - `repohomenx/projects/cards/src/CardsActivity.cpp`
+- **Síntoma:**
+  - Al pulsar `A` para montar un `.xci` desde la página `XCI` de CardsNX, no se visualizaba el anillo de progreso ni el estado `"Montando XCI..."` sobre la carátula seleccionada.
+- **Causa raíz:**
+  - `XciManager::mount()` ejecutaba `vgcV2MountGame()` manteniendo bloqueado `m_mutex` durante todo el montaje (varios segundos). En cada fotograma, `CardsActivity::drawCardExtras()` y `drawPanel()` consultaban `m_xci.isMounted(g)` sobre ese mismo `m_mutex`, congelando el hilo principal de renderizado hasta que terminaba `vgcV2MountGame()`.
+- **Solución aplicada:**
+  1. Separado `m_mountedMutex` exclusivo para `m_mountedTitleId` y `m_mountedPath` (`isMounted`, `isPathMounted`, `mountedPath`, `mountedTitleId`, `refreshMountedState`).
+  2. `XciManager::mount()` y `XciManager::unmount()` ejecutan `vgcV2MountGame()` / `vgcV2UnmountGame()` sobre un `VgcV2Catalog` temporal fuera de `m_mutex`, evitando cualquier bloqueo en el hilo de renderizado; además, `mount()` soporta fallback directo desde `Game` (`fallbackTitleId`/`fallbackPackageId`) si el usuario monta antes de concluir el escaneo inicial.
+  3. En `CardsActivity.cpp`, `updateXci()` solicita redibujado continuo durante `m_xciMountJob.valid()`, preserva la selección sobre `m_xciMountPath` si termina un escaneo en paralelo, y renderiza la pista del anillo con `drawRoundedRectOutline` suavizado por GPU.
+- **Binarios recompilados (0 errores) y verificados por SHA-256 en `SD_card_root/` y `D:\`:**
+  - `switch/SwitchU/bin/menu/main` (`10,960,783 B`): `SHA256 CBD4B6FB02DFE18D5631D2BAE871C5A26DC34EF8201FDF77AF389DF0F5EC4AF3`
+  - `switch/CardsNX/CardsNX.nro` y `switch/SwitchU/bin/cardsnx.nro` (`13,449,582 B`): `SHA256 CDA83A7F51CAFE0691E2D27EF74CFDCAEEB420D6AA271E9E553419B07D6DEFBF`
+  - `switch/HomeNX/HomeNX.nro` (`50,171,763 B`): `SHA256 093DF7D0854FDB926B36EE7CABBE9356C8D207DA8D4A60F00799979D636166A0`
+- **Estado:** Resuelto, compilado y sincronizado en `SD_card_root/` y microSD `D:\` (verificación 100 % coincidente).
 
 
 
