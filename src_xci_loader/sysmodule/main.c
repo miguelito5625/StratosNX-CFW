@@ -210,9 +210,9 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
         case VGC_USB_NOTIFY_CONNECTED_OK: {
             usbTrackConnect(ev->device_if_id, dev_name);
             n.style       = OSD_STYLE_USB_OK;
-            n.duration_ms = 5200;
+            n.duration_ms = 5500;
             n.min_hold_ms = 1800;
-            snprintf(n.title, sizeof(n.title), "USB conectado \xC2\xB7 %s", fs_name);
+            snprintf(n.title, sizeof(n.title), "USB conectado (%s)", fs_name);
             snprintf(n.line1, sizeof(n.line1), "%s", dev_name);
 
             if (ev->space_valid && ev->total_bytes > 0) {
@@ -220,7 +220,7 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
                 vgcUsbFormatGb(ev->total_bytes, tot_s, sizeof(tot_s));
                 vgcUsbFormatGb(ev->used_bytes,  used_s, sizeof(used_s));
                 vgcUsbFormatGb(ev->free_bytes,  free_s, sizeof(free_s));
-                snprintf(n.line2, sizeof(n.line2), "Total: %s \xC2\xB7 Usado: %s \xC2\xB7 Libre: %s",
+                snprintf(n.line2, sizeof(n.line2), "Total: %s | Usado: %s | Libre: %s",
                          tot_s, used_s, free_s);
                 n.show_bar = true;
                 uint64_t pct = (ev->used_bytes <= ev->total_bytes)
@@ -231,7 +231,7 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
             } else if (ev->total_bytes > 0) {
                 char tot_s[24];
                 vgcUsbFormatGb(ev->total_bytes, tot_s, sizeof(tot_s));
-                snprintf(n.line2, sizeof(n.line2), "Formato: %s \xC2\xB7 Capacidad: %s", fs_name, tot_s);
+                snprintf(n.line2, sizeof(n.line2), "Formato: %s | Capacidad: %s", fs_name, tot_s);
             } else {
                 snprintf(n.line2, sizeof(n.line2), "Dispositivo %s listo para usar.", fs_name);
             }
@@ -245,7 +245,7 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
         case VGC_USB_NOTIFY_UNSUPPORTED_FS: {
             usbTrackConnect(ev->device_if_id, dev_name);
             n.style       = OSD_STYLE_USB_ERROR;
-            n.duration_ms = 5600;
+            n.duration_ms = 6000;
             n.min_hold_ms = 2000;
             snprintf(n.title, sizeof(n.title), "USB no compatible (%s)", fs_name);
             snprintf(n.line1, sizeof(n.line1), "%s", dev_name);
@@ -260,11 +260,11 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
         case VGC_USB_NOTIFY_ACCESS_ERROR: {
             usbTrackConnect(ev->device_if_id, dev_name);
             n.style       = OSD_STYLE_USB_ERROR;
-            n.duration_ms = 5600;
+            n.duration_ms = 6000;
             n.min_hold_ms = 2000;
             snprintf(n.title, sizeof(n.title), "Error de acceso USB (%s)", fs_name);
             snprintf(n.line1, sizeof(n.line1), "%s", dev_name);
-            snprintf(n.line2, sizeof(n.line2), "No se pudo leer la unidad. Usa exFAT o NTFS.");
+            snprintf(n.line2, sizeof(n.line2), "No se pudo acceder. Usa exFAT o NTFS.");
 
             vgcLog("[SYSMODULE][USB-NOTIFY] Error de acceso (seq=%u if=%d): '%s' [%s]",
                    ev->seq, ev->device_if_id, dev_name, fs_name);
@@ -286,11 +286,11 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
                                  : (cached_name[0] != '\0' ? cached_name : "Dispositivo USB");
 
             n.style       = OSD_STYLE_USB_EJECT;
-            n.duration_ms = 3800;
+            n.duration_ms = 4000;
             n.min_hold_ms = 1400;
             snprintf(n.title, sizeof(n.title), "USB desconectado");
             snprintf(n.line1, sizeof(n.line1), "%s", eff_name);
-            snprintf(n.line2, sizeof(n.line2), "El dispositivo USB fue desconectado.");
+            snprintf(n.line2, sizeof(n.line2), "Dispositivo desconectado.");
 
             vgcLog("[SYSMODULE][USB-NOTIFY] Desconectado (seq=%u if=%d): '%s'",
                    ev->seq, ev->device_if_id, eff_name);
@@ -689,6 +689,7 @@ int main(int argc, char* argv[]) {
     remove("sdmc:/atmosphere/vgc_eject_ack.flag");
     remove(VGC_USB_NOTIFY_PATH);
     remove("sdmc:/atmosphere/vgc_usb_notify.tmp");
+    osdUltrahandCleanupTempFiles();
     memset(g_usb_tracked, 0, sizeof(g_usb_tracked));
     g_usb_last_seq = 0;
     writeBootOkFlag();
@@ -709,28 +710,31 @@ int main(int argc, char* argv[]) {
             if (isQlaunchRunning(&qlaunch_pid)) {
                 if (!qlaunch_logged) {
                     qlaunch_logged = true;
-                    vgcLog("[BOOT][OSD] Menu Home (qlaunch) detectado activo (PID=%llu). Esperando 3s para mostrar banner...", (unsigned long long)qlaunch_pid);
+                    vgcLog("[BOOT][OSD] Menu Home (qlaunch) detectado activo (PID=%llu). Esperando 3.5s para mostrar notificacion...", (unsigned long long)qlaunch_pid);
                 }
                 qlaunch_ready_ms += 25;
-                /* Esperar 3 segundos tras el arranque de qlaunch para que el usuario ya vea la pantalla de bloqueo / Menu Home */
-                if (qlaunch_ready_ms >= 3000) {
+                /* Esperar 3.5 s tras qlaunch (y hasta 6.5 s si Ultrahand esta configurado en boot2
+                 * pero su proceso aun no aparece) para notificar limpiamente tras "Ultrahand is started". */
+                bool wait_uh = (qlaunch_ready_ms < 6500) && osdIsUltrahandInstalledOnBoot() &&
+                               !osdIsUltrahandProcessRunning(NULL, NULL);
+                if (qlaunch_ready_ms >= 3500 && !wait_uh) {
                     osd_attempts++;
-                    vgcLog("[BOOT][OSD] Mostrando banner en pantalla (intento %d): 'SYSMODULO XCI LOADER OK'", osd_attempts);
+                    vgcLog("[BOOT][OSD] Mostrando notificacion de arranque (intento %d): 'SYSMODULO XCI LOADER OK'", osd_attempts);
                     OsdNotification boot_n;
                     memset(&boot_n, 0, sizeof(boot_n));
                     boot_n.style       = OSD_STYLE_SUCCESS;
-                    boot_n.duration_ms = 5000;
+                    boot_n.duration_ms = 4500;
                     boot_n.min_hold_ms = 2500;
                     snprintf(boot_n.title, sizeof(boot_n.title), "SYSMODULO XCI LOADER OK");
-                    snprintf(boot_n.line1, sizeof(boot_n.line1), "StarDust CFW \xC2\xB7 Virtual GameCard y USB listos");
+                    snprintf(boot_n.line1, sizeof(boot_n.line1), "StarDust CFW - Virtual GameCard y USB listos");
                     if (osdShowNotification(&boot_n, pollAllEvents, vgcOsdHasPending)) {
                         osd_shown = true;
-                        vgcLog("[BOOT][OSD][EXITO] El usuario visualizo el mensaje 'SYSMODULO XCI LOADER OK' en pantalla.");
+                        vgcLog("[BOOT][OSD][EXITO] Notificacion 'SYSMODULO XCI LOADER OK' enviada al usuario.");
                     } else if (osd_attempts >= 5) {
                         osd_shown = true;
-                        vgcLog("[BOOT][OSD][AVISO] Se agotaron los reintentos de capa OSD; el sysmodule continua activo en background.");
+                        vgcLog("[BOOT][OSD][AVISO] Se agotaron los reintentos de notificacion; el sysmodule continua activo en background.");
                     } else {
-                        qlaunch_ready_ms = 2000; /* Reintentar en 1 segundo */
+                        qlaunch_ready_ms = 2500; /* Reintentar en 1 segundo */
                     }
                 }
             }

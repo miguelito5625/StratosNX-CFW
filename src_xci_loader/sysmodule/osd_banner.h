@@ -2,18 +2,33 @@
 #define OSD_BANNER_H
 
 #include <switch.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include "../common/vgc_debug.h"
 #include "osd_font.h"
 
 extern u64 __nx_vi_layer_id;
 
-/* 544 x 104 en RGBA4444 (stride = 1088 B exacto multiplo de 64 B, 2 buffers = ~272 KB << 896 KB heap) */
+/* 544 x 104 en RGBA4444 (respaldo directo vi:m si Ultrahand no esta activo) */
 #define OSD_WIDTH       544
 #define OSD_HEIGHT      104
 #define OSD_CORNER_R    16
+
+/* Integracion nativa con el motor de notificaciones globales de Ultrahand (estilo "Ultrahand is started") */
+#define UH_PROGRAM_ID       0x420000000007E51AULL
+#define UH_BOOT2_FLAG_PATH  "sdmc:/atmosphere/contents/420000000007E51A/flags/boot2.flag"
+#define UH_OVL_PATH         "sdmc:/switch/.overlays/ovlmenu.ovl"
+#define UH_CONFIG_INI_PATH  "sdmc:/config/ultrahand/config.ini"
+#define UH_FLAG_PATH        "sdmc:/config/ultrahand/flags/NOTIFICATIONS.flag"
+#define UH_NOTIFY_DIR       "sdmc:/config/ultrahand/notifications"
+#define UH_ASSETS_DIR       "sdmc:/config/ultrahand/assets/notifications"
+#define UH_ICON_DIM         50
+#define UH_ICON_BYTES       (UH_ICON_DIM * UH_ICON_DIM * 4) /* 50x50 RGBA8888 = 10,000 B */
 
 typedef enum {
     OSD_STYLE_SUCCESS   = 0, /* Verde esmeralda Switch (Arranque OK / Cartucho montado) */
@@ -461,6 +476,415 @@ static void osdRenderNotificationFrame(uint16_t *buf, uint32_t stride_px,
     }
 }
 
+/* ============================================================================
+ * CANAL PRINCIPAL: MOTOR NATIVO DE NOTIFICACIONES GLOBALES DE ULTRAHAND
+ * (Mismo sistema que muestra "Ultrahand is started" al encender la consola)
+ *   - Archivos JSON atomicos: sdmc:/config/ultrahand/notifications/{App}-{id}.notify
+ *   - Iconos 50x50 RGBA8888:  sdmc:/config/ultrahand/assets/notifications/{App}.rgba
+ * ============================================================================ */
+
+static uint32_t g_uh_notify_seq = 0;
+static bool     g_uh_icons_ready = false;
+static int      g_uh_logged_state = -1; /* -1=sin log, 0=inactivo, 1=activo */
+
+static bool osdPathExists(const char *path) {
+    struct stat st;
+    return (path && stat(path, &st) == 0);
+}
+
+static bool osdFileExistsWithMinSize(const char *path, size_t min_size) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0) return false;
+    return S_ISREG(st.st_mode) && (size_t)st.st_size >= min_size;
+}
+
+static bool osdFileExistsExactSize(const char *path, size_t exact_size) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0) return false;
+    return S_ISREG(st.st_mode) && (size_t)st.st_size == exact_size;
+}
+
+static bool osdIsUltrahandProcessRunning(u64 *out_pid, Result *out_rc) {
+    if (out_pid) *out_pid = 0;
+    if (out_rc)  *out_rc  = 0;
+    if (!hosversionAtLeast(5, 0, 0)) return false;
+    u64 pid = 0;
+    Result rc = pmdmntGetProcessId(&pid, UH_PROGRAM_ID);
+    if (out_pid) *out_pid = pid;
+    if (out_rc)  *out_rc  = rc;
+    return R_SUCCEEDED(rc) && pid != 0 && pid < 0x100000ULL;
+}
+
+static bool osdIsUltrahandInstalledOnBoot(void) {
+    return osdPathExists(UH_BOOT2_FLAG_PATH) && osdFileExistsWithMinSize(UH_OVL_PATH, 1024);
+}
+
+static bool osdUltrahandConfigNotificationsDisabled(void) {
+    FILE *f = fopen(UH_CONFIG_INI_PATH, "rb");
+    if (!f) return false;
+    char line[256];
+    bool disabled = false;
+    while (fgets(line, sizeof(line), f)) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "notifications", 13) == 0) {
+            const char *q = p + 13;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '=') {
+                q++;
+                while (*q == ' ' || *q == '\t') q++;
+                if (strncmp(q, "false", 5) == 0 || strncmp(q, "FALSE", 5) == 0 ||
+                    strncmp(q, "False", 5) == 0 || q[0] == '0') {
+                    disabled = true;
+                } else {
+                    disabled = false;
+                }
+            }
+        }
+    }
+    fclose(f);
+    return disabled;
+}
+
+static bool osdIsUltrahandNotifyActive(void) {
+    u64 pid = 0;
+    Result pid_rc = 0;
+    const bool proc_ok = osdIsUltrahandProcessRunning(&pid, &pid_rc);
+    const bool ovl_ok  = osdFileExistsWithMinSize(UH_OVL_PATH, 1024);
+    const bool flag_ok = osdPathExists(UH_FLAG_PATH);
+    const bool cfg_off = osdUltrahandConfigNotificationsDisabled();
+    const bool active  = proc_ok && ovl_ok && flag_ok && !cfg_off;
+
+    const int state_now = active ? 1 : 0;
+    if (g_uh_logged_state != state_now) {
+        g_uh_logged_state = state_now;
+        if (active) {
+            vgcLog("[SYSMODULE][OSD] Canal Ultrahand activo (PID=%llu, ovlmenu=1, NOTIFICATIONS.flag=1) -> notificaciones globales estilo Ultrahand.",
+                   (unsigned long long)pid);
+        } else {
+            vgcLog("[SYSMODULE][OSD] Canal Ultrahand inactivo (pid_rc=0x%08X pid=%llu ovl=%d flag=%d cfg_off=%d) -> respaldo directo vi:m.",
+                   pid_rc, (unsigned long long)pid, ovl_ok ? 1 : 0, flag_ok ? 1 : 0, cfg_off ? 1 : 0);
+        }
+    }
+    return active;
+}
+
+/* Mezcla SRC_OVER sobre buffer 50x50 RGBA8888 (alpha recto para iconos Ultrahand) */
+static inline void osdBlendPixel8888(uint8_t *px, int x, int y,
+                                     uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
+    if (x < 0 || x >= UH_ICON_DIM || y < 0 || y >= UH_ICON_DIM || sa == 0) return;
+    uint8_t *d = &px[((size_t)y * UH_ICON_DIM + (size_t)x) * 4u];
+    if (sa >= 254 || d[3] == 0) {
+        d[0] = sr; d[1] = sg; d[2] = sb; d[3] = sa;
+        return;
+    }
+    uint32_t inv_a = 255u - sa;
+    uint32_t da_s  = (d[3] * inv_a + 127u) / 255u;
+    uint32_t out_a = sa + da_s;
+    if (out_a == 0) {
+        d[0] = d[1] = d[2] = d[3] = 0;
+        return;
+    }
+    uint32_t out_r = (sr * sa + d[0] * da_s + out_a / 2u) / out_a;
+    uint32_t out_g = (sg * sa + d[1] * da_s + out_a / 2u) / out_a;
+    uint32_t out_b = (sb * sa + d[2] * da_s + out_a / 2u) / out_a;
+    d[0] = (out_r > 255u) ? 255u : (uint8_t)out_r;
+    d[1] = (out_g > 255u) ? 255u : (uint8_t)out_g;
+    d[2] = (out_b > 255u) ? 255u : (uint8_t)out_b;
+    d[3] = (out_a > 255u) ? 255u : (uint8_t)out_a;
+}
+
+static void osdIconFillCircle(uint8_t *px, int cx, int cy, int r,
+                              uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca, bool sheen) {
+    const int r_fp = r * 16;
+    for (int y = cy - r - 1; y <= cy + r + 1; y++) {
+        if (y < 0 || y >= UH_ICON_DIM) continue;
+        int dy = y - cy;
+        for (int x = cx - r - 1; x <= cx + r + 1; x++) {
+            if (x < 0 || x >= UH_ICON_DIM) continue;
+            int dx = x - cx;
+            int dist_fp = (int)osdIsqrt32((uint32_t)(dx * dx + dy * dy) * 256u);
+            if (dist_fp > r_fp + 16) continue;
+            uint8_t cov = (dist_fp <= r_fp) ? 255u : (uint8_t)(((r_fp + 16 - dist_fp) * 255) / 16);
+            uint8_t rr = cr, gg = cg, bb = cb;
+            if (sheen) {
+                /* Sutil degradado superior-izquierdo estilo insignia Nintendo Switch */
+                int shade = 255 - ((x + y) * 32) / (2 * UH_ICON_DIM);
+                rr = (uint8_t)(((uint32_t)cr * (uint32_t)shade) / 255u);
+                gg = (uint8_t)(((uint32_t)cg * (uint32_t)shade) / 255u);
+                bb = (uint8_t)(((uint32_t)cb * (uint32_t)shade) / 255u);
+            }
+            osdBlendPixel8888(px, x, y, rr, gg, bb, osdMulAlpha(ca, cov));
+        }
+    }
+}
+
+static void osdIconFillRect(uint8_t *px, int x0, int y0, int w, int h,
+                            uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    for (int y = y0; y < y0 + h; y++) {
+        for (int x = x0; x < x0 + w; x++) {
+            osdBlendPixel8888(px, x, y, r, g, b, a);
+        }
+    }
+}
+
+static void osdUltrahandRenderIcon50(uint8_t *px, OsdNotifyStyle style) {
+    memset(px, 0, UH_ICON_BYTES);
+    uint8_t ar = 10, ag = 185, ab = 230;
+    switch (style) {
+        case OSD_STYLE_SUCCESS:
+        case OSD_STYLE_INFO:      ar = 16;  ag = 200; ab = 120; break;
+        case OSD_STYLE_USB_OK:    ar = 10;  ag = 185; ab = 230; break;
+        case OSD_STYLE_USB_ERROR: ar = 236; ag = 44;  ab = 60;  break;
+        case OSD_STYLE_USB_EJECT: ar = 232; ag = 146; ab = 24;  break;
+    }
+
+    const int cx = 25, cy = 25;
+    /* Insignia circular principal */
+    osdIconFillCircle(px, cx, cy, 22, ar, ag, ab, 255, true);
+
+    if (style == OSD_STYLE_USB_OK || style == OSD_STYLE_USB_EJECT) {
+        /* Conector metalico superior del pendrive/SSD USB */
+        osdIconFillRect(px, cx - 6, cy - 14, 12, 8, 255, 255, 255, 255);
+        osdIconFillRect(px, cx - 4, cy - 12, 3, 3, ar, ag, ab, 255);
+        osdIconFillRect(px, cx + 1, cy - 12, 3, 3, ar, ag, ab, 255);
+        /* Cuerpo de la unidad USB */
+        osdIconFillRect(px, cx - 9, cy - 6, 18, 18, 255, 255, 255, 255);
+        osdIconFillRect(px, cx - 6, cy + 12, 12, 3, 255, 255, 255, 255);
+
+        if (style == OSD_STYLE_USB_OK) {
+            osdIconFillRect(px, cx - 4, cy + 1, 8, 3, ar, ag, ab, 255);
+            /* Punto verde esmeralda de conectado con halo oscuro */
+            osdIconFillCircle(px, cx + 14, cy + 14, 8, 16, 40, 52, 255, false);
+            osdIconFillCircle(px, cx + 14, cy + 14, 6, 20, 220, 125, 255, false);
+        } else {
+            /* Barra diagonal de desconexion sobre el icono USB */
+            for (int d = -12; d <= 12; d++) {
+                osdIconFillRect(px, cx + d - 2, cy + d - 2, 4, 4, ar, ag, ab, 255);
+            }
+            osdIconFillCircle(px, cx + 14, cy + 14, 7, 56, 38, 14, 255, false);
+            osdIconFillCircle(px, cx + 14, cy + 14, 5, 245, 168, 42, 255, false);
+        }
+    } else if (style == OSD_STYLE_USB_ERROR) {
+        /* Signo de exclamacion de error / formato incompatible */
+        osdIconFillRect(px, cx - 3, cy - 13, 6, 16, 255, 255, 255, 255);
+        osdIconFillCircle(px, cx, cy + 10, 3, 255, 255, 255, 255, false);
+    } else {
+        /* Icono de cartucho Nintendo Switch */
+        osdIconFillRect(px, cx - 10, cy - 13, 20, 26, 255, 255, 255, 255);
+        osdIconFillRect(px, cx + 6, cy - 13, 4, 4, ar, ag, ab, 255);
+        osdIconFillRect(px, cx - 7, cy - 6, 14, 14, ar, ag, ab, 255);
+        osdIconFillRect(px, cx - 5, cy - 2, 10, 3, 255, 255, 255, 255);
+        osdIconFillRect(px, cx - 5, cy + 3, 7, 3, 255, 255, 255, 255);
+    }
+}
+
+static void osdUltrahandEnsureDirs(void) {
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/ultrahand", 0777);
+    mkdir(UH_NOTIFY_DIR, 0777);
+    mkdir("sdmc:/config/ultrahand/assets", 0777);
+    mkdir(UH_ASSETS_DIR, 0777);
+}
+
+static void osdUltrahandEnsureIcons(void) {
+    osdUltrahandEnsureDirs();
+
+    static const struct {
+        const char    *name;
+        OsdNotifyStyle style;
+    } kIcons[4] = {
+        { "VgcUsbOk",    OSD_STYLE_USB_OK    },
+        { "VgcUsbErr",   OSD_STYLE_USB_ERROR },
+        { "VgcUsbEject", OSD_STYLE_USB_EJECT },
+        { "VgcSys",      OSD_STYLE_SUCCESS   }
+    };
+
+    uint8_t *buf = NULL;
+    bool all_ok = true;
+
+    for (int i = 0; i < 4; i++) {
+        char dst[128], tmp[128];
+        snprintf(dst, sizeof(dst), "%s/%s.rgba", UH_ASSETS_DIR, kIcons[i].name);
+        if (osdFileExistsExactSize(dst, UH_ICON_BYTES)) {
+            continue;
+        }
+        if (!buf) {
+            buf = (uint8_t *)malloc(UH_ICON_BYTES);
+            if (!buf) {
+                all_ok = false;
+                break;
+            }
+        }
+        osdUltrahandRenderIcon50(buf, kIcons[i].style);
+        snprintf(tmp, sizeof(tmp), "%s/%s.rgba.tmp", UH_ASSETS_DIR, kIcons[i].name);
+        FILE *f = fopen(tmp, "wb");
+        if (f) {
+            size_t wr = fwrite(buf, 1, UH_ICON_BYTES, f);
+            fflush(f);
+            fclose(f);
+            if (wr == UH_ICON_BYTES) {
+                remove(dst);
+                if (rename(tmp, dst) != 0) {
+                    remove(tmp);
+                    all_ok = false;
+                }
+            } else {
+                remove(tmp);
+                all_ok = false;
+            }
+        } else {
+            all_ok = false;
+        }
+    }
+
+    if (buf) free(buf);
+    g_uh_icons_ready = all_ok;
+}
+
+static void osdUltrahandCleanupTempFiles(void) {
+    DIR *dir = opendir(UH_NOTIFY_DIR);
+    if (!dir) return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        const char *name = ent->d_name;
+        size_t len = strlen(name);
+        if (strncmp(name, "Vgc", 3) == 0 && len > 4 && strcmp(name + len - 4, ".tmp") == 0) {
+            char full[256];
+            snprintf(full, sizeof(full), "%s/%s", UH_NOTIFY_DIR, name);
+            remove(full);
+        }
+    }
+    closedir(dir);
+}
+
+static void osdJsonEscape(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    size_t w = 0;
+    if (src) {
+        for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; p++) {
+            unsigned char c = *p;
+            if (c == '"' || c == '\\') {
+                if (w + 2 >= dst_sz) break;
+                dst[w++] = '\\';
+                dst[w++] = (char)c;
+            } else if (c < 0x20u) {
+                if (w + 1 >= dst_sz) break;
+                dst[w++] = ' ';
+            } else {
+                if (w + 1 >= dst_sz) break;
+                dst[w++] = (char)c;
+            }
+        }
+    }
+    dst[w] = '\0';
+}
+
+static bool osdUltrahandSend(const OsdNotification *notif) {
+    if (!notif) return false;
+    if (!g_uh_icons_ready) {
+        osdUltrahandEnsureIcons();
+    } else {
+        osdUltrahandEnsureDirs();
+    }
+
+    const char *app_id = "VgcSys";
+    int priority = 25;
+    int font_size = 22;
+    switch (notif->style) {
+        case OSD_STYLE_USB_OK:
+            app_id    = "VgcUsbOk";
+            priority  = 30;
+            font_size = 20;
+            break;
+        case OSD_STYLE_USB_ERROR:
+            app_id    = "VgcUsbErr";
+            priority  = 35;
+            font_size = 20;
+            break;
+        case OSD_STYLE_USB_EJECT:
+            app_id    = "VgcUsbEject";
+            priority  = 30;
+            font_size = 22;
+            break;
+        case OSD_STYLE_SUCCESS:
+        case OSD_STYLE_INFO:
+        default:
+            app_id    = "VgcSys";
+            priority  = 25;
+            font_size = 22;
+            break;
+    }
+
+    uint32_t dur_ms = notif->duration_ms;
+    if (dur_ms < 1500)  dur_ms = 4000;
+    if (dur_ms > 15000) dur_ms = 15000;
+
+    char raw_body[256];
+    if (notif->line1[0] != '\0' && notif->line2[0] != '\0') {
+        if (notif->style == OSD_STYLE_USB_OK) {
+            snprintf(raw_body, sizeof(raw_body), "%s | %s", notif->line1, notif->line2);
+        } else {
+            snprintf(raw_body, sizeof(raw_body), "%s - %s", notif->line1, notif->line2);
+        }
+    } else if (notif->line1[0] != '\0') {
+        snprintf(raw_body, sizeof(raw_body), "%s", notif->line1);
+    } else if (notif->line2[0] != '\0') {
+        snprintf(raw_body, sizeof(raw_body), "%s", notif->line2);
+    } else {
+        snprintf(raw_body, sizeof(raw_body), "%s", notif->title[0] ? notif->title : "StarDust XCI Loader");
+    }
+
+    char esc_title[200];
+    char esc_body[520];
+    osdJsonEscape(notif->title, esc_title, sizeof(esc_title));
+    osdJsonEscape(raw_body, esc_body, sizeof(esc_body));
+
+    char json[800];
+    int json_len = snprintf(json, sizeof(json),
+        "{\"title\":\"%s\",\"text\":\"%s\",\"font_size\":%d,\"priority\":%d,"
+        "\"duration\":%u,\"alignment\":\"left\",\"split_type\":\"word\",\"show_time\":\"false\"}",
+        esc_title, esc_body, font_size, priority, (unsigned)dur_ms);
+    if (json_len <= 0 || (size_t)json_len >= sizeof(json)) {
+        return false;
+    }
+
+    const uint32_t seq = ++g_uh_notify_seq;
+    const u64 tick = armGetSystemTick();
+    char tmp_path[160];
+    char dst_path[160];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/%s-%u_%llu.tmp",
+             UH_NOTIFY_DIR, app_id, (unsigned)seq, (unsigned long long)tick);
+    snprintf(dst_path, sizeof(dst_path), "%s/%s-%u_%llu.notify",
+             UH_NOTIFY_DIR, app_id, (unsigned)seq, (unsigned long long)tick);
+
+    for (int attempt = 0; attempt < 8; attempt++) {
+        FILE *f = fopen(tmp_path, "wb");
+        if (f) {
+            size_t wr = fwrite(json, 1, (size_t)json_len, f);
+            fflush(f);
+            fclose(f);
+            if (wr == (size_t)json_len) {
+                if (rename(tmp_path, dst_path) == 0) {
+                    vgcLog("[SYSMODULE][OSD][ULTRAHAND] Notificacion enviada -> '%s-%u' (style=%d, dur=%ums): '%s' | '%s'",
+                           app_id, (unsigned)seq, (int)notif->style, (unsigned)dur_ms, notif->title, raw_body);
+                    return true;
+                }
+            }
+            remove(tmp_path);
+        }
+        svcSleepThread(20000000ULL); /* 20 ms */
+    }
+
+    vgcLog("[SYSMODULE][OSD][ULTRAHAND][WARN] No se pudo escribir '%s' tras 8 reintentos.", dst_path);
+    return false;
+}
+
+/* ============================================================================
+ * CANAL DE RESPALDO: CAPA GESTIONADA DIRECTA vi:m + nvdrv:s
+ * (Usado automaticamente solo si Ultrahand no esta ejecutandose o API desactivada)
+ * ============================================================================ */
+
 /* Comando 6000 de IManagerDisplayService: AddToLayerStack(ViLayerStack stack, u64 layer_id) */
 static Result osdViAddToLayerStack(ViLayer *layer, ViLayerStack stack) {
     const struct {
@@ -480,13 +904,9 @@ static void osdWaitFrame(Event *vsync_event, bool has_vsync) {
     svcSleepThread(16666667ULL);
 }
 
-/*
- * Presenta una notificacion nativa del sistema sobre cualquier pantalla de Horizon OS
- * (Home Menu, juegos, applets o homebrew) via capa gestionada vi:m + nvdrv:s.
- */
-static bool osdShowNotification(const OsdNotification *notif,
-                                OsdPollCallback poll_cb,
-                                OsdHasPendingCallback has_pending_cb) {
+static bool osdShowNotificationDirectVi(const OsdNotification *notif,
+                                        OsdPollCallback poll_cb,
+                                        OsdHasPendingCallback has_pending_cb) {
     if (!notif) return false;
 
     const bool dark_theme = osdQuerySystemDarkTheme();
@@ -505,13 +925,13 @@ static bool osdShowNotification(const OsdNotification *notif,
 
     Result rc = viInitialize(ViServiceType_Manager);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] viInitialize(Manager) fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] viInitialize(Manager) fallo: 0x%08X", rc);
         return false;
     }
 
     rc = viOpenDefaultDisplay(&display);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] viOpenDefaultDisplay fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] viOpenDefaultDisplay fallo: 0x%08X", rc);
         viExit();
         return false;
     }
@@ -521,7 +941,7 @@ static bool osdShowNotification(const OsdNotification *notif,
     __nx_vi_layer_id = 0;
     rc = viCreateManagedLayer(&display, (ViLayerFlags)0, 0, &__nx_vi_layer_id);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] viCreateManagedLayer fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] viCreateManagedLayer fallo: 0x%08X", rc);
         if (has_vsync) eventClose(&vsync_event);
         viCloseDisplay(&display);
         viExit();
@@ -530,7 +950,7 @@ static bool osdShowNotification(const OsdNotification *notif,
 
     rc = viCreateLayer(&display, &layer);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] viCreateLayer fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] viCreateLayer fallo: 0x%08X", rc);
         viDestroyManagedLayer(&layer);
         __nx_vi_layer_id = 0;
         if (has_vsync) eventClose(&vsync_event);
@@ -539,14 +959,13 @@ static bool osdShowNotification(const OsdNotification *notif,
         return false;
     }
 
-    viSetLayerScalingMode(&layer, ViScalingMode_FitToLayer);
+    Result sc_rc = viSetLayerScalingMode(&layer, ViScalingMode_FitToLayer);
 
     s32 max_z = 0;
-    if (R_SUCCEEDED(viGetZOrderCountMax(&display, &max_z)) && max_z > 0) {
-        viSetLayerZ(&layer, max_z);
-    } else {
-        viSetLayerZ(&layer, 100);
-    }
+    Result zmax_rc = viGetZOrderCountMax(&display, &max_z);
+    Result setz_rc = (R_SUCCEEDED(zmax_rc) && max_z > 0)
+                   ? viSetLayerZ(&layer, max_z)
+                   : viSetLayerZ(&layer, 100);
 
     const ViLayerStack stacks[] = {
         ViLayerStack_Default,
@@ -558,16 +977,18 @@ static bool osdShowNotification(const OsdNotification *notif,
         ViLayerStack_ApplicationForDebug,
         ViLayerStack_Lcd
     };
+    Result stack0_rc = 0;
     for (size_t i = 0; i < sizeof(stacks) / sizeof(stacks[0]); i++) {
-        osdViAddToLayerStack(&layer, stacks[i]);
+        Result st_rc = osdViAddToLayerStack(&layer, stacks[i]);
+        if (i == 0) stack0_rc = st_rc;
     }
 
-    viSetLayerSize(&layer, OSD_WIDTH, OSD_HEIGHT);
-    viSetLayerPosition(&layer, 24.0f, 24.0f);
+    Result sz_rc  = viSetLayerSize(&layer, OSD_WIDTH, OSD_HEIGHT);
+    Result pos_rc = viSetLayerPosition(&layer, 24.0f, 24.0f);
 
     rc = nwindowCreateFromLayer(&win, &layer);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] nwindowCreateFromLayer fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] nwindowCreateFromLayer fallo: 0x%08X", rc);
         viDestroyManagedLayer(&layer);
         __nx_vi_layer_id = 0;
         if (has_vsync) eventClose(&vsync_event);
@@ -578,7 +999,7 @@ static bool osdShowNotification(const OsdNotification *notif,
 
     rc = framebufferCreate(&fb, &win, OSD_WIDTH, OSD_HEIGHT, PIXEL_FORMAT_RGBA_4444, 2);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] framebufferCreate fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] framebufferCreate fallo: 0x%08X", rc);
         nwindowClose(&win);
         viDestroyManagedLayer(&layer);
         __nx_vi_layer_id = 0;
@@ -590,7 +1011,7 @@ static bool osdShowNotification(const OsdNotification *notif,
 
     rc = framebufferMakeLinear(&fb);
     if (R_FAILED(rc)) {
-        vgcLog("[SYSMODULE][OSD] framebufferMakeLinear fallo: 0x%08X", rc);
+        vgcLog("[SYSMODULE][OSD][VI] framebufferMakeLinear fallo: 0x%08X", rc);
         framebufferClose(&fb);
         nwindowClose(&win);
         viDestroyManagedLayer(&layer);
@@ -604,10 +1025,12 @@ static bool osdShowNotification(const OsdNotification *notif,
     /* 1. Animacion suave de entrada (slide-in + fade-in estilo Switch, 8 pasos ~135 ms) */
     static const int kInShift[8]   = { -120, -82, -52, -30, -16, -7, -2, 0 };
     static const uint8_t kInAlpha[8] = { 48, 92, 138, 178, 212, 234, 248, 255 };
+    bool fb_ok = false;
     for (int f = 0; f < 8; f++) {
         u32 stride_bytes = 0;
         uint16_t *buf = (uint16_t *)framebufferBegin(&fb, &stride_bytes);
         if (buf) {
+            fb_ok = true;
             osdRenderNotificationFrame(buf, stride_bytes / sizeof(uint16_t), notif, dark_theme, kInShift[f], kInAlpha[f]);
             framebufferEnd(&fb);
         }
@@ -619,13 +1042,16 @@ static bool osdShowNotification(const OsdNotification *notif,
         u32 stride_bytes = 0;
         uint16_t *buf = (uint16_t *)framebufferBegin(&fb, &stride_bytes);
         if (buf) {
+            fb_ok = true;
             osdRenderNotificationFrame(buf, stride_bytes / sizeof(uint16_t), notif, dark_theme, 0, 255);
             framebufferEnd(&fb);
         }
     }
 
-    vgcLog("[SYSMODULE][OSD] Notificacion nativa (%s, style=%d): '%s' | '%s' | '%s'",
-           dark_theme ? "Oscuro" : "Claro", (int)notif->style, notif->title, notif->line1, notif->line2);
+    vgcLog("[SYSMODULE][OSD][VI] Notificacion directa (%s, style=%d, lid=%llu max_z=%d sc=0x%X z=0x%X st0=0x%X sz=0x%X pos=0x%X fb=%d): '%s' | '%s' | '%s'",
+           dark_theme ? "Oscuro" : "Claro", (int)notif->style, (unsigned long long)layer.layer_id,
+           (int)max_z, sc_rc, setz_rc, stack0_rc, sz_rc, pos_rc, fb_ok ? 1 : 0,
+           notif->title, notif->line1, notif->line2);
 
     /* 2. Espera visible sin bloquear polling de comandos XCI ni nuevos eventos USB */
     const uint32_t dur_ms = (notif->duration_ms >= 1000) ? notif->duration_ms : 2500;
@@ -664,6 +1090,25 @@ static bool osdShowNotification(const OsdNotification *notif,
     viExit();
 
     return true;
+}
+
+/*
+ * Punto unico de despacho de notificaciones globales del sistema:
+ *   1) Si Ultrahand esta ejecutandose con notificaciones activas, usa el mismo motor
+ *      nativo de notificaciones de Ultrahand (estilo "Ultrahand is started", visible
+ *      en cualquier pantalla sin conflictos de capa vi:m).
+ *   2) En caso contrario, usa la capa gestionada directa vi:m como respaldo.
+ */
+static bool osdShowNotification(const OsdNotification *notif,
+                                OsdPollCallback poll_cb,
+                                OsdHasPendingCallback has_pending_cb) {
+    if (!notif) return false;
+    if (osdIsUltrahandNotifyActive()) {
+        if (osdUltrahandSend(notif)) {
+            return true;
+        }
+    }
+    return osdShowNotificationDirectVi(notif, poll_cb, has_pending_cb);
 }
 
 #endif /* OSD_BANNER_H */

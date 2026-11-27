@@ -37,6 +37,7 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
 | **E-25** | 2026-11-26 | `XCI Loader NX.nro` (`src_xci_loader/app_v2/main.c`, `vgc_v2_data.c`, `vgc_v2_data.h`) | 1) Al terminar de montar un `.xci`, la app intentaba cerrarse y regresar al Menú Home simultáneamente, quedando en ocasiones sin terminar de cerrarse; 2) En archivos `.xci` / Super-XCI grandes, la app regresaba al Home antes de que Horizon OS terminara de montar el cartucho virtual | 1) `SLOT_ANIM_INSERT_HOLD` salía de `while (appletMainLoop())` e invocaba `appletRequestExitToSelf()` + `envSetNextLoad("", "")` junto con `HomeButtonShortPressing`, compitiendo entre suspensión al Home y cierre de proceso; 2) `vgcV2MountGame()` daba el montaje por completado apenas el sysmódulo escribía `vgc_status.bin` (`150 ms` tras `vgc_mounted.bin`), sin esperar a que `fs.mitm`, `ncm` (`NcmStorageId_GameCard`) y `ns` terminaran de indexar y montar el GameCard | **Corregido en `C-26`, compilado y sincronizado en `SD_card_root\` y `D:\` (pendiente de prueba en consola)** |
 | **E-26** | 2026-11-26 | `ams_mitm` (`fsmitm_usb.cpp`, `fs_mitm_service.cpp`) + `XCI Loader NX.nro` (`vgc_v2_data.c`) | Al intentar mover un `.xci` de microSD a USB con `[Y] Mover`, la app se cerró con `2168-0002` (`Data Abort` en `0x68`) dentro de `mkdir("usb0:/games")` | `usb0:` solo estaba montado en `fs.mitm` como `IStorage` de solo lectura (cmd `206`), sin dispositivo POSIX registrado en `devoptab`; `mkdir()` de `newlib/libnx` no verifica `FindDevice() == -1` y desreferencia `devoptab_list[-1]` (`NULL + 0x68`) | **Resuelto en `C-27` (motor exFAT R/W + `IFileSystem` en `fs.mitm` y montaje `fsdevMountDevice("usb0")` en `XCI Loader NX`)** |
 | **E-27** | 2026-11-26 | `CardsNX` (`XciManager.cpp`, `CardsActivity.cpp`) | Al pulsar `A` para montar un XCI en la página `XCI` de CardsNX, no aparecía el estado visual de carga sobre la carátula | `XciManager::mount()` retenía `m_mutex` durante todo `vgcV2MountGame()`, bloqueando al hilo principal de renderizado en `drawCardExtras()` → `m_xci.isMounted(g)` hasta terminar el montaje | **Resuelto en `C-30` (`m_mountedMutex` dedicado + `mount`/`unmount` fuera de `m_mutex`, recompilado y sincronizado en `SD_card_root\` y `D:\`)** |
+| **E-28** | 2026-11-27 | Sysmódulo `4200000000000562` (`osd_banner.h`, `main.c`) + Ultrahand `2.5.4` | Tras `C-32`, `fsmitm_usb.cpp` y el sysmódulo detectaron correctamente `'NEXUS_USB'` (`exFAT`, `238.5 / 128.5 / 110.0 GB`, `seq=1..8` sin duplicados), pero ninguna notificación era visible en pantalla | Ultrahand `2.5.4` (`420000000007E51A`, `ovlmenu.ovl`) se ejecuta desde el arranque reteniendo permanentemente la capa `vi:m` superior (`Z = max_z`) en todos los `ViLayerStack`s (`0, 1, 2, 3, 4, 5, 6, 10`), impidiendo la visibilidad de una segunda capa gestionada `vi:m` del sysmódulo `4200000000000562` | **Resuelto en `C-33`: notificaciones USB y de arranque migradas al mismo motor nativo global de Ultrahand (`config/ultrahand/notifications/*.notify` + iconos `50×50` `.rgba`), con respaldo automático `vi:m`** |
 
 ---
 
@@ -1074,6 +1075,46 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
   - `switch/XCI Loader NX/XCI Loader NX.nro` (`665,979 B`, `MATCH=True`): `SHA256 F124FAFE414B585FA4B6EC680894B9610168C615F174B6D76FFD9D4CD8CC2184`
 - **Limpieza verificada en `D:\`:** Eliminados `D:\atmosphere\logs\dns_mitm_startup.log` y `D:\atmosphere\logs\vgc_debug.log` (`0` logs/reportes restantes en todos los directorios objetivo; `0` KIPs sueltos; configuraciones y carátulas intactas).
 - **Estado:** Compilado, verificado y desplegado en `SD_card_root/` y microSD `D:\`; listo para pruebas en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
+
+---
+
+### C-33 / E-28 — Notificaciones USB y de Arranque mediante el Motor Global de Ultrahand (Estilo *"Ultrahand is started"*) (2026-11-27 11:58)
+- **Componentes:**
+  - `src_xci_loader/sysmodule/osd_banner.h`, `src_xci_loader/sysmodule/main.c` → `SD_card_root/atmosphere/contents/4200000000000562/exefs.nsp`
+  - Iconos `50×50` RGBA8888 (`10,000 B`): `SD_card_root/config/ultrahand/assets/notifications/{VgcUsbOk,VgcUsbErr,VgcUsbEject,VgcSys}.rgba`
+- **Síntoma y evidencia de logs de Prueba 1 (`D:\atmosphere\logs\vgc_debug.log`, `193` líneas, `0` crashes/fatals/erpt):**
+  - El productor USB (`fsmitm_usb.cpp`) y el canal `vgc_usb_notify.bin` operaron al 100 % en hardware real:
+    - Etiqueta real extraída: `'NEXUS_USB'` (`KXG60ZNV 256G KIOXIA`, MBR, `exFAT`).
+    - Espacio real calculado: `Total: 238.5 GB · Usado: 128.5 GB · Libre: 110.0 GB`.
+    - Eventos `seq=1..8` (conexión y desconexión) recibidos por el sysmódulo `4200000000000562` en `~70 ms`, sin duplicados y descartando correctamente un rebote transitorio de conexión (`id=1342308352` con fallo de SCSI INQUIRY).
+  - Sin embargo, el usuario no veía ninguna notificación en pantalla (ni `SYSMODULO XCI LOADER OK` ni los avisos USB).
+- **Causa raíz confirmada por desensamblado de `D:\switch\.overlays\ovlmenu.ovl` (`Ultrahand 2.5.4`):**
+  - En la consola estaba activo Ultrahand `2.5.4` (`420000000007E51A` con `boot2.flag`, `notifications=true`, `switch_2_style=true`, `D:\config\ultrahand\flags\NOTIFICATIONS.flag`).
+  - Al iniciar (`0x4e0e8..0x4e264` en `ovlmenu.ovl`), Ultrahand crea y retiene de forma permanente su capa gestionada `vi:m` a `Z = max_z` en los 8 `ViLayerStack`s (`0, 1, 2, 3, 4, 5, 6, 10`), dejando invisible cualquier segunda capa `vi:m` creada por otro sysmódulo sobre los planos hardware limitados de `nvdisp`.
+  - A la vez, el desensamblado de `0x1b740..0x1bc1c` de `ovlmenu.ovl` confirmó el protocolo exacto de **API Notifications** de Ultrahand `2.5.4` (el mismo motor global que presenta *"Ultrahand is started"* sobre cualquier pantalla de Horizon OS): archivos JSON `sdmc:/config/ultrahand/notifications/{APP_ID}-{ID}.notify` con claves `title`, `text`, `font_size` (`8..48`), `priority`, `duration` (`500..30000 ms`), `alignment`, `split_type`, `show_time` (`"true"`/`"false"`), iconos `50×50` RGBA8888 en `sdmc:/config/ultrahand/assets/notifications/{APP_ID}.rgba`, y borrado automático tras el consumo.
+- **Solución aplicada:**
+  1. **Integración nativa con el motor de notificaciones de Ultrahand (`osd_banner.h`, `main.c`):**
+     - `osdIsUltrahandNotifyActive()` verifica en vivo que el proceso `0x420000000007E51A` esté ejecutándose (protegido por `hosversionAtLeast(5, 0, 0)`), que exista `ovlmenu.ovl`, que exista `NOTIFICATIONS.flag` y que `notifications=false` no esté desactivado en `config.ini` (sin modificar ninguna configuración del usuario).
+     - `osdUltrahandSend()` escribe archivos JSON escapados de forma atómica (`.tmp` → `rename()` → `.notify` con hasta 8 reintentos) y despacha instantáneamente sin bloquear el bucle principal del sysmódulo:
+       - **USB exFAT/NTFS conectado:** `VgcUsbOk` · Título `"USB conectado (exFAT|NTFS)"` · Texto `"<Nombre> | Total: X GB | Usado: Y GB | Libre: Z GB"` (`5500 ms`).
+       - **USB formato incompatible / error de acceso:** `VgcUsbErr` · Título `"USB no compatible (<FMT>)"` / `"Error de acceso USB (<FMT>)"` · Texto `"<Nombre> - Formato no compatible. Usa exFAT o NTFS."` (`6000 ms`).
+       - **USB desconectado:** `VgcUsbEject` · Título `"USB desconectado"` · Texto `"<Nombre> - Dispositivo desconectado."` (`4000 ms`).
+       - **Arranque / Cartucho XCI:** `VgcSys` · `"SYSMODULO XCI LOADER OK"` (esperando hasta `3.5 s`–`6.5 s` si Ultrahand está en `boot2` para aparecer limpiamente tras *"Ultrahand is started"*).
+     - `osdUltrahandEnsureIcons()` genera automáticamente los 4 iconos `50×50` RGBA8888 si faltan (y se pre-despliegan además en `SD_card_root/` y `D:\`); `osdUltrahandCleanupTempFiles()` limpia únicamente `Vgc*.tmp` huérfanos al arranque.
+     - Si Ultrahand no está activo o sus notificaciones API están desactivadas, el sysmódulo recurre automáticamente al respaldo directo `osdShowNotificationDirectVi()` (ahora con trazas completas de `Result` en `vgc_debug.log`).
+- **Verificación automatizada realizada:**
+  - Compilación limpia (`-Wall -Wextra`, `0` errores, `0` warnings) de `vgc_sysmodule.elf` (`INNER_HEAP_SIZE = 896 KB`, símbolos `hosversionSet`, `setsysGetFirmwareVersion`, `osdUltrahandSend`, `osdShowNotification`, `pollUsbNotifyFile` verificados).
+  - Validación con `json.loads()` de los 7 escenarios de notificación contra las reglas exactas de `ovlmenu.ovl 2.5.4` y generación verificada de los 4 iconos `50×50` (`10,000 B` cada uno).
+- **Binarios y recursos verificados bit a bit (SHA-256 100 % coincidente entre `SD_card_root/` y `D:\`):**
+  - `atmosphere/contents/4200000000000562/exefs.nsp` (`155,139 B`): `SHA256 2573CDF70A14D22892A75A866138A8718C6EBA73EB7180A584A6A55F9EAC01E5`
+  - `config/ultrahand/assets/notifications/VgcUsbOk.rgba` (`10,000 B`): `SHA256 6DBF4B70859ACA86FFC1687AB3423349CEA1646F91B0E2B5005B5A7F10C9B2F4`
+  - `config/ultrahand/assets/notifications/VgcUsbErr.rgba` (`10,000 B`): `SHA256 FD284F510B7419F9465B573CE1341FD96270B6687D2E5AA761DB864DB5847A63`
+  - `config/ultrahand/assets/notifications/VgcUsbEject.rgba` (`10,000 B`): `SHA256 B3CBC85FE04621088F35A45025AA752CDDD17FF7F8EDD13A5E97126C28382DDF`
+  - `config/ultrahand/assets/notifications/VgcSys.rgba` (`10,000 B`): `SHA256 182D7F95DF69E1AC7ACE1836485D8E1BC0B7B608B029997440ABC9DABE7FA317`
+  - `atmosphere/package3` (`8,388,608 B`, sin cambios respecto a C-32): `SHA256 187F153D755CE358936EB52B687626A105F3E5366D913715309A49622F9F9ED7`
+  - `switch/XCI Loader NX/XCI Loader NX.nro` (`665,979 B`, sin cambios respecto a C-32): `SHA256 F124FAFE414B585FA4B6EC680894B9610168C615F174B6D76FFD9D4CD8CC2184`
+- **Limpieza verificada en `D:\`:** Eliminados únicamente `D:\atmosphere\logs\dns_mitm_startup.log` y `D:\atmosphere\logs\vgc_debug.log` (`0` logs/reportes restantes en todos los directorios objetivo; `0` KIPs sueltos en `D:\atmosphere\kips\`; configuraciones de CardsNX, SwitchU y Ultrahand intactas).
+- **Estado:** Compilado, verificado y desplegado en `SD_card_root/` y microSD `D:\`; listo para validación en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2` + `Ultrahand 2.5.4`).
 
 
 
