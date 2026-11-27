@@ -953,7 +953,7 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
      - `SD_card_root/switch/NXToggle/NXToggle.nro` (`10,237,893 B`): `SHA256 6EB3D4AEA422F2AF3CE9133D3E754E2566024B89B5F18782C61B6CDC1C53B064`
      - `SD_card_root/switch/CardsNX/CardsNX.nro` (`13,440,974 B`): `SHA256 FCC315812B38E2030E6A7196E58F629929D9C7D478E6E8DCF8FE654D1BE98ED9`
      - `SD_card_root/switch/Homebrew-Manager/Homebrew Manager.nro` (`10,159,386 B`): `SHA256 B60D51F63363A4BE24BCBED5B07A13BBEF581E8E9D92F7800DC0A62EE0464018`
-- **Estado:** Compilado sin errores y desplegado en `SD_card_root/` (`F:\` no estaba montada al finalizar); pendiente de copiar a la microSD y validar en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
+- **Estado:** Compilado sin errores, desplegado en `SD_card_root/` y sincronizado en la microSD (`D:\`) con verificación SHA-256 100% coincidente (incluyendo `package3`, sysmódulo `4200000000000562` con `boot2.flag` y `system_settings.ini`); pendiente de validación en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
 
 
 
