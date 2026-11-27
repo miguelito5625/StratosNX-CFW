@@ -37,6 +37,8 @@ typedef enum {
     SLOT_ANIM_INSERT_REVERT,
     SLOT_ANIM_EJECTING,
     SLOT_ANIM_ERROR_MODAL,
+    SLOT_ANIM_MOVE_CONFIRM_MODAL,
+    SLOT_ANIM_MOVE_CONFIRM_OUT,
     SLOT_ANIM_TRANSFER_MODAL,
     SLOT_ANIM_TRANSFER_MODAL_OUT
 } SlotAnimPhase;
@@ -622,6 +624,32 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        /* En ventana de confirmacion de movimiento: [A] Confirmar / [B] Cancelar o toque */
+        bool confirm_move_ok = false;
+        if (slot_phase == SLOT_ANIM_MOVE_CONFIRM_MODAL) {
+            bool tap_ok = false, tap_no = false;
+            HidTouchScreenState cf_touch;
+            if (hidGetTouchScreenStates(&cf_touch, 1) > 0 && cf_touch.count > 0) {
+                if (!prev_touched) {
+                    int dummy_idx = -1;
+                    VgcV2HitAction h = vgcV2HitTest(&renderer, &catalog, &ui,
+                                                    (int)cf_touch.touches[0].x, (int)cf_touch.touches[0].y,
+                                                    &dummy_idx);
+                    if (h == VGC_V2_HIT_CONFIRM_OK)     tap_ok = true;
+                    if (h == VGC_V2_HIT_CONFIRM_CANCEL) tap_no = true;
+                }
+                prev_touched = true;
+            } else {
+                prev_touched = false;
+            }
+            if ((rawDown & HidNpadButton_B) || tap_no) {
+                slot_phase  = SLOT_ANIM_MOVE_CONFIRM_OUT;
+                slot_anim_t = 0.0f;
+            } else if ((rawDown & HidNpadButton_A) || tap_ok) {
+                confirm_move_ok = true;
+            }
+        }
+
         /* En ventana de transferencia activa: escuchar [B] Cancelar y toque sobre boton Cancelar */
         if (slot_phase == SLOT_ANIM_TRANSFER_MODAL) {
             bool cancel_tap = false;
@@ -829,10 +857,32 @@ int main(int argc, char *argv[]) {
             syncMountedSelectionFlags(&catalog, &ui);
         }
 
-        /* Accion [Y] Mover: validaciones previas obligatorias + transferencia segura en hilo secundario */
+        /* Accion [Y] Mover: abrir primero ventana de confirmacion simplificada */
         if (trigger_move && slot_phase == SLOT_ANIM_IDLE &&
             ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
             int real_idx = ui.filtered_indices[ui.selected_idx];
+            if (real_idx >= 0 && real_idx < catalog.count) {
+                const VgcV2GameEntry *sel = &catalog.games[real_idx];
+                ui.anim_pos               = (float)ui.selected_idx;
+                ui.overlay_msg            = NULL;
+                ui.overlay_is_err         = false;
+                overlay_timer             = 0.0f;
+                ui.confirm_modal_active   = true;
+                ui.confirm_modal_alpha    = 0.0f;
+                ui.confirm_modal_time     = 0.0f;
+                ui.confirm_modal_game_idx = real_idx;
+                ui.confirm_sd_to_usb      = !sel->is_usb;
+                snprintf(ui.confirm_modal_title, sizeof(ui.confirm_modal_title), "%s", sel->title_name);
+                slot_phase                = SLOT_ANIM_MOVE_CONFIRM_MODAL;
+                slot_anim_t               = 0.0f;
+            }
+        }
+
+        /* Tras confirmar [A] en la ventana de confirmacion: ejecutar validaciones previas e iniciar "Moviendo..." */
+        if (confirm_move_ok && slot_phase == SLOT_ANIM_MOVE_CONFIRM_MODAL) {
+            int real_idx = ui.confirm_modal_game_idx;
+            ui.confirm_modal_active = false;
+            ui.confirm_modal_alpha  = 0.0f;
             if (real_idx >= 0 && real_idx < catalog.count) {
                 const VgcV2GameEntry *sel = &catalog.games[real_idx];
                 VgcV2MovePlan plan;
@@ -843,11 +893,6 @@ int main(int argc, char *argv[]) {
                     ui.usb_connected = vgcV2CanAccessUsb(&catalog);
                     showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer, err_title, err_msg);
                 } else {
-                    ui.anim_pos = (float)ui.selected_idx;
-                    ui.overlay_msg        = NULL;
-                    ui.overlay_is_err     = false;
-                    overlay_timer         = 0.0f;
-
                     if (!startMoveThread(&move_thread, &move_thread_active, &move_job, &plan)) {
                         showErrorModal(&ui, &slot_phase, &slot_anim_t, &overlay_timer,
                                        "Error al iniciar transferencia",
@@ -868,6 +913,8 @@ int main(int argc, char *argv[]) {
                         slot_anim_t                = 0.0f;
                     }
                 }
+            } else {
+                slot_phase = SLOT_ANIM_IDLE;
             }
         }
 
@@ -1003,6 +1050,21 @@ int main(int argc, char *argv[]) {
                 ui.overlay_is_err = false;
                 overlay_timer     = 0.0f;
                 vgcV2ReturnToHomeOnly();
+            }
+        } else if (slot_phase == SLOT_ANIM_MOVE_CONFIRM_MODAL) {
+            ui.confirm_modal_time += dt;
+            float fade_in = ui.confirm_modal_time / 0.20f;
+            ui.confirm_modal_alpha = easeOutCubic(fade_in);
+        } else if (slot_phase == SLOT_ANIM_MOVE_CONFIRM_OUT) {
+            ui.confirm_modal_time += dt;
+            slot_anim_t += dt / 0.18f;
+            if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
+            ui.confirm_modal_alpha = 1.0f - easeOutCubic(slot_anim_t);
+            if (slot_anim_t >= 1.0f) {
+                ui.confirm_modal_active = false;
+                ui.confirm_modal_alpha  = 0.0f;
+                slot_phase              = SLOT_ANIM_IDLE;
+                slot_anim_t             = 0.0f;
             }
         } else if (slot_phase == SLOT_ANIM_TRANSFER_MODAL) {
             ui.transfer_modal_time += dt;

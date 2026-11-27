@@ -228,6 +228,8 @@ bool vgcV2ReadMountedState(VgcV2MountedState *out_state) {
     return (rb == sizeof(VgcV2MountedState) && out_state->magic == 0x5647434D);
 }
 
+static bool isPosixDeviceRegistered(const char *path);
+
 static bool isValidAppTitleId(uint64_t tid);
 
 bool vgcV2IsGameMounted(const VgcV2GameEntry *g, uint64_t mounted_tid, const char *mounted_path) {
@@ -437,15 +439,62 @@ static void addUniqueDlcId(uint64_t *arr, uint32_t *cnt, uint32_t cap, uint64_t 
     }
     (*cnt)++;
 }
+
+static uint64_t sumInstalledContentMetaSize(NcmContentMetaDatabase *db, const NcmContentMetaKey *key) {
+    if (!db || !key) return 0;
+    NcmContentInfo infos[16];
+    s32 written = 0;
+    if (R_FAILED(ncmContentMetaDatabaseListContentInfo(db, &written, infos, 16, key, 0)) || written <= 0) {
+        return 0;
+    }
+    uint64_t sum = 0;
+    for (s32 i = 0; i < written; i++) {
+        u64 sz = 0;
+        ncmContentInfoSizeToU64(&infos[i], &sz);
+        if (sum <= UINT64_MAX - sz) sum += sz;
+    }
+    return sum;
+}
 #endif
 
-/* Enriquece cada juego del catalogo con su version de actualizacion efectiva y estado de DLC instalados */
+/* Calcula via stat() el tamano exacto del archivo XCI (o suma de partes .xc0/.xc1/... en FAT32) */
+static uint64_t computeExactOnDiskFileSize(const VgcV2GameEntry *g) {
+    if (!g) return 0;
+    if (!g->is_usb && g->is_split) {
+        size_t plen = strlen(g->path);
+        if (plen > 4) {
+            char prefix[512];
+            snprintf(prefix, sizeof(prefix), "%.*s", (int)(plen - 4), g->path);
+            uint64_t total = 0;
+            for (uint32_t i = 0; i < VGC_MAX_SPLIT_FILES; i++) {
+                char part_path[528];
+                snprintf(part_path, sizeof(part_path), "%s.xc%u", prefix, (unsigned)i);
+                struct stat st;
+                if (stat(part_path, &st) != 0 || st.st_size < 0) break;
+                total += (uint64_t)st.st_size;
+            }
+            if (total > 0) return total;
+        }
+    }
+    struct stat st;
+    if (g->path[0] && (!g->is_usb || isPosixDeviceRegistered(g->path)) &&
+        stat(g->path, &st) == 0 && st.st_size > 0) {
+        return (uint64_t)st.st_size;
+    }
+    return g->size_bytes;
+}
+
+/* Enriquece cada juego del catalogo con su version de actualizacion efectiva, DLC y tamano total en disco */
 static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
     if (!cat || cat->count <= 0) return;
 
     for (int i = 0; i < cat->count; i++) {
         VgcV2GameEntry *g = &cat->games[i];
         formatCleanVersionTag(g->update_version, sizeof(g->update_version), g->version);
+        g->display_total_bytes = computeExactOnDiskFileSize(g);
+        if (g->size_bytes == 0 && g->display_total_bytes > 0) {
+            g->size_bytes = g->display_total_bytes;
+        }
         /* Preservar has_installed_update / has_dlc / dlc_count si ya provienen de un Super-XCI */
     }
 
@@ -527,6 +576,12 @@ static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
                                 best_patch_valid[gi] = true;
                                 best_patch_ver[gi]   = meta_keys[k].key.version;
                                 cat->games[gi].has_installed_update = true;
+                                if (!cat->games[gi].is_usb && storages[si] == NcmStorageId_SdCard) {
+                                    uint64_t extra_sz = sumInstalledContentMetaSize(&db, &meta_keys[k].key);
+                                    if (cat->games[gi].display_total_bytes <= UINT64_MAX - extra_sz) {
+                                        cat->games[gi].display_total_bytes += extra_sz;
+                                    }
+                                }
                                 if (cs_ok) {
                                     char pver[32];
                                     if (readDisplayVersionFromInstalledPatch(&db, &cs, &meta_keys[k].key,
@@ -556,7 +611,14 @@ static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
                         if (app_id == 0) app_id = meta_keys[k].key.id & ~0xFFFULL;
                         for (int gi = 0; gi < cat->count; gi++) {
                             if (base_ids[gi] == 0 || base_ids[gi] != app_id) continue;
+                            uint32_t prev_cnt = dlc_seen_cnt[gi];
                             addUniqueDlcId(dlc_seen[gi], &dlc_seen_cnt[gi], kMaxDlcPerGame, meta_keys[k].key.id);
+                            if (dlc_seen_cnt[gi] > prev_cnt && !cat->games[gi].is_usb && storages[si] == NcmStorageId_SdCard) {
+                                uint64_t extra_sz = sumInstalledContentMetaSize(&db, &meta_keys[k].key);
+                                if (cat->games[gi].display_total_bytes <= UINT64_MAX - extra_sz) {
+                                    cat->games[gi].display_total_bytes += extra_sz;
+                                }
+                            }
                         }
                     }
                 }
@@ -2568,6 +2630,7 @@ void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *p
     g->is_usb      = plan->dst_is_usb;
     g->is_split    = false;
     g->size_bytes  = plan->total_bytes;
+    g->display_total_bytes = plan->total_bytes;
     if (plan->dst_is_usb) {
         g->usb_fs_type = plan->dst_usb_fs_type;
         snprintf(g->usb_vol_label, sizeof(g->usb_vol_label), "%s", plan->dst_usb_vol_label);

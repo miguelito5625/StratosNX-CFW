@@ -51,6 +51,7 @@ typedef struct {
     char      update_version[32];   /* Version efectiva para la pildora Update (ej. "v2.2.0") */
     char      cart_code[32];        /* Codigo impreso en el cartucho, ej. LA-H-XXXX-USA */
     uint64_t  size_bytes;
+    uint64_t  display_total_bytes;  /* Tamano total en disco (XCI/partes + update/DLC instalados en mismo medio) */
     uint64_t  package_id;
     uint64_t  title_id;
     uint32_t  partition_count;

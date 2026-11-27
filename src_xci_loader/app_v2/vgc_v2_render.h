@@ -61,6 +61,7 @@ typedef struct {
     int       meta_cached_count;
     bool      meta_cached_has_dlc;
     bool      meta_cached_inserted;
+    uint64_t  meta_cached_size;
     char      meta_cached_title[256];
     char      meta_cached_ver[32];
 
@@ -193,6 +194,14 @@ typedef struct {
     char            error_modal_title[128];
     char            error_modal_msg[256];
 
+    /* Ventana flotante de confirmacion simplificada antes de mover ("[Y] Mover") */
+    bool            confirm_modal_active;
+    float           confirm_modal_alpha;    /* 0..1 entrada/salida suave */
+    float           confirm_modal_time;     /* Tiempo animado del cartucho y flecha */
+    int             confirm_modal_game_idx; /* Indice real en catalog->games[] */
+    bool            confirm_sd_to_usb;      /* true: microSD -> USB, false: USB -> microSD */
+    char            confirm_modal_title[256];
+
     /* Ventana flotante ilustrativa de transferencia (microSD <-> USB) */
     bool            transfer_modal_active;
     float           transfer_modal_alpha;    /* 0..1 desvanecimiento suave entrada/salida */
@@ -244,6 +253,8 @@ typedef enum {
     VGC_V2_HIT_BTN_MOVE,
     VGC_V2_HIT_BTN_EXIT,
     VGC_V2_HIT_TRANSFER_CANCEL,
+    VGC_V2_HIT_CONFIRM_OK,
+    VGC_V2_HIT_CONFIRM_CANCEL,
     VGC_V2_HIT_FILTER_ALL,
     VGC_V2_HIT_FILTER_SD,
     VGC_V2_HIT_FILTER_USB,
