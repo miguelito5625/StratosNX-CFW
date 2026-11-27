@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Catálogo Magnet</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1f2630;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --magnet: #ef4444;
+      --magnet-hover: #dc2626;
+      --success: #22c55e;
+      --radius: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(13, 17, 23, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+    }
+
+    .header-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.2rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--magnet), #f97316);
+      display: grid;
+      place-items: center;
+      font-size: 1.1rem;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+
+    .btn:hover {
+      background: #28313e;
+      border-color: #48525e;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-magnet {
+      background: var(--magnet);
+      border-color: var(--magnet);
+      color: #fff;
+      flex: 1;
+    }
+
+    .btn-magnet:hover {
+      background: var(--magnet-hover);
+      border-color: var(--magnet-hover);
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 0.82rem;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Toolbar */
+    .toolbar {
+      max-width: 1400px;
+      margin: 18px auto 0;
+      padding: 0 24px;
+      display: none;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .toolbar.visible {
+      display: flex;
+    }
+
+    .search-box {
+      flex: 1;
+      min-width: 240px;
+      position: relative;
+    }
+
+    .search-box input {
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+    }
+
+    .search-box input:focus {
+      border-color: var(--accent);
+    }
+
+    select {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.9rem;
+      outline: none;
+      cursor: pointer;
+    }
+
+    select:focus {
+      border-color: var(--accent);
+    }
+
+    .stats {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-left: auto;
+    }
+
+    /* Main container */
+    main {
+      max-width: 1400px;
+      margin: 20px auto 40px;
+      padding: 0 24px;
+    }
+
+    /* Empty / Dropzone state */
+    .empty-state {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 64px 24px;
+      text-align: center;
+      margin-top: 24px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .empty-state.dragover {
+      border-color: var(--accent);
+      background: rgba(59, 130, 246, 0.08);
+    }
+
+    .empty-state h2 {
+      font-size: 1.4rem;
+      margin-bottom: 10px;
+    }
+
+    .empty-state p {
+      color: var(--muted);
+      max-width: 520px;
+      margin: 0 auto 22px;
+      font-size: 0.95rem;
+    }
+
+    /* Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+
+    .card:hover {
+      border-color: #4b5563;
+      transform: translateY(-2px);
+    }
+
+    .card-cover {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: var(--surface-2);
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .card-cover img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .cover-fallback {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+      padding: 12px;
+      text-align: center;
+    }
+
+    .badge-type {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(13, 17, 23, 0.85);
+      border: 1px solid var(--border);
+      color: #fff;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    .badge-size {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(13, 17, 23, 0.85);
+      border: 1px solid var(--border);
+      color: #e6edf3;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    .card-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+    }
+
+    .card-title {
+      font-size: 1rem;
+      font-weight: 600;
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .card-title:hover {
+      color: var(--accent);
+    }
+
+    .card-meta {
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+    }
+
+    .card-desc {
+      font-size: 0.84rem;
+      color: #b1bac4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-top: 2px;
+    }
+
+    .card-actions {
+      margin-top: auto;
+      padding-top: 10px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* Pagination */
+    .pagination {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 10px;
+      margin-top: 28px;
+      flex-wrap: wrap;
+    }
+
+    .page-info {
+      font-size: 0.9rem;
+      color: var(--muted);
+      padding: 0 8px;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.75);
+      z-index: 100;
+      display: none;
+      place-items: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: grid;
+    }
+
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      max-width: 780px;
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 22px;
+      position: relative;
+    }
+
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 14px;
+    }
+
+    .modal-title {
+      font-size: 1.25rem;
+      font-weight: 700;
+    }
+
+    .modal-close {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1.1rem;
+      flex-shrink: 0;
+    }
+
+    .modal-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+      background: var(--surface-2);
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      font-size: 0.85rem;
+    }
+
+    .modal-meta-grid div span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.76rem;
+    }
+
+    .modal-desc {
+      white-space: pre-line;
+      font-size: 0.9rem;
+      color: #c9d1d9;
+      margin-bottom: 16px;
+    }
+
+    .modal-screenshots {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .modal-screenshots img {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    .modal-footer {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      z-index: 200;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    #fileInput {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon">🧲</div>
+        <span>Catálogo Magnet</span>
+      </div>
+      <div class="header-actions">
+        <input type="file" id="fileInput" accept=".json,application/json" />
+        <button type="button" class="btn btn-primary" id="btnLoadJson">
+          📂 Cargar JSON
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <section class="toolbar" id="toolbar">
+    <div class="search-box">
+      <input type="search" id="searchInput" placeholder="Buscar por título, Title ID, género o desarrollador..." />
+    </div>
+    <select id="typeFilter" title="Filtrar por tipo">
+      <option value="all">Todos los tipos</option>
+    </select>
+    <select id="sortSelect" title="Ordenar por">
+      <option value="default">Orden original</option>
+      <option value="date_desc">Más recientes</option>
+      <option value="size_desc">Mayor tamaño</option>
+      <option value="size_asc">Menor tamaño</option>
+      <option value="title_asc">Título (A-Z)</option>
+    </select>
+    <div class="stats" id="statsLabel">0 registros</div>
+  </section>
+
+  <main>
+    <div class="empty-state" id="emptyState">
+      <h2>Carga tu archivo JSON del catálogo</h2>
+      <p>
+        Haz clic en <strong>Cargar JSON</strong> y selecciona <code>catalog.json</code> (o arrastra el archivo aquí) para explorar los registros y abrir sus enlaces Magnet en tu cliente torrent compatible.
+      </p>
+      <button type="button" class="btn btn-primary" id="btnLoadJsonEmpty">
+        📂 Seleccionar catalog.json
+      </button>
+    </div>
+
+    <div class="grid" id="catalogGrid"></div>
+    <div class="pagination" id="pagination"></div>
+  </main>
+
+  <div class="modal-backdrop" id="detailModal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modalTitle"></h3>
+        <button type="button" class="modal-close" id="modalClose" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-meta-grid" id="modalMeta"></div>
+      <p class="modal-desc" id="modalDesc"></p>
+      <div class="modal-screenshots" id="modalScreens"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const PAGE_SIZE = 24;
+
+    let allItems = [];
+    let filteredItems = [];
+    let currentPage = 1;
+    let searchTimer = null;
+
+    const fileInput = document.getElementById('fileInput');
+    const btnLoadJson = document.getElementById('btnLoadJson');
+    const btnLoadJsonEmpty = document.getElementById('btnLoadJsonEmpty');
+    const emptyState = document.getElementById('emptyState');
+    const toolbar = document.getElementById('toolbar');
+    const searchInput = document.getElementById('searchInput');
+    const typeFilter = document.getElementById('typeFilter');
+    const sortSelect = document.getElementById('sortSelect');
+    const statsLabel = document.getElementById('statsLabel');
+    const catalogGrid = document.getElementById('catalogGrid');
+    const pagination = document.getElementById('pagination');
+    const detailModal = document.getElementById('detailModal');
+    const modalClose = document.getElementById('modalClose');
+    const toast = document.getElementById('toast');
+
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => toast.classList.remove('show'), 2600);
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeMagnet(url) {
+      if (typeof url === 'string' && url.trim().toLowerCase().startsWith('magnet:')) {
+        return url.trim();
+      }
+      return '';
+    }
+
+    function safeHttpUrl(url) {
+      if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
+        return url.trim();
+      }
+      return '';
+    }
+
+    function formatBytes(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n <= 0) return 'N/D';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      let val = n;
+      while (val >= 1024 && i < units.length - 1) {
+        val /= 1024;
+        i++;
+      }
+      return `${val.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+    }
+
+    function formatDate(ts) {
+      const n = Number(ts);
+      if (!Number.isFinite(n) || n <= 0) return 'N/D';
+      return new Date(n * 1000).toLocaleDateString('es-ES', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
+      });
+    }
+
+    function openFilePicker() {
+      fileInput.value = '';
+      fileInput.click();
+    }
+
+    btnLoadJson.addEventListener('click', openFilePicker);
+    btnLoadJsonEmpty.addEventListener('click', openFilePicker);
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) loadJsonFile(file);
+    });
+
+    // Drag & drop support
+    ['dragenter', 'dragover'].forEach((evt) => {
+      document.body.addEventListener(evt, (e) => {
+        e.preventDefault();
+        emptyState.classList.add('dragover');
+      });
+    });
+
+    ['dragleave', 'drop'].forEach((evt) => {
+      document.body.addEventListener(evt, (e) => {
+        e.preventDefault();
+        emptyState.classList.remove('dragover');
+      });
+    });
+
+    document.body.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) loadJsonFile(file);
+    });
+
+    async function loadJsonFile(file) {
+      try {
+        emptyState.querySelector('h2').textContent = 'Cargando catálogo...';
+        emptyState.querySelector('p').textContent = `Leyendo ${file.name} (${formatBytes(file.size)})...`;
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (!Array.isArray(data)) {
+          throw new Error('El JSON debe ser un arreglo de registros.');
+        }
+        initCatalog(data, file.name);
+      } catch (err) {
+        emptyState.querySelector('h2').textContent = 'Error al cargar el JSON';
+        emptyState.querySelector('p').textContent = err.message || 'Archivo JSON inválido.';
+        showToast('No se pudo leer el JSON');
+      }
+    }
+
+    function initCatalog(data, sourceName = 'catalog.json') {
+      allItems = data.map((item, index) => ({
+        ...item,
+        _idx: index,
+        _size: Number(item.size_bytes ?? item.size ?? 0) || 0,
+        _date: Number(item.published_date ?? item.catalog_generated_at ?? 0) || 0,
+        _type: (item.package_type || 'otro').toLowerCase(),
+        _search: [
+          item.title,
+          item.title_id,
+          item.genre,
+          item.developer,
+          item.publisher
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+      }));
+
+      // Populate package_type filter
+      const types = Array.from(new Set(allItems.map((i) => i._type))).sort();
+      typeFilter.innerHTML = '<option value="all">Todos los tipos</option>';
+      types.forEach((t) => {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t.toUpperCase();
+        typeFilter.appendChild(opt);
+      });
+
+      emptyState.style.display = 'none';
+      toolbar.classList.add('visible');
+      applyFilters();
+      showToast(`${allItems.length.toLocaleString('es-ES')} registros cargados desde ${sourceName}`);
+    }
+
+    function applyFilters() {
+      const q = searchInput.value.trim().toLowerCase();
+      const type = typeFilter.value;
+      const sort = sortSelect.value;
+
+      filteredItems = allItems.filter((item) => {
+        if (type !== 'all' && item._type !== type) return false;
+        if (q && !item._search.includes(q)) return false;
+        return true;
+      });
+
+      if (sort === 'date_desc') {
+        filteredItems.sort((a, b) => b._date - a._date);
+      } else if (sort === 'size_desc') {
+        filteredItems.sort((a, b) => b._size - a._size);
+      } else if (sort === 'size_asc') {
+        filteredItems.sort((a, b) => a._size - b._size);
+      } else if (sort === 'title_asc') {
+        filteredItems.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+      }
+
+      currentPage = 1;
+      renderPage();
+    }
+
+    function renderPage() {
+      const total = filteredItems.length;
+      const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      if (currentPage > totalPages) currentPage = totalPages;
+
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const slice = filteredItems.slice(start, start + PAGE_SIZE);
+
+      statsLabel.textContent = `${total.toLocaleString('es-ES')} de ${allItems.length.toLocaleString('es-ES')} registros`;
+
+      if (slice.length === 0) {
+        catalogGrid.innerHTML = '<p style="color: var(--muted); grid-column: 1 / -1; text-align:center; padding: 40px 0;">No se encontraron registros con ese filtro.</p>';
+        pagination.innerHTML = '';
+        return;
+      }
+
+      catalogGrid.innerHTML = slice
+        .map((item, idx) => {
+          const magnet = safeMagnet(item.magnet);
+          const cover = safeHttpUrl(item.cover);
+          const globalIdx = start + idx;
+
+          return `
+            <article class="card">
+              <div class="card-cover" data-detail="${globalIdx}">
+                ${
+                  cover
+                    ? `<img src="${escapeHtml(cover)}" alt="${escapeHtml(item.title)}" loading="lazy" onerror="this.parentElement.innerHTML='<div class=\\'cover-fallback\\'>Sin imagen</div>'" />`
+                    : `<div class="cover-fallback">Sin carátula</div>`
+                }
+                <span class="badge-type">${escapeHtml(item._type)}</span>
+                <span class="badge-size">${escapeHtml(formatBytes(item._size))}</span>
+              </div>
+              <div class="card-body">
+                <h3 class="card-title" data-detail="${globalIdx}" title="${escapeHtml(item.title)}">
+                  ${escapeHtml(item.title || 'Sin título')}
+                </h3>
+                <div class="card-meta">
+                  ${item.year ? `<span>📅 ${escapeHtml(item.year)}</span>` : ''}
+                  ${item.title_id ? `<span>🆔 ${escapeHtml(item.title_id)}</span>` : ''}
+                </div>
+                ${item.genre ? `<div class="card-meta"><span>🏷️ ${escapeHtml(item.genre)}</span></div>` : ''}
+                ${item.description ? `<p class="card-desc">${escapeHtml(item.description)}</p>` : ''}
+                <div class="card-actions">
+                  ${
+                    magnet
+                      ? `<a class="btn btn-magnet btn-sm" href="${escapeHtml(magnet)}" title="Abrir en aplicación compatible">🧲 Magnet</a>`
+                      : `<button class="btn btn-magnet btn-sm" disabled>Sin Magnet</button>`
+                  }
+                  ${
+                    magnet
+                      ? `<button type="button" class="btn btn-sm" data-copy="${globalIdx}" title="Copiar enlace magnet">📋</button>`
+                      : ''
+                  }
+                  <button type="button" class="btn btn-sm" data-detail="${globalIdx}" title="Ver detalles">ℹ️</button>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+
+      renderPagination(totalPages);
+    }
+
+    function renderPagination(totalPages) {
+      if (totalPages <= 1) {
+        pagination.innerHTML = '';
+        return;
+      }
+
+      pagination.innerHTML = `
+        <button type="button" class="btn btn-sm" id="pgFirst" ${currentPage === 1 ? 'disabled' : ''}>« Primera</button>
+        <button type="button" class="btn btn-sm" id="pgPrev" ${currentPage === 1 ? 'disabled' : ''}>‹ Anterior</button>
+        <span class="page-info">Página ${currentPage} de ${totalPages}</span>
+        <button type="button" class="btn btn-sm" id="pgNext" ${currentPage === totalPages ? 'disabled' : ''}>Siguiente ›</button>
+        <button type="button" class="btn btn-sm" id="pgLast" ${currentPage === totalPages ? 'disabled' : ''}>Última »</button>
+      `;
+
+      document.getElementById('pgFirst')?.addEventListener('click', () => goToPage(1));
+      document.getElementById('pgPrev')?.addEventListener('click', () => goToPage(currentPage - 1));
+      document.getElementById('pgNext')?.addEventListener('click', () => goToPage(currentPage + 1));
+      document.getElementById('pgLast')?.addEventListener('click', () => goToPage(totalPages));
+    }
+
+    function goToPage(page) {
+      currentPage = page;
+      renderPage();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // Event delegation for grid actions
+    catalogGrid.addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-copy]');
+      if (copyBtn) {
+        const item = filteredItems[Number(copyBtn.dataset.copy)];
+        const magnet = safeMagnet(item?.magnet);
+        if (magnet) {
+          navigator.clipboard?.writeText(magnet).then(
+            () => showToast('Enlace Magnet copiado al portapapeles'),
+            () => showToast('No se pudo copiar automáticamente')
+          );
+        }
+        return;
+      }
+
+      const detailTrigger = e.target.closest('[data-detail]');
+      if (detailTrigger) {
+        const item = filteredItems[Number(detailTrigger.dataset.detail)];
+        if (item) openModal(item);
+      }
+    });
+
+    function openModal(item) {
+      document.getElementById('modalTitle').textContent = item.title || 'Sin título';
+      document.getElementById('modalMeta').innerHTML = `
+        <div><span>Tipo</span>${escapeHtml(item._type.toUpperCase())}</div>
+        <div><span>Tamaño</span>${escapeHtml(formatBytes(item._size))}</div>
+        <div><span>Fecha</span>${escapeHtml(formatDate(item._date))}</div>
+        <div><span>Año</span>${escapeHtml(item.year || 'N/D')}</div>
+        <div><span>Title ID</span>${escapeHtml(item.title_id || 'N/D')}</div>
+        <div><span>Desarrollador</span>${escapeHtml(item.developer || 'N/D')}</div>
+        <div><span>Publisher</span>${escapeHtml(item.publisher || 'N/D')}</div>
+        <div><span>Género</span>${escapeHtml(item.genre || 'N/D')}</div>
+      `;
+
+      document.getElementById('modalDesc').textContent = item.description || 'Sin descripción.';
+
+      const screensEl = document.getElementById('modalScreens');
+      const screens = Array.isArray(item.screenshots) ? item.screenshots.map(safeHttpUrl).filter(Boolean) : [];
+      screensEl.innerHTML = screens
+        .slice(0, 6)
+        .map((src) => `<img src="${escapeHtml(src)}" alt="Screenshot" loading="lazy" />`)
+        .join('');
+
+      const magnet = safeMagnet(item.magnet);
+      const topicUrl = safeHttpUrl(item.url);
+      const footer = document.getElementById('modalFooter');
+      footer.innerHTML = `
+        ${
+          magnet
+            ? `<a class="btn btn-magnet" href="${escapeHtml(magnet)}">🧲 Abrir Magnet en App</a>`
+            : ''
+        }
+        ${
+          magnet
+            ? `<button type="button" class="btn" id="modalCopyBtn">📋 Copiar Magnet</button>`
+            : ''
+        }
+        ${
+          topicUrl
+            ? `<a class="btn" href="${escapeHtml(topicUrl)}" target="_blank" rel="noopener noreferrer">🔗 Ver publicación</a>`
+            : ''
+        }
+      `;
+
+      document.getElementById('modalCopyBtn')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(magnet).then(
+          () => showToast('Enlace Magnet copiado al portapapeles'),
+          () => showToast('No se pudo copiar automáticamente')
+        );
+      });
+
+      detailModal.classList.add('open');
+    }
+
+    modalClose.addEventListener('click', () => detailModal.classList.remove('open'));
+    detailModal.addEventListener('click', (e) => {
+      if (e.target === detailModal) detailModal.classList.remove('open');
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') detailModal.classList.remove('open');
+    });
+
+    searchInput.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(applyFilters, 200);
+    });
+    typeFilter.addEventListener('change', applyFilters);
+    sortSelect.addEventListener('change', applyFilters);
+
+    // Optional: if served over HTTP/HTTPS, try auto-loading ./catalog.json
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      fetch('./catalog.json')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (Array.isArray(data)) initCatalog(data, 'catalog.json');
+        })
+        .catch(() => {});
+    }
+  </script>
+</body>
+</html>
