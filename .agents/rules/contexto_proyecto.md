@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y regla obligatoria de registro de cambios, errores y soluciones en HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md.
+description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y reglas técnicas críticas.
 ---
 
 # Contexto del Proyecto: StarDust CFW Pack — XCI Loader (Virtual GameCard)
@@ -11,7 +11,6 @@ description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y regla obl
 - **MicroSD montada habitualmente en:** `D:\` (anteriormente `F:\`; verificar siempre que `D:\atmosphere\package3` exista antes de sincronizar y seguir la regla obligatoria `despliegue_microsd_y_limpieza_logs.md`).
 - **Documentación maestra:**
   - Plan técnico unificado: `PLAN_IMPLEMENTACION_XCI_LOADER.md`
-  - Historial vivo de cambios, errores y soluciones: `HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md`
 
 ## 2. Mapa de Componentes y Rutas Clave
 - **Código del sysmódulo y app Homebrew:** `src_xci_loader/`
@@ -31,19 +30,3 @@ description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y regla obl
 5. **Reenvío seguro en `fs.mitm`:** Todo comando o ruta no-VGC debe devolver `sm::mitm::ResultShouldForwardToSession()`. Nunca devolver `R_SUCCEED()` con objetos `sf::Out` nulos.
 6. **Formato XCI estricto:** `PackageId` (`0x110`) son **8 bytes**; `ValidDataEndAddress` (`0x118`) son **4 bytes**; `RomSize` (`0x10D`): `0xFA=1GB, 0xF8=2GB, 0xF0=4GB, 0xE0=8GB, 0xE1=16GB, 0xE2=32GB`. Validar siempre límites HFS0 y usar `fseeko`/`ftello`.
 7. **Compilación en Windows:** Añadir `C:\devkitPro\devkitA64\bin;C:\devkitPro\tools\bin;C:\devkitPro\msys2\usr\bin;C:\Program Files\Git\usr\bin` a `$env:PATH` al compilar `ams_mitm` o `src_xci_loader`.
-
-## 4. REGLA OBLIGATORIA: Registro Continuo en `HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md`
-**Alcance estricto del historial:** En `HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md` **SOLO** debes guardar cambios, errores y soluciones relacionados con **Atmosphère** (`package3`, `ams_mitm.kip`, `sm.kip`, `ncm.kip`, `loader.kip`, `libstratosphere`, archivos `.ini` del CFW) y **todo lo necesario para lograr cargar y ejecutar archivos `.xci` sin instalarlos** (sysmódulo `4200000000000562`, `vgc_core`/`vgc_debug`, `xci_loader.nro` / `xci_loader_v2.nro` y scripts de empaquetado/despliegue del CFW).
-- **NO registrar** en `HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md`:
-  - Herramientas externas de PC ni temas ajenos al CFW/cargador (por ejemplo, `NSCB_XCI_Merger`, descarga/configuración de utilidades de fusión de XCI/NSP en PC, gestión de claves externas u otros temas no relacionados).
-  - **Cambios visuales o estéticos de las apps Homebrew v1 y v2 (`xci_loader.nro` / `xci_loader_v2.nro`)**, tales como nombres mostrados en `hbmenu` (NACP), carátulas/iconos, estilos gráficos, colores, tipografías, etiquetas/píldoras, animaciones o ajustes de interfaz (UI) que no alteren la lógica de carga/montaje de `.xci`.
-
-Cada vez que realices cualquiera de las siguientes acciones dentro de ese alcance:
-- Aplicar un cambio de código, configuración o empaquetado en Atmosphère o en el cargador XCI (`package3`, `ams_mitm.kip`, `sm.kip`, `ncm.kip`, `loader.kip`, `exefs.nsp`, `xci_loader.nro`, `xci_loader_v2.nro`, archivos `.ini` del CFW).
-- Analizar un error de compilación o un fallo en consola (logs `vgc_debug.log`, `fatal_reports`, `crash_reports`, `erpt_reports`, pantalla negra).
-- Implementar o validar una solución o prueba en hardware para cargar/ejecutar `.xci` sin instalación.
-
-**DEBES actualizar `HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md` antes de finalizar tu respuesta**, agregando:
-1. Una nueva fila en la tabla **Resumen Rápido de Incidentes** (si hubo error/solución).
-2. Una nueva sección cronológica numerada (`C-XX` o `E-XX`) al final del archivo con: **Fecha**, **Componente**, **Síntoma / Evidencia de logs**, **Causa raíz**, **Solución aplicada** (con rutas y hashes SHA-256 si se recompilaron binarios) y **Estado**.
-3. Si el usuario pide explícitamente diagnosticar *"antes de modificar algo"*, primero reporta el diagnóstico sin editar archivos y agrega la entrada al historial en cuanto el usuario autorice aplicar los cambios.
