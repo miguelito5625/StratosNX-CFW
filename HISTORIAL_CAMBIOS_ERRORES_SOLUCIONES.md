@@ -925,6 +925,36 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
   - `SD_card_root\switch\XCI Loader NX\XCI Loader NX.nro` (`657,787 B`): `SHA256 1362C6DB8F20AA7897C68FD0F273E25A2A387551B6255F3731111094C9949082`
 - **Estado:** Compilado, verificado y desplegado vía FTP en `192.168.1.24:5000`; requiere reinicio de consola para cargar el nuevo `package3`.
 
+---
+
+### C-28 — Integración Completa de XCI Loader NX en CardsNX (HomeNX / Reemplazo de Menú HOME) y Despliegue en `SD_card_root` (2026-11-26 20:52)
+- **Componentes:**
+  - `repohomenx/projects/cards/src/vgc/` (`vgc_core.h/.c`, `vgc_debug.h/.c`, `vgc_usb_state.h`, `nanojpeg.h`, `vgc_v2_data.h/.c`)
+  - `repohomenx/projects/cards/src/XciManager.hpp/.cpp` (puente thread-safe con el motor VGC)
+  - `repohomenx/projects/cards/src/Library.hpp`, `Settings.hpp`, `CardsActivity.hpp/.cpp`, `main.cpp`, `romfs/lang.tsv`
+  - `repohomenx/projects/menu/src/main.cpp` (`__nx_fs_num_sessions = 2`, soporte de `frontend.txt = cards` también en `HomeNX.nro`)
+  - `repohomenx/projects/manager/src/ReleaseUpdater.cpp` (protección contra sobrescritura por actualizaciones upstream de HomeNX)
+  - `repohomenx/xmake.lua` y `repohomenx/packages/l/libcurl/xmake.lua`
+- **Cambios aplicados:**
+  1. **Página dedicada `XCI` (`kXci`) dentro de CardsNX (tanto como reemplazo de HOME en `switchu-menu` como en `CardsNX.nro` y `HomeNX.nro`):**
+     - Escaneo asíncrono de microSD (`/games`, `/xci`, `/`, `.xci` y splits `.xc0`/`.xc1`) + USB NTFS/exFAT (`sdmc:/atmosphere/vgc_usb_state.bin`), con lista rápida persistente (`sdmc:/config/CardsNX/xci_list.json`) para mantener arranque rápido del Menú HOME.
+     - Detección automática de hot-plug USB (~1.2 s) y avisos ante USB en FAT32 no soportado.
+     - Carátulas híbridas: soporte completo de box-art/fondos/logos de CardsNX (SteamGridDB/GameTDB/eShop vía `Title ID` real del XCI sin colisionar IDs gracias a `xciId()` `0xFE...`) con respaldo offline automático desde Control NCA / caché `VGCB`.
+     - Montaje y lanzamiento directo desde la tarjeta (`A`: monta vía sysmódulo `4200000000000562` + verificación `waitForHorizonMountComplete` en `fs.mitm`/`ncm`/`ns` y lanza el título), además de **Montar cartucho**, **Expulsar cartucho**, **Mover microSD ↔ USB exFAT** (tecla `Y` o menú `+`, copia segura `.part` + validación espacio/FAT32/colisión/cabecera `HEAD` + cancelación `B` + bloqueo de suspensión/HOME), **Filtro Todos / microSD / USB** (botón de orden, toque en píldora o menú `+`), **Re-escanear**, **Actualizar portadas XCI** y **Detalles del XCI**.
+     - Protección de integridad: nunca ofrece desinstalar títulos de consola (`nsDeleteApplicationCompletely`) en tarjetas XCI y bloquea cambio/expulsión si el juego montado está abierto.
+  2. **Entorno de compilación local en Windows (sin modificar `C:\devkitPro\devkitA64` ni `libnx`):**
+     - Inicializados los submódulos de `repohomenx` (`lib/Atmosphere-libs`, `lib/espeak-ng`, `lib/libnxtc`), instalados `xmake`, `cmake` y MSYS2 portátil con `uam`, `deko3d` y `portlibs` de Switch, y añadido override local `packages/l/libcurl/xmake.lua` para resolver `curlpp` contra `mbedtls`/`libnx`.
+  3. **Despliegue completo en `SD_card_root/` con CardsNX preactivado como HOME (`SD_card_root/config/SwitchU/frontend.txt = cards`):**
+     - `SD_card_root/atmosphere/contents/0100000000001000/exefs.nsp` (`690,323 B`): `SHA256 178CA3069E11A1ECEAE1569FFA2D9A8626EB31BFAEBF3D6AF15EFD689F4A9D6F`
+     - `SD_card_root/switch/SwitchU/bin/menu/main` (`10,951,690 B`): `SHA256 7EDB3D980F37F76A4BACDE9338EC9C7EB6F9909E778399AEFABD835BDC53BBAB`
+     - `SD_card_root/switch/SwitchU/bin/menu/main.npdm` (`964 B`): `SHA256 5D9EFE4E476B23F963F5CDE05DEE7FC591A216BDD8653FB50CAA2F17D42FB9CF`
+     - `SD_card_root/switch/SwitchU/bin/homenx-loader.nro` (`164,693 B`): `SHA256 F4CFD3C1E06CA64797D69D4757604C45DB748FEA3752CAD2B3B844F6D0ED7591`
+     - `SD_card_root/switch/HomeNX/HomeNX.nro` (`50,163,571 B`): `SHA256 32860AFB1BC654394027E3F4304BC49A45B5610D99D6986009CA28B0D6FEBB9D`
+     - `SD_card_root/switch/NXToggle/NXToggle.nro` (`10,237,893 B`): `SHA256 6EB3D4AEA422F2AF3CE9133D3E754E2566024B89B5F18782C61B6CDC1C53B064`
+     - `SD_card_root/switch/CardsNX/CardsNX.nro` (`13,440,974 B`): `SHA256 FCC315812B38E2030E6A7196E58F629929D9C7D478E6E8DCF8FE654D1BE98ED9`
+     - `SD_card_root/switch/Homebrew-Manager/Homebrew Manager.nro` (`10,159,386 B`): `SHA256 B60D51F63363A4BE24BCBED5B07A13BBEF581E8E9D92F7800DC0A62EE0464018`
+- **Estado:** Compilado sin errores y desplegado en `SD_card_root/` (`F:\` no estaba montada al finalizar); pendiente de copiar a la microSD y validar en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
+
 
 
 
