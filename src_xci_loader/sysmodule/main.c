@@ -79,9 +79,19 @@ typedef struct {
 
 typedef struct {
     uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping */
+    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping, 4 = FastMount (offsets pre-parseados) */
     char     target_path[512];      /* Ruta objetivo para comando Mount */
 } VgcCommandPacket;
+
+typedef struct {
+    uint32_t magic;                 /* 'VGCC' (0x56474343) */
+    uint32_t command;               /* 4 = FastMount */
+    char     target_path[512];      /* Ruta objetivo */
+    uint64_t secure_offset;         /* Offset absoluto particion secure */
+    uint64_t secure_size;           /* Tamano particion secure */
+    uint64_t title_id;              /* Title ID / Package ID */
+    char     title_name[128];       /* Nombre corto para banner OSD */
+} VgcFastCommandPacket;
 
 typedef struct {
     uint32_t magic;                 /* 'VGCS' (0x56474353) */
@@ -250,13 +260,54 @@ static void performCleanEjection(bool wait_for_ns_ack) {
         }
         if (got_ack) {
             vgcLog("[SYSMODULE] Expulsion confirmada por ncm/ns (ACK en %u ms). Esperando estabilizacion qlaunch...", (unsigned)waited_ms);
-            svcSleepThread(400000000ULL); /* 400 ms para InactivateContentMetaDatabase + refresco qlaunch */
+            svcSleepThread(200000000ULL); /* 200 ms para InactivateContentMetaDatabase + refresco qlaunch */
         } else {
             vgcLog("[SYSMODULE][AVISO] Sin ACK de expulsion tras %u ms; aplicando espera de estabilizacion.", (unsigned)waited_ms);
             svcSleepThread(600000000ULL); /* 600 ms */
         }
         remove(ack_path);
     }
+}
+
+static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *title_name, bool from_usb) {
+    /* Asignar handle monotonico unico por montaje (0x56474301, 0x56474302, ...) para invalidar caches en ns/ncm/lr */
+    uint32_t vhandle = g_next_vgc_handle++;
+    if (g_next_vgc_handle > 0x5647FFFFu || g_next_vgc_handle < 0x56474301u) {
+        g_next_vgc_handle = 0x56474301u;
+    }
+
+    vgcSysmoduleKeepHardwareNeutral("Publicando montaje virtual");
+
+    if (!writeMountedState(vhandle, sec_offset, sec_size, title_id, xci_path)) {
+        writeStatusFile(0, 0, 0, 0, xci_path);
+        return;
+    }
+    g_mounted = true;
+
+    /* Breve pausa (2 ciclos del watcher de 25 ms de fs.mitm) para detectar vgc_mounted.bin y senalizar a ns */
+    svcSleepThread(50000000ULL); /* 50 ms */
+
+    writeStatusFile(1, sec_offset, sec_size, title_id, xci_path);
+
+    const char *disp_name = (title_name && title_name[0]) ? title_name : xci_path;
+    vgcLog("[SYSMODULE][EXITO] Cartucho virtual montado (%s) h=0x%08X off=0x%llX sz=%llu tid=0x%016llX '%s'",
+           from_usb ? "USB" : "microSD", vhandle, (unsigned long long)sec_offset,
+           (unsigned long long)sec_size, (unsigned long long)title_id, disp_name);
+
+    osdShowBannerToast(from_usb ? "CARTUCHO XCI USB MONTADO" : "CARTUCHO XCI MONTADO OK", disp_name, 2200, NULL);
+}
+
+static void handleFastMountRequest(const char *xci_path, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *title_name) {
+    vgcLog("[SYSMODULE] Recibida peticion FastMount para: %s (off=0x%llX sz=%llu)",
+           xci_path, (unsigned long long)sec_offset, (unsigned long long)sec_size);
+
+    if (g_mounted || fileExists("sdmc:/atmosphere/vgc_mounted.bin")) {
+        vgcLog("[SYSMODULE] Desmontando cartucho virtual previo (handshake limpio con ns/ncm)...");
+        performCleanEjection(true);
+    }
+
+    bool from_usb = vgcIsUsbPath(xci_path);
+    publishMountAndConfirm(xci_path, sec_offset, sec_size, title_id, title_name, from_usb);
 }
 
 static void handleMountRequest(const char *xci_path) {
@@ -288,34 +339,10 @@ static void handleMountRequest(const char *xci_path) {
     vgcExtractMetadata(&g_vgc_ctx, &meta);
     bool from_usb = g_vgc_ctx.is_usb;
 
-    /* Asignar handle monotonico unico por montaje (0x56474301, 0x56474302, ...) para invalidar caches en ns/ncm/lr */
-    uint32_t vhandle = g_next_vgc_handle++;
-    if (g_next_vgc_handle > 0x5647FFFFu || g_next_vgc_handle < 0x56474301u) {
-        g_next_vgc_handle = 0x56474301u;
-    }
-
     /* Cerrar handle local antes de publicar montaje (fs.mitm realiza todo el streaming SD/USB) */
     vgcClose(&g_vgc_ctx);
 
-    vgcSysmoduleKeepHardwareNeutral("Publicando montaje virtual");
-
-    if (!writeMountedState(vhandle, sec_offset, sec_size, meta.title_id, xci_path)) {
-        writeStatusFile(0, 0, 0, 0, xci_path);
-        return;
-    }
-    g_mounted = true;
-
-    /* Breve pausa para que el watcher de 50 ms de fs.mitm detecte vgc_mounted.bin y senalice a ns antes de confirmar a la app */
-    svcSleepThread(150000000ULL); /* 150 ms */
-
-    writeStatusFile(1, sec_offset, sec_size, meta.title_id, xci_path);
-
-    vgcLog("[SYSMODULE][EXITO] Cartucho virtual montado con exito (%s)!", from_usb ? "USB NTFS/exFAT" : "microSD");
-    vgcLog("  Handle: 0x%08X | Secure Offset: 0x%llX | Size: %llu bytes",
-           vhandle, (unsigned long long)sec_offset, (unsigned long long)sec_size);
-    vgcLog("  Title ID: 0x%016llX | Nombre: %s", (unsigned long long)meta.title_id, meta.title_name);
-
-    osdShowBannerToast(from_usb ? "CARTUCHO XCI USB MONTADO" : "CARTUCHO XCI MONTADO OK", meta.title_name, 2200, NULL);
+    publishMountAndConfirm(xci_path, sec_offset, sec_size, meta.title_id, meta.title_name, from_usb);
 }
 
 static void handleUnmountRequest(void) {
@@ -335,13 +362,19 @@ static void pollCommandFile(void) {
     FILE *f = fopen(cmd_path, "rb");
     if (!f) return;
 
-    VgcCommandPacket pkt;
+    VgcFastCommandPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
     size_t read_bytes = fread(&pkt, 1, sizeof(pkt), f);
     fclose(f);
     remove(cmd_path);
 
-    if (read_bytes == sizeof(pkt) && pkt.magic == 0x56474343) {
-        if (pkt.command == 1) {
+    if (read_bytes >= sizeof(VgcCommandPacket) && pkt.magic == 0x56474343) {
+        pkt.target_path[sizeof(pkt.target_path) - 1] = '\0';
+        pkt.title_name[sizeof(pkt.title_name) - 1]   = '\0';
+        if (pkt.command == 4 && read_bytes == sizeof(VgcFastCommandPacket) &&
+            pkt.secure_offset >= 0x200 && pkt.secure_size >= 0x10) {
+            handleFastMountRequest(pkt.target_path, pkt.secure_offset, pkt.secure_size, pkt.title_id, pkt.title_name);
+        } else if (pkt.command == 1 || pkt.command == 4) {
             handleMountRequest(pkt.target_path);
         } else if (pkt.command == 2) {
             handleUnmountRequest();
@@ -416,7 +449,7 @@ int main(int argc, char* argv[]) {
                     qlaunch_logged = true;
                     vgcLog("[BOOT][OSD] Menu Home (qlaunch) detectado activo (PID=%llu). Esperando 3s para mostrar banner...", (unsigned long long)qlaunch_pid);
                 }
-                qlaunch_ready_ms += 50;
+                qlaunch_ready_ms += 25;
                 /* Esperar 3 segundos tras el arranque de qlaunch para que el usuario ya vea la pantalla de bloqueo / Menu Home */
                 if (qlaunch_ready_ms >= 3000) {
                     osd_attempts++;
@@ -439,7 +472,7 @@ int main(int argc, char* argv[]) {
             vgcNetLogPoll();
         }
 
-        svcSleepThread(50000000ULL); /* 50 ms */
+        svcSleepThread(25000000ULL); /* 25 ms */
     }
 
     vgcCloseLogging();

@@ -60,17 +60,27 @@ static void safeCopyString(char *dest, size_t dest_size, const char *src) {
 }
 
 static bool checkFileExists(const char *path, uint64_t *out_size) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    if (fseeko(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return false;
+    struct stat st;
+    if (stat(path, &st) == 0 && st.st_size >= 0) {
+        if (out_size) *out_size = (uint64_t)st.st_size;
+        return true;
     }
-    off_t sz = ftello(f);
-    fclose(f);
-    if (sz < 0) return false;
-    if (out_size) *out_size = (uint64_t)sz;
-    return true;
+    return false;
+}
+
+/* Lectura directa usando un FILE* ya abierto (si disponible) para evitar abrir/cerrar el XCI en cada cabecera durante vgcOpen */
+static VgcResult vgcReadWithOptionalFile(const VgcContext *ctx, FILE *open_fp, uint64_t abs_offset, void *buffer, size_t size) {
+    if (!ctx || !buffer) return VGC_ERR_INVALID_ARG;
+    if (size == 0) return VGC_OK;
+    if (abs_offset > ctx->total_xci_size || size > ctx->total_xci_size - abs_offset) {
+        return VGC_ERR_OUT_OF_BOUNDS;
+    }
+    if (open_fp && !ctx->is_usb && !ctx->is_split) {
+        if (fseeko(open_fp, (off_t)abs_offset, SEEK_SET) != 0) return VGC_ERR_IO;
+        if (fread(buffer, 1, size, open_fp) != size) return VGC_ERR_IO;
+        return VGC_OK;
+    }
+    return vgcReadAbsoluteBytes(ctx, abs_offset, buffer, size);
 }
 
 const char* vgcCardSizeIdToString(uint8_t card_size_id) {
@@ -178,16 +188,19 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
         }
     }
 
-    /* 2. Lectura y validación de la cabecera XCI ("HEAD") */
+    /* 2. Lectura y validación de la cabecera XCI ("HEAD") con un unico handle abierto en microSD */
     if (ctx->total_xci_size < 0x200) {
         vgcClose(ctx);
         return VGC_ERR_PARSE_FAILED;
     }
 
-    VgcResult res = vgcReadAbsoluteBytes(ctx, 0, &ctx->header, sizeof(VgcXciHeader));
-    if (res != VGC_OK) { vgcClose(ctx); return res; }
+    FILE *fast_fp = (!ctx->is_usb && !ctx->is_split) ? fopen(ctx->split_parts[0].path, "rb") : NULL;
+
+    VgcResult res = vgcReadWithOptionalFile(ctx, fast_fp, 0, &ctx->header, sizeof(VgcXciHeader));
+    if (res != VGC_OK) { if (fast_fp) fclose(fast_fp); vgcClose(ctx); return res; }
 
     if (ctx->header.magic != VGC_XCI_MAGIC) {
+        if (fast_fp) fclose(fast_fp);
         vgcClose(ctx);
         return VGC_ERR_INVALID_MAGIC;
     }
@@ -195,19 +208,22 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
     /* 3. Lectura y validacion estricta de la cabecera Root HFS0 (campo 0x130: PartitionFsHeaderAddress) */
     uint64_t root_hfs0_off = ctx->header.root_hfs0_offset;
     if (root_hfs0_off < 0x200 || root_hfs0_off > ctx->total_xci_size - sizeof(VgcHfs0Header)) {
+        if (fast_fp) fclose(fast_fp);
         vgcClose(ctx);
         return VGC_ERR_PARSE_FAILED;
     }
 
     VgcHfs0Header root_hfs0;
-    res = vgcReadAbsoluteBytes(ctx, root_hfs0_off, &root_hfs0, sizeof(VgcHfs0Header));
-    if (res != VGC_OK) { vgcClose(ctx); return res; }
+    res = vgcReadWithOptionalFile(ctx, fast_fp, root_hfs0_off, &root_hfs0, sizeof(VgcHfs0Header));
+    if (res != VGC_OK) { if (fast_fp) fclose(fast_fp); vgcClose(ctx); return res; }
 
     if (root_hfs0.magic != VGC_HFS0_MAGIC) {
+        if (fast_fp) fclose(fast_fp);
         vgcClose(ctx);
         return VGC_ERR_INVALID_MAGIC;
     }
     if (root_hfs0.num_files == 0 || root_hfs0.num_files > VGC_MAX_PARTITIONS || root_hfs0.string_table_size == 0 || root_hfs0.string_table_size > 1023) {
+        if (fast_fp) fclose(fast_fp);
         vgcClose(ctx);
         return VGC_ERR_PARSE_FAILED;
     }
@@ -217,27 +233,31 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
     uint64_t str_table_off = root_hfs0_off + sizeof(VgcHfs0Header) + entries_size;
     uint64_t root_data_base = str_table_off + root_hfs0.string_table_size;
     if (root_data_base > ctx->total_xci_size) {
+        if (fast_fp) fclose(fast_fp);
         vgcClose(ctx);
         return VGC_ERR_OUT_OF_BOUNDS;
     }
 
-    VgcHfs0FileEntry entries[VGC_MAX_PARTITIONS];
-    res = vgcReadAbsoluteBytes(ctx, root_hfs0_off + sizeof(VgcHfs0Header), entries, (size_t)entries_size);
-    if (res != VGC_OK) { vgcClose(ctx); return res; }
+    /* Leer entries + string_table de Root HFS0 en UNA sola lectura contigua */
+    uint8_t root_bulk[VGC_MAX_PARTITIONS * sizeof(VgcHfs0FileEntry) + 1024];
+    size_t root_bulk_sz = (size_t)entries_size + (size_t)root_hfs0.string_table_size;
+    res = vgcReadWithOptionalFile(ctx, fast_fp, root_hfs0_off + sizeof(VgcHfs0Header), root_bulk, root_bulk_sz);
+    if (res != VGC_OK) { if (fast_fp) fclose(fast_fp); vgcClose(ctx); return res; }
 
-    char str_table[1024];
+    const VgcHfs0FileEntry *entries = (const VgcHfs0FileEntry *)root_bulk;
+    char *str_table = (char *)(root_bulk + entries_size);
     size_t str_table_to_read = root_hfs0.string_table_size;
-    res = vgcReadAbsoluteBytes(ctx, str_table_off, str_table, str_table_to_read);
-    if (res != VGC_OK) { vgcClose(ctx); return res; }
     str_table[str_table_to_read] = '\0';
 
     ctx->partition_count = num_partitions;
     for (uint32_t i = 0; i < num_partitions; i++) {
         if (entries[i].string_table_offset >= str_table_to_read) {
+            if (fast_fp) fclose(fast_fp);
             vgcClose(ctx);
             return VGC_ERR_PARSE_FAILED;
         }
         if (entries[i].data_offset > ctx->total_xci_size - root_data_base) {
+            if (fast_fp) fclose(fast_fp);
             vgcClose(ctx);
             return VGC_ERR_OUT_OF_BOUNDS;
         }
@@ -251,6 +271,7 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
             if (part_size - max_avail <= 0x100000ULL) {
                 part_size = max_avail;
             } else {
+                if (fast_fp) fclose(fast_fp);
                 vgcClose(ctx);
                 return VGC_ERR_OUT_OF_BOUNDS;
             }
@@ -273,7 +294,7 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
         VgcPartitionInfo *sec_part = &ctx->partitions[ctx->secure_partition_idx];
         if (sec_part->size >= sizeof(VgcHfs0Header)) {
             VgcHfs0Header sec_hfs0;
-            res = vgcReadAbsoluteBytes(ctx, sec_part->start_offset, &sec_hfs0, sizeof(VgcHfs0Header));
+            res = vgcReadWithOptionalFile(ctx, fast_fp, sec_part->start_offset, &sec_hfs0, sizeof(VgcHfs0Header));
             if (res == VGC_OK && sec_hfs0.magic == VGC_HFS0_MAGIC && sec_hfs0.num_files > 0 && sec_hfs0.num_files <= VGC_MAX_SECURE_FILES) {
                 uint32_t sec_files = sec_hfs0.num_files;
                 uint64_t sec_entries_sz = (uint64_t)sec_files * sizeof(VgcHfs0FileEntry);
@@ -282,12 +303,13 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
 
                 if (sec_hfs0.string_table_size > 0 && sec_hfs0.string_table_size < VGC_MAX_SECURE_STRTAB &&
                     sec_data_base <= sec_part->start_offset + sec_part->size) {
-                    VgcHfs0FileEntry *sec_entries = (VgcHfs0FileEntry *)malloc((size_t)sec_entries_sz);
-                    char *sec_str = (char *)malloc((size_t)sec_hfs0.string_table_size + 1);
+                    size_t sec_bulk_sz = (size_t)sec_entries_sz + (size_t)sec_hfs0.string_table_size;
+                    uint8_t *sec_bulk = (uint8_t *)malloc(sec_bulk_sz + 1);
                     VgcFileEntryInfo *parsed_files = (VgcFileEntryInfo *)calloc(sec_files, sizeof(VgcFileEntryInfo));
-                    if (sec_entries && sec_str && parsed_files) {
-                        if (vgcReadAbsoluteBytes(ctx, sec_part->start_offset + sizeof(VgcHfs0Header), sec_entries, (size_t)sec_entries_sz) == VGC_OK &&
-                            vgcReadAbsoluteBytes(ctx, sec_str_off, sec_str, (size_t)sec_hfs0.string_table_size) == VGC_OK) {
+                    if (sec_bulk && parsed_files) {
+                        if (vgcReadWithOptionalFile(ctx, fast_fp, sec_part->start_offset + sizeof(VgcHfs0Header), sec_bulk, sec_bulk_sz) == VGC_OK) {
+                            const VgcHfs0FileEntry *sec_entries = (const VgcHfs0FileEntry *)sec_bulk;
+                            char *sec_str = (char *)(sec_bulk + sec_entries_sz);
                             size_t sec_str_sz = sec_hfs0.string_table_size;
                             sec_str[sec_str_sz] = '\0';
                             uint32_t valid_count = 0;
@@ -308,12 +330,13 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
                         }
                     }
                     free(parsed_files);
-                    free(sec_str);
-                    free(sec_entries);
+                    free(sec_bulk);
                 }
             }
         }
     }
+
+    if (fast_fp) fclose(fast_fp);
 
     ctx->virtual_handle = 0x56474301; /* Handle 'VGC\1' */
     ctx->is_mounted = true;

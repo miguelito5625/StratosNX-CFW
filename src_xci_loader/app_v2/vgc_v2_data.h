@@ -28,9 +28,19 @@ typedef struct {
 
 typedef struct {
     uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping */
+    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping, 4 = FastMount */
     char     target_path[512];
 } VgcV2CommandPacket;
+
+typedef struct {
+    uint32_t magic;                 /* 'VGCC' (0x56474343) */
+    uint32_t command;               /* 4 = FastMount */
+    char     target_path[512];
+    uint64_t secure_offset;
+    uint64_t secure_size;
+    uint64_t title_id;
+    char     title_name[128];
+} VgcV2FastCommandPacket;
 
 typedef struct {
     uint32_t magic;                 /* 'VGCS' (0x56474353) */

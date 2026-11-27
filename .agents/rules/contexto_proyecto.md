@@ -8,7 +8,7 @@ description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y regla obl
 ## 1. Objetivo y Plataforma
 - **Meta:** Cargar y montar archivos `.xci` (y splits `.xc0`/`.xc1` FAT32) desde la microSD en **StarDust CFW Pack** sin instalar los gigabytes del juego, con confirmación visual al arranque (`SYSMODULO XCI LOADER OK`) y un único log unificado (`sdmc:/atmosphere/logs/vgc_debug.log`).
 - **Consola de pruebas:** Nintendo Switch Mariko V2 (`XKW40005748132`), **Horizon OS `23.0.1`**, **Atmosphère `1.12.2-master-4e3f37038`**, `EmuMMC RAW`.
-- **MicroSD montada habitualmente en:** `F:\` (verificar siempre si está montada antes de sincronizar).
+- **MicroSD montada habitualmente en:** `D:\` (anteriormente `F:\`; verificar siempre que `D:\atmosphere\package3` exista antes de sincronizar y seguir la regla obligatoria `despliegue_microsd_y_limpieza_logs.md`).
 - **Documentación maestra:**
   - Plan técnico unificado: `PLAN_IMPLEMENTACION_XCI_LOADER.md`
   - Historial vivo de cambios, errores y soluciones: `HISTORIAL_CAMBIOS_ERRORES_SOLUCIONES.md`
@@ -21,7 +21,7 @@ description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y regla obl
   - `src_xci_loader/app/main.c` — Aplicación `xci_loader.nro` / `vgc_menu.nro`.
 - **Código de Atmosphère `fs.mitm`:** `C:\Users\exbinario\Documents\desarrollo\antigravity\nintSwitch\atmosfork\atmosphere\stratosphere\ams_mitm\source\fs_mitm\` (`fs_mitm_service.hpp/.cpp`, `fsmitm_vgc.hpp/.cpp`, `fs_shim.h/.c`).
 - **Base oficial de Atmosphère 1.12.2:** `C:\Users\exbinario\Downloads\atmosphere-1.12.2-master-4e3f37038+hbl-2.4.5+hbmenu-3.6.1\atmosphere\` (`package3`, `reboot_payload.bin`).
-- **Directorio de despliegue local:** `SD_card_root/` (sincronizar siempre con `F:\` cuando corresponda).
+- **Directorio de despliegue local:** `SD_card_root/` (sincronizar siempre con `D:\` limpiando previamente logs anteriores según `despliegue_microsd_y_limpieza_logs.md`).
 
 ## 3. Reglas Técnicas Críticas (No Romper)
 1. **Siempre inicializar `hosversionSet()` en el sysmódulo (`__appInit()`):** Llamar a `setsysInitialize()` → `setsysGetFirmwareVersion(&fw)` → `hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro))` → `setsysExit()`. Sin esto, `hosversionGet() == 0` hace que `pmdmntGetProcessId()` envíe `cmd 3` (`HookToCreateProcess`) y suspenda `qlaunch` en pantalla negra.

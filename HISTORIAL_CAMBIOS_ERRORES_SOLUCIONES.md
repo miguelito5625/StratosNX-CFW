@@ -1000,6 +1000,47 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
   - `switch/HomeNX/HomeNX.nro` (`50,171,763 B`): `SHA256 093DF7D0854FDB926B36EE7CABBE9356C8D207DA8D4A60F00799979D636166A0`
 - **Estado:** Resuelto, compilado y sincronizado en `SD_card_root/` y microSD `D:\` (verificación 100 % coincidente).
 
+---
+
+### C-31 — Optimización Integral de Velocidad de Montaje de Archivos `.xci` Grandes en `fs.mitm`, USB, `vgc_core`, Sysmódulo y Apps (2026-11-27 10:25)
+- **Componentes:**
+  - `nintSwitch/atmosfork/atmosphere/stratosphere/ams_mitm/source/fs_mitm/fsmitm_vgc.hpp`, `fsmitm_vgc.cpp`, `fs_mitm_service.cpp`, `fsmitm_usb.cpp` → `ams_mitm.kip` → `SD_card_root/atmosphere/package3`
+  - `src_xci_loader/common/vgc_core.c` y `repohomenx/projects/cards/src/vgc/vgc_core.c`
+  - `src_xci_loader/sysmodule/main.c` → `SD_card_root/atmosphere/contents/4200000000000562/exefs.nsp`
+  - `src_xci_loader/app/main.c` → `SD_card_root/switch/xci_loader/xci_loader.nro`
+  - `src_xci_loader/app_v2/vgc_v2_data.h`, `vgc_v2_data.c` → `SD_card_root/switch/XCI Loader NX/XCI Loader NX.nro`
+  - `repohomenx/projects/cards/src/vgc/vgc_v2_data.h`, `vgc_v2_data.c` → `SD_card_root/switch/SwitchU/bin/menu/main`, `SD_card_root/switch/CardsNX/CardsNX.nro`, `SD_card_root/switch/SwitchU/bin/cardsnx.nro`, `SD_card_root/switch/HomeNX/HomeNX.nro`
+- **Diagnóstico con evidencia de logs reales (`D:\atmosphere\logs\vgc_debug.log`, `191,705 B`, `1,541` líneas):**
+  - En *Mario Strikers* (`11.58 s` de montaje total): **`7.97 s`** (`~69 %`) correspondían al pre-cacheo obsoleto `vgcCacheMetadataNcas()` copiando `~43 MB` (13 NCAs incluidos manuales) de USB a microSD en bloques de `64 KB` con `fopen/fclose` por iteración — completamente innecesario desde que `fs.mitm` descifra y sirve los NCAs directo desde el XCI —, y otros **`2.50 s`** (`~22 %`) se desperdiciaban en el timeout de respaldo de `waitForHorizonMountComplete()` (`NCM listo hace >=2.5 s sin entrada NS GameCard; continuando.`) porque en HOS `23.0.1` `nsListApplicationContentMetaStatus` no devuelve `NcmStorageId_GameCard` para títulos solo de cartucho.
+  - En *Tony Hawk 1+2* (`4.50 s` totales): `0.93 s` en `vgcCacheMetadataNcas()`, `~0.8 s` en montaje real de HOS penalizado por flushes síncronos en SD (`198` líneas de traza GCFS, `166` líneas `NCA Reader OK`, `124` líneas `IDeviceOperator 200/202`, `40` líneas `ShouldMitm`), relecturas repetidas de `vgc_mounted.bin` y HFS0 en cada IPC, apertura individual de `FsFile` por NCA en `EnsureMountedXciNcaIndexLocked` y lectura clúster-a-clúster de la tabla FAT exFAT en USB (`4 B`/clúster), más `2.50 s` en el timeout NS.
+- **Optimizaciones aplicadas:**
+  1. **Eliminación de `vgcCacheMetadataNcas()` en la ruta de montaje (`app/main.c`, `app_v2/vgc_v2_data.c`, `repohomenx/.../vgc_v2_data.c`):** se suprimió la copia masiva previa de NCAs hacia `vgc_cache/` (manteniendo `fs.mitm` sirviendo los NCAs directamente desde microSD/USB).
+  2. **Protocolo rápido `VgcFastCommandPacket` (`command == 4`) + reducción de esperas (`sysmodule/main.c` y todas las apps):**
+     - Las apps envían `secure_offset`, `secure_size`, `title_id` y `title_name` ya parseados al sysmódulo (`handleFastMountRequest()`), evitando un segundo `vgcOpen()` redundante en el sysmódulo (con retrocompatibilidad total para `command == 1`).
+     - Polling principal del sysmódulo `50 ms → 25 ms`, espera post-ACK `400 ms → 200 ms`, estabilización post-`writeMountedState` `150 ms → 50 ms`, reintentos de comando `15 ms` y polling de `vgc_status.bin` `25 ms`.
+     - En `waitForHorizonMountComplete()`: polling `100 ms → 40 ms`; tras confirmar `ncm`, verifica `nsListApplicationContentMetaStatus` y confirma vía `nsListApplicationRecord` tras `>= 240 ms` (en vez de esperar el timeout fijo de `2.5 s`), reduciendo además el margen final `250 ms → 80 ms`.
+  3. **Cachés en RAM en `fs.mitm` (`fsmitm_vgc.hpp/.cpp`):**
+     - **`MountedState` en RAM** (`g_mounted_state_lock`, actualizado por `VgcEventWatcherThreadFunc` cada `25 ms` e invalidado en cambios/hot-unplug USB), eliminando lecturas SD de `vgc_mounted.bin` en cada comando IPC.
+     - **`XciMetaCache` unificada en RAM** (poblada con **1 sola apertura** por XCI): cachea `header_0x200`, `cert_0x200` (`0x7000`), particiones Root HFS0 y tabla Secure HFS0 (entries + strtab en 1 lectura contigua) usada por `FindXciPartition`, `FindFileInHfs0Partition`, `TryResolveSealedTitleKeyFromMountedXci`, `ComputeUniqueVgcDeviceId` e `IDeviceOperator 206/211/221/222`.
+     - **Indexado de NCAs con 1 sola apertura (`EnsureMountedXciNcaIndexLocked`):** recorre los `.nca` cacheados en `g_xci_meta` sobre un único `FsFile` (o archivo USB cacheado) leyendo `0xC00 B` por NCA de una sola vez en `NcaHeaderSliceStorage` (eliminando hasta ~198 pares `OpenSdFile`/close en Super-XCI grandes como *Smash Ultimate*).
+  4. **Motor USB exFAT y `vgc_core.c` (`fsmitm_usb.cpp`, `vgc_core.c`):**
+     - Caché de archivos abiertos USB ampliada de `4` a `24` ranuras (`OpenFileCacheSlots = 24`) e invalidación de caché `MountedState` en `CloseDeviceLocked`.
+     - `ExFatBuildExtentsLocked` ahora lee la tabla FAT en ventanas de **`64 KB`** (`FatWinBytes = 0x10000`) en lugar de 4 bytes por clúster.
+     - En `vgc_core.c`: `checkFileExists` migrado a `stat()`, `vgcOpen()` reutiliza 1 único `FILE*` y lee `entries + string_table` HFS0 en una lectura contigua.
+  5. **Reducción de flushes síncronos de log en `fs.mitm` (`fsmitm_vgc.cpp`, `fs_mitm_service.cpp`):**
+     - `trace_mode = 0` en `OpenGameCardFileSystem` (manteniendo intacto `VgcVirtualDomainFileSystem` y los IDs virtuales altos `0x3800..0x3FFF` de `E-23`).
+     - Deduplicación de logs repetidos de `IDeviceOperator 200/202`, eliminación de logs internos duplicados de éxito en `Reader`/`MountFS`/`OpenDataStorage` (conservando todos los errores, advertencias y eventos clave) y resumen de `DumpShouldMitmQueries()` en 1 sola línea.
+- **Binarios recompilados (0 errores), empaquetados desde `package3` oficial `1.12.2-master-4e3f37038` y verificados bit a bit entre `SD_card_root/` y `D:\`:**
+  - `ams_mitm.kip` (`536,236 B`): `SHA256 920134FE029C331FCAE5B69734CA73D9A606C226ADEF92AE4BC03FD70E5F295B`
+  - `atmosphere/package3` (`8,388,608 B`, 8/8 KIPs SHA-256 `OK`): `SHA256 ABAFE9C603D394563C07F7A769208118249F0C142788729B6D14E811D39A6195`
+  - `atmosphere/contents/4200000000000562/exefs.nsp` (`128,563 B`, símbolo `hosversionSet` verificado): `SHA256 D578F18E5B4F147AF94D24C19C6950A22E41B7EF59F486A3D192EB4587A728F6`
+  - `switch/xci_loader/xci_loader.nro` (`310,029 B`): `SHA256 599B13EF91FC90AE9E9828D0C86AE4EB0BC92B05C316A64D1DA28D59349C2D98`
+  - `switch/XCI Loader NX/XCI Loader NX.nro` (`665,979 B`): `SHA256 D51DCD70FA0DE0CA8F2418C3036CB8DA810ED46B6C0E83563555080DCB4C2660`
+  - `switch/SwitchU/bin/menu/main` (`10,958,769 B`): `SHA256 E2196538AFC10DA3942D632B6638F57F77C861AA62AC11966746DF14D9BB6579`
+  - `switch/CardsNX/CardsNX.nro` y `switch/SwitchU/bin/cardsnx.nro` (`13,449,582 B`): `SHA256 8974D7FEED7F5EC64C67F79E64B32619692007DA77B62C76572FC1CF9434071C`
+  - `switch/HomeNX/HomeNX.nro` (`50,171,763 B`): `SHA256 6FE888F2826DD4DD1CA20983CE4C9A58A43DBBA44FBC3E1EF968250EA8BF78B8`
+- **Estado:** Compilado, verificado y desplegado en `SD_card_root/` y microSD `D:\` (con limpieza verificada de logs previos); pendiente de validación de tiempos y estabilidad en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
+
 
 
 

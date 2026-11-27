@@ -85,9 +85,19 @@ typedef struct {
 
 typedef struct {
     uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping */
+    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping, 4 = FastMount */
     char     target_path[512];      /* Ruta objetivo para comando Mount */
 } VgcCommandPacket;
+
+typedef struct {
+    uint32_t magic;                 /* 'VGCC' (0x56474343) */
+    uint32_t command;               /* 4 = FastMount */
+    char     target_path[512];      /* Ruta objetivo */
+    uint64_t secure_offset;
+    uint64_t secure_size;
+    uint64_t title_id;
+    char     title_name[128];
+} VgcFastCommandPacket;
 
 typedef struct {
     uint32_t magic;                 /* 'VGCS' (0x56474353) */
@@ -593,18 +603,18 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, GameEntry *
     }
 }
 
-static bool writeCommandPacketAtomicWithRetry(const VgcCommandPacket *pkt) {
-    if (!pkt) return false;
+static bool writeRawCommandAtomicWithRetry(const void *pkt, size_t pkt_size) {
+    if (!pkt || pkt_size == 0) return false;
     const char *tmp_path = "sdmc:/atmosphere/vgc_cmd.tmp";
     const char *dst_path = "sdmc:/atmosphere/vgc_cmd.bin";
 
     for (int attempt = 0; attempt < 10; attempt++) {
         FILE *tf = fopen(tmp_path, "wb");
         if (tf) {
-            size_t wr = fwrite(pkt, 1, sizeof(*pkt), tf);
+            size_t wr = fwrite(pkt, 1, pkt_size, tf);
             fflush(tf);
             fclose(tf);
-            if (wr == sizeof(*pkt)) {
+            if (wr == pkt_size) {
                 remove(dst_path);
                 if (rename(tmp_path, dst_path) == 0) {
                     return true;
@@ -615,16 +625,20 @@ static bool writeCommandPacketAtomicWithRetry(const VgcCommandPacket *pkt) {
 
         FILE *cf = fopen(dst_path, "wb");
         if (cf) {
-            size_t wr = fwrite(pkt, 1, sizeof(*pkt), cf);
+            size_t wr = fwrite(pkt, 1, pkt_size, cf);
             fflush(cf);
             fclose(cf);
-            if (wr == sizeof(*pkt)) {
+            if (wr == pkt_size) {
                 return true;
             }
         }
-        svcSleepThread(25000000ULL);
+        svcSleepThread(15000000ULL);
     }
     return false;
+}
+
+static bool writeCommandPacketAtomicWithRetry(const VgcCommandPacket *pkt) {
+    return writeRawCommandAtomicWithRetry(pkt, sizeof(*pkt));
 }
 
 static bool readMountedStateFile(VgcMountedState *out_state) {
@@ -685,12 +699,10 @@ static bool sendMountCommand(const GameEntry *game) {
         return false;
     }
 
-    setStatusBanner("Pre-cacheando metadatos y montando cartucho virtual XCI...", false);
+    setStatusBanner("Montando cartucho virtual XCI...", false);
     renderGUI();
 
-    uint32_t cached_ncas = vgcCacheMetadataNcas(&ctx);
-    vgcLog("[XCI-APP] Pre-cacheados %u archivos NCA de metadatos en sdmc:/atmosphere/vgc_cache/", (unsigned int)cached_ncas);
-
+    /* fs.mitm lee y descifra los NCAs directamente en streaming desde el XCI (sin pre-copia a vgc_cache). */
     VgcMountedState prev_st;
     bool had_prev = readMountedStateFile(&prev_st);
 
@@ -717,22 +729,26 @@ static bool sendMountCommand(const GameEntry *game) {
         writeMountedStateAtomicWithRetry(&st);
     }
 
-    VgcCommandPacket pkt;
+    VgcFastCommandPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
     pkt.magic = 0x56474343;
-    pkt.command = 1;
+    pkt.command = 4; /* FastMount con offsets ya validados */
     strncpy(pkt.target_path, path, sizeof(pkt.target_path) - 1);
+    pkt.secure_offset = sec_offset;
+    pkt.secure_size   = sec_size;
+    pkt.title_id      = st.title_id;
+    strncpy(pkt.title_name, game->title_name, sizeof(pkt.title_name) - 1);
 
-    if (writeCommandPacketAtomicWithRetry(&pkt)) {
-        vgcLog("[XCI-APP] Comando de montaje vgc_cmd.bin enviado al sysmodulo.");
+    if (writeRawCommandAtomicWithRetry(&pkt, sizeof(pkt))) {
+        vgcLog("[XCI-APP] Comando FastMount vgc_cmd.bin enviado al sysmodulo.");
     } else {
         vgcLog("[XCI-APP][ERROR] No se pudo escribir vgc_cmd.bin tras 10 intentos");
     }
 
     bool confirmed    = false;
     bool mount_failed = false;
-    for (int i = 0; i < 160; i++) {
-        svcSleepThread(50000000ULL);
+    for (int i = 0; i < 320; i++) {
+        svcSleepThread(25000000ULL);
         VgcStatusPacket sp;
         if (readStatusPacket(&sp) && strcasecmp(sp.xci_path, path) == 0) {
             if (sp.status == 1) {

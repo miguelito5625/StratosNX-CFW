@@ -1545,18 +1545,18 @@ bool vgcV2CatalogPollUsbHotplug(VgcV2Catalog *cat, int *selected_idx, VgcV2Progr
     return true;
 }
 
-static bool writeCommandPacketAtomicWithRetry(const VgcV2CommandPacket *pkt) {
-    if (!pkt) return false;
+static bool writeRawCommandAtomicWithRetry(const void *pkt, size_t pkt_size) {
+    if (!pkt || pkt_size == 0) return false;
     const char *tmp_path = "sdmc:/atmosphere/vgc_cmd.tmp";
     const char *dst_path = "sdmc:/atmosphere/vgc_cmd.bin";
 
     for (int attempt = 0; attempt < 10; attempt++) {
         FILE *tf = fopen(tmp_path, "wb");
         if (tf) {
-            size_t wr = fwrite(pkt, 1, sizeof(*pkt), tf);
+            size_t wr = fwrite(pkt, 1, pkt_size, tf);
             fflush(tf);
             fclose(tf);
-            if (wr == sizeof(*pkt)) {
+            if (wr == pkt_size) {
                 remove(dst_path);
                 if (rename(tmp_path, dst_path) == 0) {
                     return true;
@@ -1567,18 +1567,22 @@ static bool writeCommandPacketAtomicWithRetry(const VgcV2CommandPacket *pkt) {
 
         FILE *cf = fopen(dst_path, "wb");
         if (cf) {
-            size_t wr = fwrite(pkt, 1, sizeof(*pkt), cf);
+            size_t wr = fwrite(pkt, 1, pkt_size, cf);
             fflush(cf);
             fclose(cf);
-            if (wr == sizeof(*pkt)) {
+            if (wr == pkt_size) {
                 return true;
             }
         }
 #ifdef __SWITCH__
-        svcSleepThread(25000000ULL); /* 25 ms antes de reintentar */
+        svcSleepThread(15000000ULL); /* 15 ms antes de reintentar */
 #endif
     }
     return false;
+}
+
+static bool writeCommandPacketAtomicWithRetry(const VgcV2CommandPacket *pkt) {
+    return writeRawCommandAtomicWithRetry(pkt, sizeof(*pkt));
 }
 
 static bool writeMountedStateAtomicWithRetry(const VgcV2MountedState *st) {
@@ -1622,6 +1626,8 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
         (NcmApplicationContentMetaKey *)calloc(32, sizeof(NcmApplicationContentMetaKey));
     NsApplicationContentMetaStatus *ns_statuses =
         (NsApplicationContentMetaStatus *)calloc(64, sizeof(NsApplicationContentMetaStatus));
+    NsApplicationRecord *ns_recs =
+        (NsApplicationRecord *)calloc(256, sizeof(NsApplicationRecord));
 
     uint64_t target_tid = isValidAppTitleId(expected_tid) ? (expected_tid & ~0xFFFULL) : 0ULL;
     bool     fs_devop_ok = R_FAILED(devop_rc);
@@ -1631,10 +1637,10 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
     int      ncm_ready_iter = -1;
     uint32_t waited_ms   = 0;
 
-    /* Hasta 25.0 s (250 x 100 ms) para cubrir Super-XCI grandes / USB con cientos de NCAs */
-    for (int i = 0; i < 250; i++) {
+    /* Hasta 25.0 s (625 x 40 ms) para cubrir Super-XCI grandes / USB con cientos de NCAs */
+    for (int i = 0; i < 625; i++) {
         /* Confirmar periodicamente que vgc_mounted.bin sigue apuntando a este XCI */
-        if ((i % 5) == 0) {
+        if ((i % 10) == 0) {
             VgcV2MountedState cur_st;
             if (!vgcV2ReadMountedState(&cur_st) ||
                 (expected_path && expected_path[0] && strcasecmp(cur_st.xci_path, expected_path) != 0)) {
@@ -1699,7 +1705,7 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
             }
         }
 
-        /* 3. Verificar que NS registro el contenido del juego en NcmStorageId_GameCard */
+        /* 3. Verificar que NS registro el titulo del cartucho virtual */
         if (fs_devop_ok && ncm_gc_ok && R_SUCCEEDED(ns_rc) && ns_statuses) {
             if (target_tid == 0) {
                 ns_gc_ok = true;
@@ -1715,8 +1721,21 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
                         }
                     }
                 }
-                /* Respaldo: si NCM ya cargo el GameCard hace >= 2.5 s pero NS no lista GameCard (ej. duplicado eShop) */
-                if (!ns_gc_ok && ncm_ready_iter >= 0 && (i - ncm_ready_iter) >= 25) {
+                /* En HOS 23.0.1, nsListApplicationContentMetaStatus suele omitir titulos solo-GameCard;
+                 * confirmar mediante nsListApplicationRecord tras >=240 ms de estabilizacion desde NCM listo. */
+                if (!ns_gc_ok && ns_recs && ncm_ready_iter >= 0 && (i - ncm_ready_iter) >= 6) {
+                    s32 rec_cnt = 0;
+                    if (R_SUCCEEDED(nsListApplicationRecord(ns_recs, 256, 0, &rec_cnt)) && rec_cnt > 0) {
+                        for (s32 r = 0; r < rec_cnt; r++) {
+                            if (ns_recs[r].application_id == target_tid) {
+                                ns_gc_ok = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                /* Respaldo de seguridad si NCM ya cargo el GameCard hace >= 2.5 s */
+                if (!ns_gc_ok && ncm_ready_iter >= 0 && (i - ncm_ready_iter) >= 62) {
                     vgcLog("[XCI-APP-V2][MOUNT-VERIFY] NCM listo hace >=2.5 s sin entrada NS GameCard; continuando.");
                     ns_gc_ok = true;
                 }
@@ -1727,13 +1746,14 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
             break;
         }
 
-        svcSleepThread(100000000ULL); /* 100 ms */
-        waited_ms += 100;
+        svcSleepThread(40000000ULL); /* 40 ms */
+        waited_ms += 40;
     }
 
     if (R_SUCCEEDED(devop_rc)) fsDeviceOperatorClose(&devop);
     if (R_SUCCEEDED(ns_rc))    nsExit();
     if (R_SUCCEEDED(ncm_rc))   ncmExit();
+    free(ns_recs);
     free(ns_statuses);
     free(gc_keys);
 
@@ -1745,7 +1765,7 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
 
     if (mount_ready) {
         /* Breve pausa para que qlaunch termine de refrescar el icono del cartucho */
-        svcSleepThread(250000000ULL); /* 250 ms */
+        svcSleepThread(80000000ULL); /* 80 ms */
     }
     return mount_ready;
 }
@@ -1788,9 +1808,7 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
 
     if (cb) cb("Montando cartucho virtual...", userdata);
 
-    uint32_t cached_ncas = vgcCacheMetadataNcas(&ctx);
-    vgcLog("[XCI-APP-V2] Pre-cacheados %u NCAs de metadatos en sdmc:/atmosphere/vgc_cache/", (unsigned)cached_ncas);
-
+    /* fs.mitm abre y descifra todos los NCAs directamente en streaming desde el XCI (sin copia previa a vgc_cache). */
     VgcV2MountedState prev_st;
     bool had_prev = vgcV2ReadMountedState(&prev_st);
 
@@ -1826,14 +1844,19 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
         writeMountedStateAtomicWithRetry(&st);
     }
 
-    VgcV2CommandPacket pkt;
+    VgcV2FastCommandPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
-    pkt.magic   = 0x56474343;
-    pkt.command = 1;
+    pkt.magic         = 0x56474343;
+    pkt.command       = 4; /* FastMount con offsets ya validados */
     snprintf(pkt.target_path, sizeof(pkt.target_path), "%s", path);
+    pkt.secure_offset = sec_offset;
+    pkt.secure_size   = sec_size;
+    pkt.title_id      = st.title_id;
+    snprintf(pkt.title_name, sizeof(pkt.title_name), "%s",
+             game->title_name[0] ? game->title_name : game->filename);
 
-    if (writeCommandPacketAtomicWithRetry(&pkt)) {
-        vgcLog("[XCI-APP-V2] Comando de montaje vgc_cmd.bin enviado al sysmodulo.");
+    if (writeRawCommandAtomicWithRetry(&pkt, sizeof(pkt))) {
+        vgcLog("[XCI-APP-V2] Comando FastMount vgc_cmd.bin enviado al sysmodulo.");
     } else {
         vgcLog("[XCI-APP-V2][ERROR] No se pudo escribir vgc_cmd.bin tras 10 intentos");
     }
@@ -1841,9 +1864,9 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
     bool confirmed    = false;
     bool mount_failed = false;
 #ifdef __SWITCH__
-    /* Esperar hasta 15.0 s (300 x 50 ms) para cubrir expulsion previa + apertura de archivos XCI grandes / USB */
-    for (int i = 0; i < 300; i++) {
-        svcSleepThread(50000000ULL);
+    /* Esperar hasta 15.0 s (600 x 25 ms) para cubrir expulsion previa + publicacion en sysmodulo */
+    for (int i = 0; i < 600; i++) {
+        svcSleepThread(25000000ULL);
         VgcV2StatusPacket sp;
         if (readStatusPacket(&sp) && strcasecmp(sp.xci_path, path) == 0) {
             if (sp.status == 1) {
