@@ -955,6 +955,30 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
      - `SD_card_root/switch/Homebrew-Manager/Homebrew Manager.nro` (`10,159,386 B`): `SHA256 B60D51F63363A4BE24BCBED5B07A13BBEF581E8E9D92F7800DC0A62EE0464018`
 - **Estado:** Compilado sin errores, desplegado en `SD_card_root/` y sincronizado en la microSD (`D:\`) con verificación SHA-256 100% coincidente (incluyendo `package3`, sysmódulo `4200000000000562` con `boot2.flag` y `system_settings.ini`); pendiente de validación en consola real (`HOS 23.0.1` + `Atmosphère 1.12.2`).
 
+---
+
+### C-29 — Cartuchos Switch en Página XCI de CardsNX, Montaje Inline sin Modal y Retorno de HOME a XCI (2026-11-26 22:02)
+- **Componentes:**
+  - `repohomenx/projects/cards/src/CardsActivity.hpp`, `CardsActivity.cpp`
+  - `repohomenx/projects/cards/src/vgc/vgc_v2_data.c`
+  - `repohomenx/projects/cards/romfs/lang.tsv`
+- **Cambios aplicados:**
+  1. **Tarjetas con forma de cartucho Nintendo Switch en la página `XCI` (`drawXciCartridge()`):**
+     - Desactivado `glassCard()` para entradas XCI (`g.isXci()`), unificando todos los XCI bajo una carcasa física gris oscuro mate con bisel, ventana de etiqueta rebajada, banda roja superior `"NINTENDO SWITCH"` con logo vectorial Joy-Con y carátula encajada debajo (resolución offline subida a `256 px`).
+     - **Esquina superior derecha:** badge oscuro semitransparente con el tamaño del archivo (ej. `7.44 GB`), alineado frente a la píldora `USB` / `SD` (con punto verde cuando está montado) sin tapar la carátula.
+     - **Borde inferior centrado del cartucho:** versión instalada (ej. `v3.0.3`) y, si hay DLC instalado, badge compacto `DLC ✓` con palomita vectorial cian/verde; eliminados los badges `UPD`/`DLC` sobre el arte.
+  2. **Estado visual de montaje inline sobre la carátula (sin ventanas modales ni pop-ups):**
+     - `startXciMount()` ya no abre `Task::XciMount`; reporta etapas reales (`STAGE:2`, `STAGE:3` desde `vgcV2MountGame`) y renderiza `drawXciMountOverlay()` directamente sobre la carátula seleccionada (círculo translúcido oscuro, anillo circular cian animado a 60 FPS, icono de cartucho, `"Montando XCI..."` y porcentaje), reflejando también `"Montando cartucho..."` y porcentaje en el botón inferior.
+  3. **Retorno de botón HOME directamente a la página `XCI`:**
+     - `launchMountedXci()`, `play()` (al reanudar) y `handleHome()` guardan `lastGame = idText(g.id)` (`0xFE...`) y `lastPage = kXci` en `settings.json`.
+     - `CardsActivity::onCreate()` detecta el regreso desde un juego XCI (`lastWasXci` o `m_startSuspended` coincidiendo con `m_xci.mountedTitleId()`) y posiciona el Menú HOME directamente en la página `XCI` sobre el cartucho en ejecución.
+- **Binarios recompilados (0 errores) y desplegados en `SD_card_root/` y `D:\`:**
+  - `switch/SwitchU/bin/menu/main` (`10,959,602 B`): `SHA256 0354631C926DA5A7D523F02EC56153A3B3216BF75DEBF9A47FF9E742AD3FC33C`
+  - `switch/CardsNX/CardsNX.nro` y `switch/SwitchU/bin/cardsnx.nro` (`13,449,582 B`): `SHA256 EEC8A87FA9B8B79D324483569010AB144D094B1DEC91875BDECA05053F72E487`
+  - `switch/HomeNX/HomeNX.nro` (`50,171,763 B`): `SHA256 ABD4A48C6EA61AF0559464613158ED20EA78C74218AC15B275BA8B539DA99675`
+  - `switch/SwitchU/cards/lang.tsv` (`229,571 B`): `SHA256 35DB158C61433CF37C4E20F93B9B20E5D0AA1482A1C1C381BBC8D8D392347927`
+- **Estado:** Compilado, verificado por SHA-256 y sincronizado en `SD_card_root/` y microSD `D:\`.
+
 
 
 
