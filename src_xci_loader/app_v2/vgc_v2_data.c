@@ -1025,6 +1025,8 @@ void vgcV2CatalogInit(VgcV2Catalog *cat) {
     memset(cat, 0, sizeof(VgcV2Catalog));
 }
 
+static void unmountAllUsbDevoptabs(void);
+
 void vgcV2CatalogFree(VgcV2Catalog *cat) {
     if (!cat) return;
     for (int i = 0; i < cat->count; i++) {
@@ -1036,6 +1038,7 @@ void vgcV2CatalogFree(VgcV2Catalog *cat) {
     cat->count     = 0;
     cat->sd_count  = 0;
     cat->usb_count = 0;
+    unmountAllUsbDevoptabs();
 }
 
 static bool isDuplicatePath(const VgcV2Catalog *cat, const char *path) {
@@ -1249,8 +1252,87 @@ bool vgcV2CanAccessUsb(const VgcV2Catalog *cat) {
     return false;
 }
 
+#ifdef __SWITCH__
+static bool     s_usb_devoptab_mounted[VGC_USB_MAX_VOLUMES] = { false };
+static uint32_t s_usb_devoptab_gen = 0;
+static bool     s_usb_devoptab_any = false;
+#endif
+
+static void unmountAllUsbDevoptabs(void) {
+#ifdef __SWITCH__
+    for (int i = 0; i < VGC_USB_MAX_VOLUMES; i++) {
+        if (s_usb_devoptab_mounted[i]) {
+            char dev_name[16];
+            snprintf(dev_name, sizeof(dev_name), "usb%d", i);
+            fsdevUnmountDevice(dev_name);
+            s_usb_devoptab_mounted[i] = false;
+        }
+    }
+    s_usb_devoptab_any = false;
+    s_usb_devoptab_gen = 0;
+#endif
+}
+
+static void syncUsbDevoptabs(const VgcV2Catalog *cat) {
+#ifdef __SWITCH__
+    if (!cat || !vgcV2CanAccessUsb(cat)) {
+        if (s_usb_devoptab_any) {
+            unmountAllUsbDevoptabs();
+        }
+        return;
+    }
+    if (s_usb_devoptab_any && s_usb_devoptab_gen == cat->usb_state.generation) {
+        return;
+    }
+
+    unmountAllUsbDevoptabs();
+    uint32_t vcnt = cat->usb_state.volume_count;
+    if (vcnt > VGC_USB_MAX_VOLUMES) vcnt = VGC_USB_MAX_VOLUMES;
+
+    for (uint32_t i = 0; i < vcnt; i++) {
+        const VgcUsbVolumeInfo *v = &cat->usb_state.volumes[i];
+        if (!v->usable || v->mount_name[0] == '\0') continue;
+        if (v->fs_type != VGC_USB_FS_EXFAT && v->fs_type != VGC_USB_FS_NTFS) continue;
+
+        /* Extraer indice real del nombre "usbN:" */
+        int vol_idx = (v->mount_name[3] >= '0' && v->mount_name[3] <= '7') ? (v->mount_name[3] - '0') : (int)i;
+        if (vol_idx < 0 || vol_idx >= VGC_USB_MAX_VOLUMES) continue;
+
+        char dev_name[16];
+        char fsp_path[32];
+        snprintf(dev_name, sizeof(dev_name), "usb%d", vol_idx);
+        snprintf(fsp_path, sizeof(fsp_path), "@Usb%d:/", vol_idx);
+
+        FsFileSystem usb_fs;
+        memset(&usb_fs, 0, sizeof(usb_fs));
+        Result rc = fsOpenFileSystemWithId(&usb_fs, 0, FsFileSystemType_ContentData,
+                                           fsp_path, FsContentAttributes_None);
+        if (R_SUCCEEDED(rc)) {
+            int mrc = fsdevMountDevice(dev_name, usb_fs);
+            if (mrc >= 0) {
+                s_usb_devoptab_mounted[vol_idx] = true;
+                s_usb_devoptab_any = true;
+                vgcLog("[XCI-APP-V2][USB-FS] Montado devoptab '%s:' (%s) para acceso POSIX R/W.",
+                       dev_name, vgcUsbFsTypeToString(v->fs_type));
+            } else {
+                fsFsClose(&usb_fs);
+                vgcLog("[XCI-APP-V2][USB-FS][WARN] fsdevMountDevice('%s') fallo (%d).", dev_name, mrc);
+            }
+        } else {
+            vgcLog("[XCI-APP-V2][USB-FS][WARN] OpenFileSystemWithId('%s') fallo rc=0x%X.", fsp_path, rc);
+        }
+    }
+    s_usb_devoptab_gen = cat->usb_state.generation;
+#else
+    (void)cat;
+#endif
+}
+
 void vgcV2RefreshStorageStats(VgcV2Catalog *cat) {
     if (!cat) return;
+
+    /* Sincronizar devoptab usb0: con el volumen USB activo antes de consultar statvfs */
+    syncUsbDevoptabs(cat);
 
     /* 1. Consulta segura de espacio en microSD (sdmc:/) */
     {
@@ -2057,12 +2139,18 @@ bool vgcV2PrepareMovePlan(VgcV2Catalog *cat, const VgcV2GameEntry *game,
         snprintf(out_plan->dst_dir,  sizeof(out_plan->dst_dir),  "%s/games", usb_root);
         snprintf(out_plan->dst_path, sizeof(out_plan->dst_path), "%s/games/%s", usb_root, out_plan->filename);
 
-        /* Validar que exista un dispositivo POSIX montado en devoptab para escritura en USB */
+        /* Validar formato exFAT y devoptab POSIX montado para escritura en USB */
+        if (usb_vol->fs_type != VGC_USB_FS_EXFAT) {
+            snprintf(err_title, err_title_sz, "USB en modo solo lectura");
+            snprintf(err_msg,   err_msg_sz,
+                     "La escritura en USB requiere formato exFAT (NTFS solo admite lectura).");
+            return false;
+        }
         if (!isPosixDeviceRegistered(out_plan->dst_path)) {
             vgcLog("[XCI-APP-V2][MOVE][WARN] Dispositivo '%s' no registrado en devoptab (USB solo lectura via fs.mitm).", usb_root);
             snprintf(err_title, err_title_sz, "USB en modo solo lectura");
             snprintf(err_msg,   err_msg_sz,
-                     "El almacenamiento USB est\xC3\xA1 montado solo para lectura. No se puede escribir en USB desde la app.");
+                     "El almacenamiento USB est\xC3\xA1 montado solo para lectura. Reinicia con el package3 actualizado.");
             return false;
         }
     } else {
@@ -2498,5 +2586,14 @@ void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *p
         }
     }
 
+    /* Sincronizar generacion de vgc_usb_state.bin tras rename/delete para evitar re-escaneo hotplug redundante */
+    {
+        VgcUsbStateFile fresh_usb;
+        if (readUsbStateFile(&fresh_usb)) {
+            cat->usb_state       = fresh_usb;
+            cat->usb_state_valid = true;
+            cat->last_usb_gen    = fresh_usb.generation;
+        }
+    }
     vgcV2RefreshStorageStats(cat);
 }

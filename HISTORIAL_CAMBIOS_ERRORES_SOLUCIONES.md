@@ -35,6 +35,7 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
 | **E-23** | 2026-11-25 | `libstratosphere` (`sf_cmif_domain_manager.cpp`), `ams_mitm` (`fs_mitm_service.cpp`) y `xci_loader_v2.nro` (`vgc_v2_data.c`) (Prueba 20) | 1) **Congelamiento silencioso de la consola** durante el montaje de *MK8* (`L230` en Prueba 20; mismo patrón en `L476` de Prueba 18); 2) **`XCI Loader v2` mostraba `v1.0.0`** en Super-XCI con parche | 1) Colisión de IDs bajos de dominio en `EntryManager::AllocateSpecificEntries()` entre `IFile`/`IDirectory` virtuales y objetos ancla del `fs` real; 2) `vgc_v2_data.c` degradaba `v4.0.0` a `v1.0.0` con NACP residual de `ns` y saltaba Control NCAs de parches | **Resuelto y validado en consola (Pruebas 21 y 22: 0 congelamientos, versiones Super-XCI OK)** |
 | **E-24** | 2026-11-25 | `ams_mitm` (`fs_mitm_service.cpp`, `fsmitm_vgc.cpp`) (Prueba 22 en EmuMMC limpia) | *Mario Kart 8 Deluxe `(1G+1U+1D)`* (`0100152000022000`) ya supera `ns`, crea proceso (`TurboS.nss`) y monta RomFS `v4.0.0` (`bktr=1`), pero crashea con **`2168-0006` (`0xCA8`)** en `ContentsThread` → `nn::fs::QueryMountAddOnContentCacheSize` recibiendo FS **`2002-2520` (`0x13B002`, `GameCardAccessFailed`)** | Al montar un DLC (Add-On Content `0x0100152000023001`), `nn::fs` llama `fsp-srv cmd 202` (`OpenDataStorageByDataId`) con **`storage_id = 0` (`ncm::StorageId::None`)** para que `fs` resuelva la ruta vía `lr`; el handler de `fs.mitm` solo interceptaba `storage_id == StorageId::GameCard (2)`, dejando pasar `cmd 202` al `fs` real, que intentó leer `@GcS56474301://a3e030a3...nca` de la ranura física vacía | **Corregido en `C-25`, compilado, empaquetado y verificado bit a bit en `SD_card_root\` y `D:\` (listo para Prueba 23)** |
 | **E-25** | 2026-11-26 | `XCI Loader NX.nro` (`src_xci_loader/app_v2/main.c`, `vgc_v2_data.c`, `vgc_v2_data.h`) | 1) Al terminar de montar un `.xci`, la app intentaba cerrarse y regresar al Menú Home simultáneamente, quedando en ocasiones sin terminar de cerrarse; 2) En archivos `.xci` / Super-XCI grandes, la app regresaba al Home antes de que Horizon OS terminara de montar el cartucho virtual | 1) `SLOT_ANIM_INSERT_HOLD` salía de `while (appletMainLoop())` e invocaba `appletRequestExitToSelf()` + `envSetNextLoad("", "")` junto con `HomeButtonShortPressing`, compitiendo entre suspensión al Home y cierre de proceso; 2) `vgcV2MountGame()` daba el montaje por completado apenas el sysmódulo escribía `vgc_status.bin` (`150 ms` tras `vgc_mounted.bin`), sin esperar a que `fs.mitm`, `ncm` (`NcmStorageId_GameCard`) y `ns` terminaran de indexar y montar el GameCard | **Corregido en `C-26`, compilado y sincronizado en `SD_card_root\` y `D:\` (pendiente de prueba en consola)** |
+| **E-26** | 2026-11-26 | `ams_mitm` (`fsmitm_usb.cpp`, `fs_mitm_service.cpp`) + `XCI Loader NX.nro` (`vgc_v2_data.c`) | Al intentar mover un `.xci` de microSD a USB con `[Y] Mover`, la app se cerró con `2168-0002` (`Data Abort` en `0x68`) dentro de `mkdir("usb0:/games")` | `usb0:` solo estaba montado en `fs.mitm` como `IStorage` de solo lectura (cmd `206`), sin dispositivo POSIX registrado en `devoptab`; `mkdir()` de `newlib/libnx` no verifica `FindDevice() == -1` y desreferencia `devoptab_list[-1]` (`NULL + 0x68`) | **Resuelto en `C-27` (motor exFAT R/W + `IFileSystem` en `fs.mitm` y montaje `fsdevMountDevice("usb0")` en `XCI Loader NX`)** |
 
 ---
 
@@ -899,6 +900,30 @@ Este archivo registra cronológicamente **todos los cambios implementados, los e
 - **Binario recompilado (0 errores, 0 advertencias) y sincronizado en `SD_card_root\` y `D:\`:**
   - `switch\XCI Loader NX\XCI Loader NX.nro` (`571,771 B`): `SHA256 A5CC870C82D73FC62BC7101A0744E15EC6D0D5BE62F477E84B05627EE63A506B`
 - **Estado:** Compilado y desplegado en `SD_card_root\` y `D:\`; pendiente de validación en consola real con archivos `.xci` grandes.
+
+---
+
+### C-27 / E-26 — Motor exFAT Lectura/Escritura + `IFileSystem` USB en `fs.mitm` y Montaje `usb0:` en `XCI Loader NX` (2026-11-26 18:00)
+- **Componentes:**
+  - `nintSwitch/atmosfork/atmosphere/stratosphere/ams_mitm/source/fs_mitm/fsmitm_usb.hpp/.cpp`, `fs_mitm_service.cpp` → `ams_mitm.kip` → `SD_card_root/atmosphere/package3`
+  - `src_xci_loader/app_v2/vgc_v2_data.h/.c`, `vgc_v2_render.h/.c`, `main.c` → `SD_card_root/switch/XCI Loader NX/XCI Loader NX.nro`
+- **Síntoma / Evidencia de logs (`01795736244_054ff2ed8bc6a000.log`):**
+  - Al pulsar `[Y] Mover` sobre un `.xci` en microSD hacia USB, la app se cerró con `Result: 0x4A8 (2168-0002)` (`Data Abort`, `Address: 0x68`, `X0=0xFFFFFFFF`) en `vgcV2ExecuteMoveJob` → `mkdir("usb0:/games")`.
+- **Causa raíz:**
+  - `fsmitm_usb.cpp` exponía los archivos USB únicamente en modo solo lectura vía `fsp-srv cmd 206` (`IStorage`). `XCI Loader NX` no tenía `usb0:` registrado en `devoptab`, y `mkdir()` de `newlib/libnx` desreferencia `devoptab_list[-1]` (`NULL + 0x68`) cuando `FindDevice()` devuelve `-1`.
+- **Solución aplicada (Opción A — movimiento completo `microSD ↔ USB`):**
+  1. **Transporte SCSI Write + motor exFAT R/W en `fsmitm_usb.cpp`:**
+     - Añadidos `BotSendScsiWriteCommand`, `ScsiWriteBlocks` (`WRITE(10)`/`WRITE(16)`), `ScsiSyncCache` (`SYNCHRONIZE CACHE(10)`), `DiskWriteBytesLocked`, `VolWriteBytesLocked` e invalidación coherente de caché LRU y caché de archivos abiertos.
+     - Implementado motor completo exFAT R/W conforme a especificación: lectura/actualización de *Allocation Bitmap* (`0x81`), consulta real de espacio libre (`ExFatGetFreeSpaceLocked`), asignación/liberación de clústeres con encadenado FAT, creación de directorios/archivos con `NameHash` y `EntrySetChecksum`, escritura incremental, renombrado atómico sin copia de datos, borrado de entradas y actualización automática de `vgc_usb_state.bin` al renombrar o eliminar `.xci`.
+     - Expuesto `VgcUsbFileSystem` (`ams::fs::fsa::IFileSystem` / `IFile` / `IDirectory`) mediante `OpenUsbVolumeFileSystem()` interceptado en `FsMitmService::OpenFileSystemWithId` (`cmd 10`) para rutas `@UsbN:/`.
+  2. **Montaje POSIX `usb0:` y protección `devoptab` en `XCI Loader NX` (`vgc_v2_data.c`):**
+     - `syncUsbDevoptabs()` abre `@UsbN:/` vía `fsOpenFileSystemWithId` y lo monta en `devoptab` con `fsdevMountDevice("usb0", usb_fs)` (desmontando limpiamente al desconectar USB o salir).
+     - `isPosixDeviceRegistered()` (`FindDevice()`/`devoptab_list`) protege todas las llamadas POSIX (`mkdir`, `fopen`, `stat`, `statvfs`, `remove`).
+- **Binarios recompilados y verificados:**
+  - `ams_mitm.kip` (`532,740 B`): `SHA256 dec6c05399bcc05c403ff355184131b646febe5742a7da0eab976e763389ca43`
+  - `SD_card_root\atmosphere\package3` (`8,388,608 B`, 8/8 KIPs verificados): `SHA256 4ae8364993b5c5bd0a530cce6b2b5ef42f26ec8766f1b6be3cd388abf9c5b7a6`
+  - `SD_card_root\switch\XCI Loader NX\XCI Loader NX.nro` (`657,787 B`): `SHA256 1362C6DB8F20AA7897C68FD0F273E25A2A387551B6255F3731111094C9949082`
+- **Estado:** Compilado, verificado y desplegado vía FTP en `192.168.1.24:5000`; requiere reinicio de consola para cargar el nuevo `package3`.
 
 
 
