@@ -187,4 +187,21 @@ void vgcV2ExecuteMoveJob(VgcV2MoveJob *job);
 /* Actualiza en memoria los metadatos del juego movido (ruta, origen SD/USB, contadores y estadisticas) */
 void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *plan);
 
+/* -------------------------------------------------------------------------- */
+/* Persistencia segura de preferencias de usuario (Tema Claro / Oscuro)       */
+/* -------------------------------------------------------------------------- */
+typedef enum {
+    VGC_V2_THEME_LIGHT = 0,
+    VGC_V2_THEME_DARK  = 1
+} VgcV2ThemeMode;
+
+#define VGC_V2_CONFIG_DIR  "sdmc:/switch/XCI Loader NX"
+#define VGC_V2_CONFIG_PATH "sdmc:/switch/XCI Loader NX/config.json"
+
+/* Lee el tema guardado en config.json; si falta o esta corrupto, consulta setsysGetColorSetId() */
+VgcV2ThemeMode vgcV2LoadThemePreference(void);
+
+/* Guarda de forma segura y atomica el tema elegido en config.json (sin fallar ni abortar) */
+bool vgcV2SaveThemePreference(VgcV2ThemeMode theme);
+
 #endif /* VGC_V2_DATA_H */

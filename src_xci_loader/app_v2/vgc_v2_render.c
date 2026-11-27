@@ -38,6 +38,370 @@ static inline int clampi(int v, int lo, int hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
+static inline uint8_t colR(uint32_t c) { return (uint8_t)(c & 0xFFu); }
+static inline uint8_t colG(uint32_t c) { return (uint8_t)((c >> 8) & 0xFFu); }
+static inline uint8_t colB(uint32_t c) { return (uint8_t)((c >> 16) & 0xFFu); }
+static inline uint8_t colA(uint32_t c) { return (uint8_t)((c >> 24) & 0xFFu); }
+
+static inline uint32_t scaleAlpha(uint32_t c, float mul) {
+    uint32_t a = (uint32_t)((float)colA(c) * clampf(mul, 0.0f, 1.0f) + 0.5f);
+    if (a > 255u) a = 255u;
+    return (c & 0x00FFFFFFu) | (a << 24);
+}
+
+static inline uint32_t lerpRgba(uint32_t c0, uint32_t c1, float t) {
+    if (t <= 0.0f) return c0;
+    if (t >= 1.0f) return c1;
+    uint32_t t256  = (uint32_t)(t * 256.0f + 0.5f);
+    uint32_t it256 = 256u - t256;
+    uint32_t r = ((c0 & 0xFFu) * it256 + (c1 & 0xFFu) * t256 + 128u) >> 8;
+    uint32_t g = (((c0 >> 8) & 0xFFu) * it256 + ((c1 >> 8) & 0xFFu) * t256 + 128u) >> 8;
+    uint32_t b = (((c0 >> 16) & 0xFFu) * it256 + ((c1 >> 16) & 0xFFu) * t256 + 128u) >> 8;
+    uint32_t a = (((c0 >> 24) & 0xFFu) * it256 + ((c1 >> 24) & 0xFFu) * t256 + 128u) >> 8;
+    return RGBA8(r, g, b, a);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Paletas centralizadas de Tema Claro (Wii/Switch) y Oscuro (Glassmorphism)  */
+/* -------------------------------------------------------------------------- */
+static const ThemePalette kThemeLight = {
+    /* Fondo superior y estante curvo inferior */
+    .bg_top_start          = RGBA8(242, 244, 247, 255),
+    .bg_top_end            = RGBA8(236, 239, 243, 255),
+    .tray_top              = RGBA8(227, 231, 237, 255),
+    .tray_bot              = RGBA8(213, 218, 225, 255),
+    .curve_shadow_tint     = RGBA8(116, 134, 158, 44),
+    .curve_sheen_tint      = RGBA8(255, 255, 255, 34),
+    .curve_highlight       = RGBA8(255, 255, 255, 120),
+    .curve_line            = RGBA8(68, 186, 245, 235),
+    .curve_glow            = RGBA8(56, 198, 255, 34),
+    .fade_base_col         = RGBA8(242, 244, 247, 255),
+
+    /* Marca superior izquierda */
+    .brand_main            = RGBA8(36, 68, 92, 255),
+    .brand_accent          = RGBA8(20, 168, 240, 255),
+
+    /* Pildora indicadora de tema */
+    .theme_pill_shadow     = RGBA8(112, 126, 144, 34),
+    .theme_pill_bg_top     = RGBA8(254, 255, 255, 228),
+    .theme_pill_bg_bot     = RGBA8(243, 247, 252, 220),
+    .theme_pill_border     = RGBA8(194, 212, 230, 220),
+    .theme_pill_text       = RGBA8(52, 70, 90, 255),
+    .theme_pill_badge_fg   = RGBA8(74, 88, 106, 255),
+    .theme_pill_icon_sun   = RGBA8(242, 158, 24, 255),
+    .theme_pill_icon_moon  = RGBA8(74, 196, 255, 255),
+
+    /* Barra inferior de acciones */
+    .footer_shadow         = RGBA8(112, 124, 142, 52),
+    .footer_bg_top         = RGBA8(252, 253, 255, 255),
+    .footer_bg_bot         = RGBA8(244, 246, 250, 255),
+    .footer_border         = RGBA8(212, 218, 228, 220),
+    .footer_icon           = RGBA8(74, 84, 98, 255),
+    .footer_text           = RGBA8(46, 54, 66, 255),
+
+    /* Flechas de navegacion estilo Wii */
+    .arrow_shadow          = RGBA8(110, 140, 165, 36),
+    .arrow_fill_top        = RGBA8(208, 244, 255, 255),
+    .arrow_fill_bot        = RGBA8(126, 214, 247, 255),
+    .arrow_border          = RGBA8(72, 162, 218, 255),
+
+    /* Ranura/dock retroiluminada */
+    .dock_shadow           = RGBA8(104, 122, 142, 62),
+    .dock_glow             = RGBA8(42, 206, 255, 76),
+    .dock_body_top         = RGBA8(248, 252, 255, 242),
+    .dock_body_bot         = RGBA8(226, 235, 244, 246),
+    .dock_lip_top          = RGBA8(88, 212, 255, 175),
+    .dock_lip_bot          = RGBA8(180, 238, 255, 110),
+    .dock_lip_line         = RGBA8(168, 246, 255, 240),
+    .dock_border           = RGBA8(192, 216, 236, 235),
+
+    /* Sombra de cartuchos laterales */
+    .cart_shadow_rgb       = RGBA8(38, 48, 64, 255),
+
+    /* Reloj digital 7 segmentos */
+    .clock_seg_on          = RGBA8(84, 88, 94, 255),
+    .clock_seg_off         = RGBA8(206, 211, 218, 175),
+    .clock_colon_on        = RGBA8(84, 88, 94, 255),
+    .clock_colon_off       = RGBA8(178, 184, 192, 220),
+
+    /* Barra superior de filtros */
+    .filter_shadow         = RGBA8(112, 126, 144, 42),
+    .filter_bg_top         = RGBA8(253, 254, 255, 245),
+    .filter_bg_bot         = RGBA8(243, 246, 250, 245),
+    .filter_border         = RGBA8(208, 216, 226, 225),
+    .filter_divider        = RGBA8(200, 210, 222, 195),
+    .filter_tab_inactive   = RGBA8(102, 114, 130, 255),
+    .filter_tab_disabled   = RGBA8(168, 178, 190, 210),
+    .filter_lr_bg_top      = RGBA8(248, 250, 253, 215),
+    .filter_lr_bg_bot      = RGBA8(238, 242, 248, 215),
+    .filter_lr_border      = RGBA8(116, 128, 144, 225),
+    .filter_lr_fg          = RGBA8(82, 94, 110, 255),
+    .counter_primary       = RGBA8(44, 68, 92, 255),
+    .counter_secondary     = RGBA8(118, 132, 148, 255),
+
+    /* Tarjeta dual de almacenamiento */
+    .storage_shadow        = RGBA8(112, 126, 144, 38),
+    .storage_bg_top        = RGBA8(254, 255, 255, 232),
+    .storage_bg_bot        = RGBA8(244, 248, 252, 224),
+    .storage_border        = RGBA8(208, 218, 230, 220),
+    .storage_divider       = RGBA8(214, 222, 232, 165),
+    .storage_icon_on       = RGBA8(32, 178, 248, 255),
+    .storage_icon_off      = RGBA8(168, 178, 190, 220),
+    .storage_text_on       = RGBA8(54, 70, 88, 255),
+    .storage_text_off      = RGBA8(138, 148, 162, 255),
+    .storage_track_on_top  = RGBA8(216, 224, 234, 235),
+    .storage_track_on_bot  = RGBA8(224, 230, 238, 235),
+    .storage_track_off     = RGBA8(226, 232, 238, 195),
+
+    /* Titulo del juego, pildora Update y estado vacio */
+    .game_title            = RGBA8(36, 68, 92, 255),
+    .empty_title           = RGBA8(64, 86, 108, 255),
+    .empty_subtitle        = RGBA8(112, 128, 146, 255),
+    .upd_pill_shadow       = RGBA8(118, 138, 162, 34),
+    .upd_pill_glow         = RGBA8(64, 194, 248, 34),
+    .upd_pill_bg_top       = RGBA8(255, 255, 255, 224),
+    .upd_pill_bg_bot       = RGBA8(242, 248, 254, 212),
+    .upd_pill_border       = RGBA8(116, 200, 244, 225),
+    .upd_pill_text         = RGBA8(64, 80, 98, 255),
+
+    /* Banner toast flotante */
+    .toast_bg_top          = RGBA8(255, 255, 255, 245),
+    .toast_bg_bot          = RGBA8(244, 249, 255, 245),
+    .toast_border          = RGBA8(72, 192, 248, 230),
+    .toast_text            = RGBA8(34, 68, 96, 255),
+    .toast_err_bg_top      = RGBA8(255, 238, 240, 245),
+    .toast_err_bg_bot      = RGBA8(252, 226, 230, 245),
+    .toast_err_border      = RGBA8(232, 92, 108, 230),
+    .toast_err_text        = RGBA8(158, 32, 46, 255),
+
+    /* Modales flotantes */
+    .modal_backdrop_tint   = RGBA8(18, 28, 42, 79),
+    .modal_shadow          = RGBA8(16, 36, 58, 90),
+    .modal_halo            = RGBA8(180, 232, 255, 76),
+    .modal_bg_top          = RGBA8(255, 255, 255, 238),
+    .modal_bg_bot          = RGBA8(236, 246, 255, 230),
+    .modal_border          = RGBA8(255, 255, 255, 248),
+    .modal_title           = RGBA8(26, 42, 60, 255),
+    .modal_subtitle        = RGBA8(68, 86, 108, 255),
+    .modal_accent_title    = RGBA8(22, 108, 184, 255),
+    .modal_muted           = RGBA8(88, 106, 128, 245),
+    .modal_slot_top        = RGBA8(246, 251, 255, 242),
+    .modal_slot_bot        = RGBA8(224, 236, 248, 242),
+    .modal_slot_border     = RGBA8(168, 194, 218, 225),
+    .modal_track_top       = RGBA8(202, 216, 232, 225),
+    .modal_track_bot       = RGBA8(216, 226, 240, 225),
+    .modal_ring_track      = RGBA8(190, 206, 222, 115),
+    .modal_ring_text       = RGBA8(36, 62, 86, 255),
+    .modal_dir_bg_top      = RGBA8(236, 244, 252, 238),
+    .modal_dir_bg_bot      = RGBA8(222, 234, 246, 238),
+    .modal_dir_border      = RGBA8(190, 210, 228, 215),
+    .modal_dir_text        = RGBA8(54, 78, 102, 255),
+    .modal_btn_sec_shadow  = RGBA8(96, 114, 134, 58),
+    .modal_btn_sec_top     = RGBA8(255, 255, 255, 246),
+    .modal_btn_sec_bot     = RGBA8(240, 245, 252, 246),
+    .modal_btn_sec_border  = RGBA8(204, 214, 228, 235),
+    .modal_btn_sec_text    = RGBA8(54, 66, 82, 255),
+    .modal_btn_sec_disabled= RGBA8(140, 152, 166, 220),
+
+    /* Modal de error */
+    .err_modal_bg_top      = RGBA8(255, 255, 255, 244),
+    .err_modal_bg_bot      = RGBA8(255, 244, 246, 240),
+    .err_modal_border      = RGBA8(236, 98, 112, 225),
+    .err_modal_title       = RGBA8(146, 30, 44, 255),
+    .err_modal_body        = RGBA8(64, 78, 96, 255),
+};
+
+static const ThemePalette kThemeDark = {
+    /* Fondo grafito/carbon oscuro y estante curvo con iluminacion azul neon */
+    .bg_top_start          = RGBA8(24, 28, 36, 255),
+    .bg_top_end            = RGBA8(17, 21, 28, 255),
+    .tray_top              = RGBA8(30, 36, 46, 255),
+    .tray_bot              = RGBA8(19, 23, 31, 255),
+    .curve_shadow_tint     = RGBA8(6, 10, 16, 128),
+    .curve_sheen_tint      = RGBA8(84, 156, 206, 26),
+    .curve_highlight       = RGBA8(136, 232, 255, 92),
+    .curve_line            = RGBA8(52, 208, 255, 248),
+    .curve_glow            = RGBA8(22, 198, 255, 105),
+    .fade_base_col         = RGBA8(20, 24, 32, 255),
+
+    /* Marca superior izquierda */
+    .brand_main            = RGBA8(242, 247, 254, 255),
+    .brand_accent          = RGBA8(56, 212, 255, 255),
+
+    /* Pildora indicadora de tema (Dark Glassmorphism) */
+    .theme_pill_shadow     = RGBA8(4, 8, 14, 96),
+    .theme_pill_bg_top     = RGBA8(38, 47, 62, 220),
+    .theme_pill_bg_bot     = RGBA8(26, 33, 45, 224),
+    .theme_pill_border     = RGBA8(116, 154, 190, 158),
+    .theme_pill_text       = RGBA8(236, 243, 252, 255),
+    .theme_pill_badge_fg   = RGBA8(190, 214, 238, 255),
+    .theme_pill_icon_sun   = RGBA8(255, 194, 68, 255),
+    .theme_pill_icon_moon  = RGBA8(102, 226, 255, 255),
+
+    /* Barra inferior de acciones (Dark Glassmorphism) */
+    .footer_shadow         = RGBA8(4, 8, 14, 136),
+    .footer_bg_top         = RGBA8(36, 44, 58, 232),
+    .footer_bg_bot         = RGBA8(24, 30, 41, 238),
+    .footer_border         = RGBA8(112, 148, 184, 155),
+    .footer_icon           = RGBA8(210, 226, 244, 255),
+    .footer_text           = RGBA8(242, 247, 254, 255),
+
+    /* Flechas de navegacion estilo Wii */
+    .arrow_shadow          = RGBA8(4, 12, 22, 95),
+    .arrow_fill_top        = RGBA8(124, 230, 255, 255),
+    .arrow_fill_bot        = RGBA8(32, 168, 244, 255),
+    .arrow_border          = RGBA8(168, 242, 255, 255),
+
+    /* Ranura/dock retroiluminada */
+    .dock_shadow           = RGBA8(4, 8, 14, 148),
+    .dock_glow             = RGBA8(32, 212, 255, 132),
+    .dock_body_top         = RGBA8(40, 50, 66, 240),
+    .dock_body_bot         = RGBA8(24, 31, 43, 246),
+    .dock_lip_top          = RGBA8(56, 216, 255, 200),
+    .dock_lip_bot          = RGBA8(136, 236, 255, 130),
+    .dock_lip_line         = RGBA8(176, 248, 255, 250),
+    .dock_border           = RGBA8(106, 174, 222, 210),
+
+    /* Sombra de cartuchos laterales */
+    .cart_shadow_rgb       = RGBA8(4, 8, 14, 255),
+
+    /* Reloj digital 7 segmentos */
+    .clock_seg_on          = RGBA8(226, 238, 250, 255),
+    .clock_seg_off         = RGBA8(48, 58, 72, 175),
+    .clock_colon_on        = RGBA8(226, 238, 250, 255),
+    .clock_colon_off       = RGBA8(76, 92, 112, 210),
+
+    /* Barra superior de filtros */
+    .filter_shadow         = RGBA8(4, 8, 14, 112),
+    .filter_bg_top         = RGBA8(36, 44, 58, 228),
+    .filter_bg_bot         = RGBA8(25, 31, 42, 234),
+    .filter_border         = RGBA8(110, 148, 184, 155),
+    .filter_divider        = RGBA8(84, 108, 134, 155),
+    .filter_tab_inactive   = RGBA8(204, 216, 230, 255),
+    .filter_tab_disabled   = RGBA8(102, 116, 134, 205),
+    .filter_lr_bg_top      = RGBA8(40, 50, 66, 220),
+    .filter_lr_bg_bot      = RGBA8(28, 35, 48, 225),
+    .filter_lr_border      = RGBA8(112, 148, 184, 175),
+    .filter_lr_fg          = RGBA8(222, 234, 248, 255),
+    .counter_primary       = RGBA8(244, 248, 255, 255),
+    .counter_secondary     = RGBA8(152, 170, 192, 255),
+
+    /* Tarjeta dual de almacenamiento */
+    .storage_shadow        = RGBA8(4, 8, 14, 108),
+    .storage_bg_top        = RGBA8(35, 43, 56, 226),
+    .storage_bg_bot        = RGBA8(24, 30, 41, 232),
+    .storage_border        = RGBA8(110, 148, 184, 150),
+    .storage_divider       = RGBA8(88, 114, 144, 135),
+    .storage_icon_on       = RGBA8(56, 208, 255, 255),
+    .storage_icon_off      = RGBA8(106, 120, 138, 215),
+    .storage_text_on       = RGBA8(236, 243, 252, 255),
+    .storage_text_off      = RGBA8(136, 150, 168, 245),
+    .storage_track_on_top  = RGBA8(52, 64, 82, 235),
+    .storage_track_on_bot  = RGBA8(42, 52, 68, 235),
+    .storage_track_off     = RGBA8(44, 54, 68, 195),
+
+    /* Titulo del juego, pildora Update y estado vacio */
+    .game_title            = RGBA8(244, 248, 255, 255),
+    .empty_title           = RGBA8(236, 242, 250, 255),
+    .empty_subtitle        = RGBA8(168, 184, 204, 255),
+    .upd_pill_shadow       = RGBA8(4, 8, 14, 96),
+    .upd_pill_glow         = RGBA8(48, 204, 255, 64),
+    .upd_pill_bg_top       = RGBA8(38, 48, 64, 226),
+    .upd_pill_bg_bot       = RGBA8(26, 34, 46, 230),
+    .upd_pill_border       = RGBA8(84, 200, 250, 215),
+    .upd_pill_text         = RGBA8(236, 244, 254, 255),
+
+    /* Banner toast flotante */
+    .toast_bg_top          = RGBA8(34, 44, 58, 242),
+    .toast_bg_bot          = RGBA8(24, 31, 42, 244),
+    .toast_border          = RGBA8(68, 206, 255, 235),
+    .toast_text            = RGBA8(240, 246, 254, 255),
+    .toast_err_bg_top      = RGBA8(58, 24, 32, 244),
+    .toast_err_bg_bot      = RGBA8(42, 18, 24, 244),
+    .toast_err_border      = RGBA8(246, 98, 116, 235),
+    .toast_err_text        = RGBA8(255, 216, 222, 255),
+
+    /* Modales flotantes (Dark Glassmorphism) */
+    .modal_backdrop_tint   = RGBA8(6, 10, 16, 118),
+    .modal_shadow          = RGBA8(2, 6, 12, 155),
+    .modal_halo            = RGBA8(56, 202, 255, 86),
+    .modal_bg_top          = RGBA8(34, 43, 58, 238),
+    .modal_bg_bot          = RGBA8(22, 28, 39, 238),
+    .modal_border          = RGBA8(122, 174, 216, 185),
+    .modal_title           = RGBA8(244, 248, 255, 255),
+    .modal_subtitle        = RGBA8(192, 206, 224, 255),
+    .modal_accent_title    = RGBA8(94, 214, 255, 255),
+    .modal_muted           = RGBA8(162, 178, 198, 245),
+    .modal_slot_top        = RGBA8(44, 56, 74, 242),
+    .modal_slot_bot        = RGBA8(28, 36, 50, 244),
+    .modal_slot_border     = RGBA8(108, 168, 214, 210),
+    .modal_track_top       = RGBA8(50, 62, 80, 232),
+    .modal_track_bot       = RGBA8(40, 50, 66, 232),
+    .modal_ring_track      = RGBA8(74, 92, 114, 155),
+    .modal_ring_text       = RGBA8(238, 246, 255, 255),
+    .modal_dir_bg_top      = RGBA8(44, 56, 74, 238),
+    .modal_dir_bg_bot      = RGBA8(32, 42, 56, 238),
+    .modal_dir_border      = RGBA8(102, 148, 188, 195),
+    .modal_dir_text        = RGBA8(222, 238, 252, 255),
+    .modal_btn_sec_shadow  = RGBA8(4, 8, 14, 105),
+    .modal_btn_sec_top     = RGBA8(48, 59, 76, 244),
+    .modal_btn_sec_bot     = RGBA8(34, 43, 56, 244),
+    .modal_btn_sec_border  = RGBA8(116, 148, 182, 195),
+    .modal_btn_sec_text    = RGBA8(238, 244, 252, 255),
+    .modal_btn_sec_disabled= RGBA8(122, 136, 154, 215),
+
+    /* Modal de error */
+    .err_modal_bg_top      = RGBA8(44, 26, 34, 244),
+    .err_modal_bg_bot      = RGBA8(30, 18, 24, 244),
+    .err_modal_border      = RGBA8(246, 98, 116, 235),
+    .err_modal_title       = RGBA8(255, 148, 160, 255),
+    .err_modal_body        = RGBA8(226, 234, 244, 255),
+};
+
+static void computeInterpolatedPalette(ThemePalette *out, float t) {
+    if (t <= 0.0005f) {
+        *out = kThemeLight;
+        return;
+    }
+    if (t >= 0.9995f) {
+        *out = kThemeDark;
+        return;
+    }
+    const uint32_t *a = (const uint32_t *)&kThemeLight;
+    const uint32_t *b = (const uint32_t *)&kThemeDark;
+    uint32_t *d = (uint32_t *)out;
+    const size_t n = sizeof(ThemePalette) / sizeof(uint32_t);
+    for (size_t i = 0; i < n; i++) {
+        d[i] = lerpRgba(a[i], b[i], t);
+    }
+}
+
+/* Mezcla lineal rapida de dos buffers RGBA8888 (con alfa) en destino */
+static void blendRgbaBuffers(uint32_t *dst, const uint32_t *src0, const uint32_t *src1,
+                             size_t count, float t, bool opaque_alpha) {
+    uint32_t t256  = (uint32_t)(clampf(t, 0.0f, 1.0f) * 256.0f + 0.5f);
+    if (t256 > 256u) t256 = 256u;
+    uint32_t it256 = 256u - t256;
+    if (opaque_alpha) {
+        for (size_t i = 0; i < count; i++) {
+            uint32_t p0 = src0[i];
+            uint32_t p1 = src1[i];
+            uint32_t rb = (((p0 & 0x00FF00FFu) * it256 + (p1 & 0x00FF00FFu) * t256 + 0x00800080u) >> 8) & 0x00FF00FFu;
+            uint32_t g  = ((((p0 >> 8) & 0xFFu) * it256 + ((p1 >> 8) & 0xFFu) * t256 + 128u) >> 8);
+            dst[i] = 0xFF000000u | rb | (g << 8);
+        }
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            uint32_t p0 = src0[i];
+            uint32_t p1 = src1[i];
+            if ((p0 | p1) == 0u) { dst[i] = 0u; continue; }
+            uint32_t rb = (((p0 & 0x00FF00FFu) * it256 + (p1 & 0x00FF00FFu) * t256 + 0x00800080u) >> 8) & 0x00FF00FFu;
+            uint32_t ga = ((((p0 >> 8) & 0x00FF00FFu) * it256 + ((p1 >> 8) & 0x00FF00FFu) * t256 + 0x00800080u) >> 8) & 0x00FF00FFu;
+            dst[i] = rb | (ga << 8);
+        }
+    }
+}
+
 static inline float smoothstepf(float e0, float e1, float x) {
     float t = clampf((x - e0) / (e1 - e0), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
@@ -594,7 +958,7 @@ static void fillTriangleAA(uint32_t *buf, uint32_t stride_px, int buf_w, int buf
 /* -------------------------------------------------------------------------- */
 static void drawWiiNavArrow(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h,
                             float cx, float cy, float w, float h, bool point_left, float flash,
-                            bool dst_has_alpha) {
+                            bool dst_has_alpha, const ThemePalette *pal) {
     float dir = point_left ? -1.0f : 1.0f;
     float tip_x = cx + dir * (w * 0.52f);
     float back_x = cx - dir * (w * 0.48f);
@@ -613,6 +977,11 @@ static void drawWiiNavArrow(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h
     float l2 = hypotf(dx2, dy2);
 
     float boost = 1.0f + flash * 0.25f;
+    uint8_t sh_r = colR(pal->arrow_shadow), sh_g = colG(pal->arrow_shadow), sh_b = colB(pal->arrow_shadow);
+    float   sh_a = (float)colA(pal->arrow_shadow);
+    float   ft_r = (float)colR(pal->arrow_fill_top), ft_g = (float)colG(pal->arrow_fill_top), ft_b = (float)colB(pal->arrow_fill_top);
+    float   fb_r = (float)colR(pal->arrow_fill_bot), fb_g = (float)colG(pal->arrow_fill_bot), fb_b = (float)colB(pal->arrow_fill_bot);
+    float   bd_r = (float)colR(pal->arrow_border),   bd_g = (float)colG(pal->arrow_border),   bd_b = (float)colB(pal->arrow_border);
 
     for (int py = iy0; py <= iy1; py++) {
         float y = (float)py + 0.5f;
@@ -639,10 +1008,10 @@ static void drawWiiNavArrow(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h
                 if (sd_back < sd) sd = sd_back;
                 if (sd > -5.5f && sd < 0.0f) {
                     float sa_f = (1.0f + sd / 5.5f);
-                    uint8_t sa = (uint8_t)(sa_f * sa_f * 36.0f);
+                    uint8_t sa = (uint8_t)(sa_f * sa_f * sh_a);
                     row[px] = dst_has_alpha
-                        ? blendOverRgba(row[px], 110, 140, 165, sa)
-                        : blendOver(row[px], 110, 140, 165, sa);
+                        ? blendOverRgba(row[px], sh_r, sh_g, sh_b, sa)
+                        : blendOver(row[px], sh_r, sh_g, sh_b, sa);
                 }
             }
 
@@ -660,9 +1029,9 @@ static void drawWiiNavArrow(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h
                 float cov = clampf(d + 0.6f, 0.0f, 1.0f);
                 /* Borde azul suave (~2.4px) y relleno degradado celeste */
                 float t_grad = clampf((y - top_y) / h, 0.0f, 1.0f);
-                float fr = 208.0f - 82.0f * t_grad;
-                float fg = 244.0f - 30.0f * t_grad;
-                float fb_c = 255.0f - 8.0f * t_grad;
+                float fr = ft_r + (fb_r - ft_r) * t_grad;
+                float fg = ft_g + (fb_g - ft_g) * t_grad;
+                float fb_c = ft_b + (fb_b - ft_b) * t_grad;
 
                 if (flash > 0.01f) {
                     fr = clampf(fr * boost, 0.0f, 255.0f);
@@ -670,9 +1039,9 @@ static void drawWiiNavArrow(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h
                 }
 
                 float border_mix = 1.0f - smoothstepf(1.4f, 3.0f, d);
-                uint8_t r = (uint8_t)(fr * (1.0f - border_mix) + 72.0f * border_mix);
-                uint8_t g = (uint8_t)(fg * (1.0f - border_mix) + 162.0f * border_mix);
-                uint8_t b = (uint8_t)(fb_c * (1.0f - border_mix) + 218.0f * border_mix);
+                uint8_t r = (uint8_t)(fr * (1.0f - border_mix) + bd_r * border_mix);
+                uint8_t g = (uint8_t)(fg * (1.0f - border_mix) + bd_g * border_mix);
+                uint8_t b = (uint8_t)(fb_c * (1.0f - border_mix) + bd_b * border_mix);
                 uint8_t a = (uint8_t)(cov * 255.0f);
                 row[px] = dst_has_alpha
                     ? blendOverRgba(row[px], r, g, b, a)
@@ -720,22 +1089,37 @@ static void blitWiiNavArrowFast(uint32_t *dst, uint32_t dst_stride, int dst_w, i
 }
 
 /* -------------------------------------------------------------------------- */
-/* Pre-renderizado de fondo estatico (fondo claro + curva Wii + footer pill)  */
+/* Pre-renderizado de fondo estatico (Claro u Oscuro + curva Wii + footer)    */
 /* -------------------------------------------------------------------------- */
-static void buildStaticBackground(VgcV2Renderer *r) {
+static void buildStaticBackground(const VgcV2Renderer *r, uint32_t *bg, const ThemePalette *pal) {
     const int W = r->fb_w;
     const int H = r->fb_h;
     const float S = r->scale;
     const float invS = 1.0f / S;
-    uint32_t *bg = r->bg_cache;
 
-    /* 1. Fondo superior claro (#F2F4F7 -> #E8ECF2), separador curvo azul celeste (#4FC3F7) y franja inferior (#DFE4EA) */
+    const float u0_r = (float)colR(pal->bg_top_start), u0_g = (float)colG(pal->bg_top_start), u0_b = (float)colB(pal->bg_top_start);
+    const float u1_r = (float)colR(pal->bg_top_end),   u1_g = (float)colG(pal->bg_top_end),   u1_b = (float)colB(pal->bg_top_end);
+    const float t0_r = (float)colR(pal->tray_top),     t0_g = (float)colG(pal->tray_top),     t0_b = (float)colB(pal->tray_top);
+    const float t1_r = (float)colR(pal->tray_bot),     t1_g = (float)colG(pal->tray_bot),     t1_b = (float)colB(pal->tray_bot);
+
+    const uint8_t sh_r = colR(pal->curve_shadow_tint), sh_g = colG(pal->curve_shadow_tint), sh_b = colB(pal->curve_shadow_tint);
+    const float   sh_a = (float)colA(pal->curve_shadow_tint);
+    const uint8_t sn_r = colR(pal->curve_sheen_tint),  sn_g = colG(pal->curve_sheen_tint),  sn_b = colB(pal->curve_sheen_tint);
+    const float   sn_a = (float)colA(pal->curve_sheen_tint);
+    const uint8_t hi_r = colR(pal->curve_highlight),   hi_g = colG(pal->curve_highlight),   hi_b = colB(pal->curve_highlight);
+    const float   hi_a = (float)colA(pal->curve_highlight);
+    const uint8_t ln_r = colR(pal->curve_line),        ln_g = colG(pal->curve_line),        ln_b = colB(pal->curve_line);
+    const float   ln_a = (float)colA(pal->curve_line);
+    const uint8_t gl_r = colR(pal->curve_glow),        gl_g = colG(pal->curve_glow),        gl_b = colB(pal->curve_glow);
+    const float   gl_a = (float)colA(pal->curve_glow);
+
+    /* 1. Fondo superior + separador curvo azul neon + estante curvo inferior */
     for (int y = 0; y < H; y++) {
         float dy = ((float)y + 0.5f) * invS;
         float top_t = clampf(dy / 576.0f, 0.0f, 1.0f);
-        uint8_t ur = (uint8_t)(242.0f - 6.0f * top_t + 0.5f);
-        uint8_t ug = (uint8_t)(244.0f - 5.0f * top_t + 0.5f);
-        uint8_t ub = (uint8_t)(247.0f - 4.0f * top_t + 0.5f);
+        uint8_t ur = (uint8_t)(u0_r + (u1_r - u0_r) * top_t + 0.5f);
+        uint8_t ug = (uint8_t)(u0_g + (u1_g - u0_g) * top_t + 0.5f);
+        uint8_t ub = (uint8_t)(u0_b + (u1_b - u0_b) * top_t + 0.5f);
         uint32_t upper_col = RGBA8(ur, ug, ub, 255);
 
         uint32_t *row = &bg[y * W];
@@ -744,56 +1128,58 @@ static void buildStaticBackground(VgcV2Renderer *r) {
             float cy = wiiCurveDesignY(dx);
             float dist = dy - cy; /* < 0 arriba de la curva, > 0 abajo (franja inferior) */
 
-            if (dist < -2.2f) {
+            if (dist < -10.0f) {
                 row[x] = upper_col;
             } else {
-                /* Franja inferior gris claro (#DFE4EA -> #D5DCE4) con suave banda clara superior */
-                float tray_t = clampf((dy - 521.0f) / 199.0f, 0.0f, 1.0f);
-                float lr = 227.0f - 14.0f * tray_t;
-                float lg = 231.0f - 13.0f * tray_t;
-                float lb = 237.0f - 12.0f * tray_t;
+                uint32_t px_col = upper_col;
+                if (dist > -1.0f) {
+                    /* Estante inferior con degradado suave */
+                    float tray_t = clampf((dy - 521.0f) / 199.0f, 0.0f, 1.0f);
+                    uint8_t lr = (uint8_t)clampi((int)(t0_r + (t1_r - t0_r) * tray_t + 0.5f), 0, 255);
+                    uint8_t lg = (uint8_t)clampi((int)(t0_g + (t1_g - t0_g) * tray_t + 0.5f), 0, 255);
+                    uint8_t lb = (uint8_t)clampi((int)(t0_b + (t1_b - t0_b) * tray_t + 0.5f), 0, 255);
+                    uint32_t lower_col = RGBA8(lr, lg, lb, 255);
 
-                /* Sombra suave justo debajo de la curva celeste */
-                if (dist > 0.0f && dist < 14.0f) {
-                    float sh = 1.0f - (dist / 14.0f);
-                    sh = sh * sh;
-                    lr -= 24.0f * sh;
-                    lg -= 18.0f * sh;
-                    lb -= 10.0f * sh;
+                    /* Sombra suave debajo de la curva */
+                    if (dist > 0.0f && dist < 14.0f) {
+                        float sh = 1.0f - (dist / 14.0f);
+                        uint8_t sa = (uint8_t)(sh * sh * sh_a);
+                        if (sa > 0) lower_col = blendOver(lower_col, sh_r, sh_g, sh_b, sa);
+                    }
+                    /* Banda sutil tipo brillo Wii sobre el estante */
+                    if (dist >= 12.0f && dist < 50.0f) {
+                        float b_t = sinf(((dist - 12.0f) / 38.0f) * (float)M_PI);
+                        uint8_t sa = (uint8_t)(b_t * sn_a);
+                        if (sa > 0) lower_col = blendOver(lower_col, sn_r, sn_g, sn_b, sa);
+                    }
+
+                    /* Mezcla anti-aliased entre area superior e inferior */
+                    float lower_mix = smoothstepf(-0.7f, 0.7f, dist);
+                    px_col = (lower_mix <= 0.0f) ? upper_col :
+                             (lower_mix >= 1.0f) ? lower_col :
+                             blendOver(upper_col,
+                                       colR(lower_col), colG(lower_col), colB(lower_col),
+                                       (uint8_t)(lower_mix * 255.0f));
                 }
-                /* Suave banda clara tipo brillo Wii entre dist=14..42 */
-                if (dist >= 12.0f && dist < 50.0f) {
-                    float b_t = sinf(((dist - 12.0f) / 38.0f) * (float)M_PI);
-                    lr += 7.0f * b_t;
-                    lg += 8.0f * b_t;
-                    lb += 9.0f * b_t;
+
+                /* Halo difuso azul neon cian alrededor de la linea curva */
+                float line_d = fabsf(dist);
+                if (line_d < 10.0f && gl_a > 0.5f) {
+                    float gt = 1.0f - (line_d / 10.0f);
+                    uint8_t ga = (uint8_t)(gt * gt * gl_a);
+                    if (ga > 0) px_col = blendOver(px_col, gl_r, gl_g, gl_b, ga);
                 }
 
-                uint32_t lower_col = RGBA8(clampi((int)lr, 0, 255),
-                                           clampi((int)lg, 0, 255),
-                                           clampi((int)lb, 0, 255), 255);
-
-                /* Mezcla anti-aliased entre area superior e inferior */
-                float lower_mix = smoothstepf(-0.7f, 0.7f, dist);
-                uint32_t px_col = (lower_mix <= 0.0f) ? upper_col :
-                                  (lower_mix >= 1.0f) ? lower_col :
-                                  blendOver(upper_col,
-                                            (uint8_t)(lower_col & 0xFFu),
-                                            (uint8_t)((lower_col >> 8) & 0xFFu),
-                                            (uint8_t)((lower_col >> 16) & 0xFFu),
-                                            (uint8_t)(lower_mix * 255.0f));
-
-                /* Brillo sutil blanco justo encima de la linea azul */
+                /* Brillo sutil justo encima de la linea azul */
                 if (dist > -2.5f && dist < -0.5f) {
                     float hi = 1.0f - fabsf(dist + 1.5f);
-                    if (hi > 0.0f) px_col = blendOver(px_col, 255, 255, 255, (uint8_t)(hi * 120.0f));
+                    if (hi > 0.0f) px_col = blendOver(px_col, hi_r, hi_g, hi_b, (uint8_t)(hi * hi_a));
                 }
 
-                /* Linea curva azul celeste brillante (#4FC3F7 / #38BDF8) */
-                float line_d = fabsf(dist);
+                /* Linea curva azul neon cian brillante */
                 if (line_d < 2.2f) {
                     float la = clampf(1.0f - (line_d - 0.85f) / 1.35f, 0.0f, 1.0f);
-                    px_col = blendOver(px_col, 68, 186, 245, (uint8_t)(la * 235.0f));
+                    px_col = blendOver(px_col, ln_r, ln_g, ln_b, (uint8_t)(la * ln_a));
                 }
 
                 row[x] = px_col;
@@ -801,8 +1187,8 @@ static void buildStaticBackground(VgcV2Renderer *r) {
         }
     }
 
-    /* 2. Pildora blanca flotante en el footer (x=312..968, y=626..682 en 1280x720) */
-    float pill_w = 656.0f * S;
+    /* 2. Pildora flotante glassmorphism en el footer (5 acciones: A, B, Y, -, +) */
+    float pill_w = 724.0f * S;
     float pill_h = 56.0f * S;
     float pill_x = ((float)W - pill_w) * 0.5f;
     float pill_y = 626.0f * S;
@@ -819,68 +1205,79 @@ static void buildStaticBackground(VgcV2Renderer *r) {
         int iy0 = clampi((int)floorf(sh_cy - sh_hy - blur_r), 0, H - 1);
         int ix1 = clampi((int)ceilf(sh_cx + sh_hx + blur_r), 0, W - 1);
         int iy1 = clampi((int)ceilf(sh_cy + sh_hy + blur_r), 0, H - 1);
+        uint8_t fsr = colR(pal->footer_shadow), fsg = colG(pal->footer_shadow), fsb = colB(pal->footer_shadow);
+        float   fsa = (float)colA(pal->footer_shadow);
         for (int py = iy0; py <= iy1; py++) {
             uint32_t *row = &bg[py * W];
             for (int px = ix0; px <= ix1; px++) {
                 float d = sdfRoundedBox((float)px + 0.5f, (float)py + 0.5f, sh_cx, sh_cy, sh_hx, sh_hy, pill_r);
                 if (d < blur_r) {
                     float t = (d <= 0.0f) ? 1.0f : (1.0f - d / blur_r);
-                    uint8_t a = (uint8_t)(t * t * 52.0f);
-                    if (a > 0) row[px] = blendOver(row[px], 112, 124, 142, a);
+                    uint8_t a = (uint8_t)(t * t * fsa);
+                    if (a > 0) row[px] = blendOver(row[px], fsr, fsg, fsb, a);
                 }
             }
         }
     }
 
-    /* Cuerpo blanco limpio de la pildora + borde sutil */
+    /* Cuerpo de la pildora + borde sutil */
     fillRoundedRectAA(bg, (uint32_t)W, W, H, pill_x, pill_y, pill_w, pill_h, pill_r,
-                      RGBA8(252, 253, 255, 255), RGBA8(244, 246, 250, 255), false);
+                      pal->footer_bg_top, pal->footer_bg_bot, false);
     strokeRoundedRectAA(bg, (uint32_t)W, W, H, pill_x, pill_y, pill_w, pill_h, pill_r,
-                        1.2f * S, RGBA8(212, 218, 228, 220), false);
+                        1.25f * S, pal->footer_border, false);
 
-    /* 3. Opciones minimalistas dentro de la pildora: (A) Lanzar   (B) Atrás   (Y) Mover   (+) Salir */
-    const uint32_t icon_col = RGBA8(74, 84, 98, 255);
-    const uint32_t text_col = RGBA8(46, 54, 66, 255);
+    /* 3. Opciones minimalistas dentro de la pildora: (A) Lanzar  (B) Atrás  (Y) Mover  (-) Tema  (+) Salir */
+    const uint32_t icon_col = pal->footer_icon;
+    const uint32_t text_col = pal->footer_text;
     float btn_cy = pill_y + pill_h * 0.5f;
     float btn_r  = 14.5f * S;
     float text_base = btn_cy + 8.5f * S;
 
     /* Item 1: (A) Lanzar */
-    float x1 = pill_x + 48.0f * S;
+    float x1 = pill_x + 42.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x1, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         float gw = measureTextScaled(&g_font_btn, "A", S, 0.0f);
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_btn, x1 - gw * 0.5f, btn_cy + 6.8f * S, "A", icon_col, S, 0.0f, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x1 + 24.0f * S, text_base, "Lanzar", text_col, S, 0.0f, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x1 + 23.0f * S, text_base, "Lanzar", text_col, S, 0.0f, false);
     }
 
     /* Item 2: (B) Atrás */
-    float x2 = pill_x + 216.0f * S;
+    float x2 = pill_x + 204.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x2, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         float gw = measureTextScaled(&g_font_btn, "B", S, 0.0f);
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_btn, x2 - gw * 0.5f, btn_cy + 6.8f * S, "B", icon_col, S, 0.0f, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x2 + 24.0f * S, text_base, "Atr\xC3\xA1s", text_col, S, 0.0f, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x2 + 23.0f * S, text_base, "Atr\xC3\xA1s", text_col, S, 0.0f, false);
     }
 
     /* Item 3: (Y) Mover */
-    float x3 = pill_x + 362.0f * S;
+    float x3 = pill_x + 338.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x3, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         float gw = measureTextScaled(&g_font_btn, "Y", S, 0.0f);
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_btn, x3 - gw * 0.5f, btn_cy + 6.8f * S, "Y", icon_col, S, 0.0f, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x3 + 24.0f * S, text_base, "Mover", text_col, S, 0.0f, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x3 + 23.0f * S, text_base, "Mover", text_col, S, 0.0f, false);
     }
 
-    /* Item 4: (+) Salir */
-    float x4 = pill_x + 516.0f * S;
+    /* Item 4: (-) Tema */
+    float x4 = pill_x + 486.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x4, btn_cy, btn_r, 1.8f * S, icon_col);
+    {
+        float arm = 6.2f * S;
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4 - arm, btn_cy, x4 + arm, btn_cy, 1.2f * S, icon_col, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x4 + 23.0f * S, text_base, "Tema", text_col, S, 0.0f, false);
+    }
+
+    /* Item 5: (+) Salir */
+    float x5 = pill_x + 622.0f * S;
+    drawCircleOutlineAA(bg, (uint32_t)W, W, H, x5, btn_cy, btn_r, 1.8f * S, icon_col);
     {
         /* Cruz '+' dibujada vectorialmente para simetria perfecta dentro del circulo */
         float arm = 6.5f * S;
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4 - arm, btn_cy, x4 + arm, btn_cy, 1.15f * S, icon_col, false);
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4, btn_cy - arm, x4, btn_cy + arm, 1.15f * S, icon_col, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x4 + 24.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x5 - arm, btn_cy, x5 + arm, btn_cy, 1.15f * S, icon_col, false);
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x5, btn_cy - arm, x5, btn_cy + arm, 1.15f * S, icon_col, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x5 + 23.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
     }
 
     /* 4. Titulo "XCI Loader NX" limpio arriba a la izquierda */
@@ -891,9 +1288,9 @@ static void buildStaticBackground(VgcV2Renderer *r) {
         const char *brand_main = "XCI Loader ";
         float main_w = measureTextScaled(&g_font_title, brand_main, ts, 0.0f);
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_title, tx, ty,
-                       brand_main, RGBA8(36, 68, 92, 255), ts, 0.0f, false);
+                       brand_main, pal->brand_main, ts, 0.0f, false);
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_title, tx + main_w, ty,
-                       "NX", RGBA8(20, 168, 240, 255), ts, 0.2f, false);
+                       "NX", pal->brand_accent, ts, 0.2f, false);
     }
 }
 
@@ -904,25 +1301,130 @@ static void drawPillOuterGlow(uint32_t *fb, uint32_t stride_px, int fb_w, int fb
                               float y_off, float blur_r,
                               uint8_t gr, uint8_t gg, uint8_t gb, float max_alpha, bool dst_has_alpha);
 
+static void buildDockFrontSprite(uint32_t *spr, int dock_w, int dock_h, int fb_w,
+                                 int dock_x0, int dock_y0, int dock_clip_y, float S,
+                                 const ThemePalette *pal) {
+    if (!spr || !pal) return;
+    float lcx   = (float)fb_w * 0.5f - (float)dock_x0;
+    float lip_y = (float)dock_clip_y - (float)dock_y0;
+    float bw = 240.0f * S;
+    float bh = 46.0f * S;
+    float bx = lcx - bw * 0.5f;
+    float by = lip_y - 4.0f * S;
+    float br = 16.0f * S;
+
+    /* Sombra suave debajo del dock */
+    drawPillOuterGlow(spr, (uint32_t)dock_w, dock_w, dock_h,
+                      bx, by, bw, bh, br,
+                      5.0f * S, 13.0f * S,
+                      colR(pal->dock_shadow), colG(pal->dock_shadow), colB(pal->dock_shadow),
+                      (float)colA(pal->dock_shadow), true);
+
+    /* Halo cian suave en el contorno del dock */
+    drawPillOuterGlow(spr, (uint32_t)dock_w, dock_w, dock_h,
+                      bx, by, bw, bh, br,
+                      0.0f, 9.0f * S,
+                      colR(pal->dock_glow), colG(pal->dock_glow), colB(pal->dock_glow),
+                      (float)colA(pal->dock_glow), true);
+
+    /* Cuerpo glassmorphism del frente del dock */
+    fillRoundedRectAA(spr, (uint32_t)dock_w, dock_w, dock_h,
+                      bx, by, bw, bh, br,
+                      pal->dock_body_top, pal->dock_body_bot, true);
+
+    /* Recorte/borde luminoso superior donde entra el cartucho */
+    float in_w = 204.0f * S;
+    float in_h = 10.0f * S;
+    float in_x = lcx - in_w * 0.5f;
+    float in_y = by + 3.5f * S;
+    fillRoundedRectAA(spr, (uint32_t)dock_w, dock_w, dock_h,
+                      in_x, in_y, in_w, in_h, 5.0f * S,
+                      pal->dock_lip_top, pal->dock_lip_bot, true);
+
+    /* Linea de luz neon brillante a lo largo del labio de la ranura */
+    drawLineCapsuleAA(spr, (uint32_t)dock_w, dock_w, dock_h,
+                      in_x + 12.0f * S, in_y + 2.0f * S,
+                      in_x + in_w - 12.0f * S, in_y + 2.0f * S,
+                      1.4f * S, pal->dock_lip_line, true);
+
+    /* Borde exterior nitido del bisel */
+    strokeRoundedRectAA(spr, (uint32_t)dock_w, dock_w, dock_h,
+                        bx, by, bw, bh, br,
+                        1.5f * S, pal->dock_border, true);
+}
+
+static void buildFooterVariantSprites(const VgcV2Renderer *r, const uint32_t *bg,
+                                      uint32_t *out_launch, uint32_t *out_eject,
+                                      const ThemePalette *pal) {
+    if (!r || !bg || !out_launch || !out_eject || !pal) return;
+    const float S = r->scale;
+    float pill_w = 724.0f * S;
+    float pill_h = 56.0f * S;
+    float pill_x = ((float)r->fb_w - pill_w) * 0.5f;
+    float pill_y = 626.0f * S;
+
+    /* Copiar "(A) Lanzar" directamente desde el fondo pre-renderizado */
+    for (int y = 0; y < r->footer_h; y++) {
+        memcpy(&out_launch[y * r->footer_w],
+               &bg[(r->footer_y0 + y) * r->fb_w + r->footer_x0],
+               (size_t)r->footer_w * sizeof(uint32_t));
+    }
+
+    /* Construir "(A) Expulsar" sobre el mismo degradado real de la pildora (coloreado segun bg) */
+    uint32_t top_c = pal->footer_bg_top;
+    uint32_t bot_c = pal->footer_bg_bot;
+    for (int y = 0; y < r->footer_h; y++) {
+        float py_f = (float)(r->footer_y0 + y) + 0.5f;
+        float t = clampf((py_f - pill_y) / pill_h, 0.0f, 1.0f);
+        uint32_t c_grad = lerpRgba(top_c, bot_c, t);
+        /* Tomar color de fondo ya compuesto bajo la pildora desde una columna libre del mismo renglon */
+        int sample_x = clampi((int)floorf(pill_x + 178.0f * S), 0, r->fb_w - 1);
+        uint32_t bgc = (colA(c_grad) == 255) ? c_grad : bg[(r->footer_y0 + y) * r->fb_w + sample_x];
+        uint32_t *row = &out_eject[y * r->footer_w];
+        for (int x = 0; x < r->footer_w; x++) row[x] = bgc;
+    }
+
+    float btn_cy = pill_y + pill_h * 0.5f;
+    float text_base = btn_cy + 8.5f * S - (float)r->footer_y0;
+    float text_x = (pill_x + 42.0f * S + 23.0f * S) - (float)r->footer_x0;
+    drawTextBuffer(out_eject, (uint32_t)r->footer_w, r->footer_w, r->footer_h,
+                   &g_font_pill, text_x, text_base, "Expulsar",
+                   pal->footer_text, S, 0.0f, false);
+}
+
 static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     const float S = r->scale;
 
-    /* 1. Flechas Wii izquierda/derecha pre-renderizadas en sprites RGBA */
+    /* 1. Flechas Wii izquierda/derecha pre-renderizadas en sprites RGBA (Claro y Oscuro) */
     r->arrow_w = (int)ceilf((44.0f * 1.55f + 18.0f) * S);
     r->arrow_h = (int)ceilf((64.0f * 1.35f + 18.0f) * S);
     if (r->arrow_w & 1) r->arrow_w++;
     if (r->arrow_h & 1) r->arrow_h++;
-    r->arrow_l_spr = (uint32_t *)calloc((size_t)r->arrow_w * (size_t)r->arrow_h, sizeof(uint32_t));
-    r->arrow_r_spr = (uint32_t *)calloc((size_t)r->arrow_w * (size_t)r->arrow_h, sizeof(uint32_t));
-    if (r->arrow_l_spr) {
-        drawWiiNavArrow(r->arrow_l_spr, (uint32_t)r->arrow_w, r->arrow_w, r->arrow_h,
+    size_t acnt = (size_t)r->arrow_w * (size_t)r->arrow_h;
+    r->arrow_l_light   = (uint32_t *)calloc(acnt, sizeof(uint32_t));
+    r->arrow_r_light   = (uint32_t *)calloc(acnt, sizeof(uint32_t));
+    r->arrow_l_dark    = (uint32_t *)calloc(acnt, sizeof(uint32_t));
+    r->arrow_r_dark    = (uint32_t *)calloc(acnt, sizeof(uint32_t));
+    r->arrow_blend_tmp = (uint32_t *)calloc(acnt, sizeof(uint32_t));
+    if (r->arrow_l_light) {
+        drawWiiNavArrow(r->arrow_l_light, (uint32_t)r->arrow_w, r->arrow_w, r->arrow_h,
                         (float)r->arrow_w * 0.5f, (float)r->arrow_h * 0.5f,
-                        44.0f * S, 64.0f * S, true, 0.0f, true);
+                        44.0f * S, 64.0f * S, true, 0.0f, true, &kThemeLight);
     }
-    if (r->arrow_r_spr) {
-        drawWiiNavArrow(r->arrow_r_spr, (uint32_t)r->arrow_w, r->arrow_w, r->arrow_h,
+    if (r->arrow_r_light) {
+        drawWiiNavArrow(r->arrow_r_light, (uint32_t)r->arrow_w, r->arrow_w, r->arrow_h,
                         (float)r->arrow_w * 0.5f, (float)r->arrow_h * 0.5f,
-                        44.0f * S, 64.0f * S, false, 0.0f, true);
+                        44.0f * S, 64.0f * S, false, 0.0f, true, &kThemeLight);
+    }
+    if (r->arrow_l_dark) {
+        drawWiiNavArrow(r->arrow_l_dark, (uint32_t)r->arrow_w, r->arrow_w, r->arrow_h,
+                        (float)r->arrow_w * 0.5f, (float)r->arrow_h * 0.5f,
+                        44.0f * S, 64.0f * S, true, 0.0f, true, &kThemeDark);
+    }
+    if (r->arrow_r_dark) {
+        drawWiiNavArrow(r->arrow_r_dark, (uint32_t)r->arrow_w, r->arrow_w, r->arrow_h,
+                        (float)r->arrow_w * 0.5f, (float)r->arrow_h * 0.5f,
+                        44.0f * S, 64.0f * S, false, 0.0f, true, &kThemeDark);
     }
 
     /* 2. Mascara compartida de sombra suave para cartuchos laterales (212x308, 1 byte/px) */
@@ -934,7 +1436,6 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
         const float half_h = (float)r->shadow_h * 0.5f;
         const float bhx = (float)VGC_V2_CART_BODY_W * 0.5f;
         const float bhy = (float)VGC_V2_CART_BODY_H * 0.5f;
-        /* Nucleo cubierto 100% por el cartucho opaco superpuesto (sombra desplazada +2.5, +7.5) */
         const float cov_x0 = -bhx + 14.0f - 2.5f;
         const float cov_x1 =  bhx - 14.0f - 2.5f;
         const float cov_y0 = -bhy + 14.0f - 7.5f;
@@ -1001,7 +1502,6 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
                     }
                 }
             }
-            /* Rectangulo interior vacio (d < -3*S) para saltarlo por completo en cada frame */
             float margin = rad + 4.0f * S;
             r->glow_skip_x0 = clampi((int)ceilf((c_x - hx + margin) - (float)ix0), 0, r->glow_w);
             r->glow_skip_x1 = clampi((int)floorf((c_x + hx - margin) - (float)ix0), 0, r->glow_w);
@@ -1010,7 +1510,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
         }
     }
 
-    /* 4. Buffers de cache dinamico: titulo+pildoras, reloj 7-seg, topbar, storage y banner overlay */
+    /* 4. Buffers de cache dinamico: titulo+pildoras, reloj 7-seg, topbar, theme_pill, storage y banner overlay */
     r->meta_w  = clampi((int)ceilf(840.0f * S), 64, r->fb_w);
     r->meta_h  = clampi((int)ceilf(106.0f * S), 32, r->fb_h);
     r->meta_x0 = (r->fb_w - r->meta_w) / 2;
@@ -1019,51 +1519,30 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->meta_cached_sel      = -2;
     r->meta_cached_count    = -1;
     r->meta_cached_inserted = false;
+    r->meta_cached_theme    = -1.0f;
     r->meta_used_x0 = 1;
     r->meta_used_x1 = 0;
 
-    /* 4b. Pre-renderizado de las dos variantes del boton (A) en la pildora footer: Lanzar vs Expulsar */
+    /* 4b. Pre-renderizado de las variantes del boton (A) en la pildora footer: Lanzar vs Expulsar (Claro y Oscuro) */
     {
-        float pill_w = 656.0f * S;
-        float pill_h = 56.0f * S;
+        float pill_w = 724.0f * S;
         float pill_x = ((float)r->fb_w - pill_w) * 0.5f;
         float pill_y = 626.0f * S;
-        r->footer_x0 = clampi((int)floorf(pill_x + 68.0f * S), 0, r->fb_w - 1);
+        r->footer_x0 = clampi((int)floorf(pill_x + 61.0f * S), 0, r->fb_w - 1);
         r->footer_y0 = clampi((int)floorf(pill_y + 8.0f * S), 0, r->fb_h - 1);
-        r->footer_w  = clampi((int)ceilf(124.0f * S), 32, r->fb_w - r->footer_x0);
+        r->footer_w  = clampi((int)ceilf(120.0f * S), 32, r->fb_w - r->footer_x0);
         r->footer_h  = clampi((int)ceilf(40.0f * S), 16, r->fb_h - r->footer_y0);
         size_t fcnt  = (size_t)r->footer_w * (size_t)r->footer_h;
-        r->footer_launch_spr = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
-        r->footer_eject_spr  = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
-        r->footer_cached_mode = 0; /* bg_cache ya contiene "(A) Lanzar" */
-        if (r->footer_launch_spr && r->footer_eject_spr) {
-            /* Copiar "(A) Lanzar" directamente desde bg_cache */
-            for (int y = 0; y < r->footer_h; y++) {
-                memcpy(&r->footer_launch_spr[y * r->footer_w],
-                       &r->bg_cache[(r->footer_y0 + y) * r->fb_w + r->footer_x0],
-                       (size_t)r->footer_w * sizeof(uint32_t));
-            }
-            /* Construir variante "(A) Expulsar" sobre el mismo degradado blanco de la pildora */
-            for (int y = 0; y < r->footer_h; y++) {
-                float py_f = (float)(r->footer_y0 + y) + 0.5f;
-                float t = clampf((py_f - pill_y) / pill_h, 0.0f, 1.0f);
-                uint8_t cr = (uint8_t)(252.0f + (244.0f - 252.0f) * t + 0.5f);
-                uint8_t cg = (uint8_t)(253.0f + (246.0f - 253.0f) * t + 0.5f);
-                uint8_t cb = (uint8_t)(255.0f + (250.0f - 255.0f) * t + 0.5f);
-                uint32_t bgc = RGBA8(cr, cg, cb, 255);
-                uint32_t *row = &r->footer_eject_spr[y * r->footer_w];
-                for (int x = 0; x < r->footer_w; x++) row[x] = bgc;
-            }
-            float btn_cy = pill_y + pill_h * 0.5f;
-            float text_base = btn_cy + 8.5f * S - (float)r->footer_y0;
-            float text_x = (pill_x + 48.0f * S + 24.0f * S) - (float)r->footer_x0;
-            drawTextBuffer(r->footer_eject_spr, (uint32_t)r->footer_w, r->footer_w, r->footer_h,
-                           &g_font_pill, text_x, text_base, "Expulsar",
-                           RGBA8(46, 54, 66, 255), S, 0.0f, false);
-        }
+        r->footer_launch_light = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
+        r->footer_eject_light  = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
+        r->footer_launch_dark  = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
+        r->footer_eject_dark   = (uint32_t *)malloc(fcnt * sizeof(uint32_t));
+        r->footer_cached_mode  = -1;
+        buildFooterVariantSprites(r, r->bg_cache_light, r->footer_launch_light, r->footer_eject_light, &kThemeLight);
+        buildFooterVariantSprites(r, r->bg_cache_dark,  r->footer_launch_dark,  r->footer_eject_dark,  &kThemeDark);
     }
 
-    /* 4c. Pre-renderizado de la ranura/dock fisica retroiluminada (capa trasera + bisel frontal) */
+    /* 4c. Pre-renderizado de la ranura/dock fisica retroiluminada (capa trasera + bisel frontal Claro/Oscuro) */
     {
         r->dock_w  = clampi((int)ceilf(284.0f * S), 64, r->fb_w);
         r->dock_h  = clampi((int)ceilf(110.0f * S), 32, r->fb_h);
@@ -1072,14 +1551,15 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
         r->dock_clip_y = clampi((int)lroundf(374.0f * S), 0, r->fb_h);
 
         size_t dcnt = (size_t)r->dock_w * (size_t)r->dock_h;
-        r->dock_back_spr  = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
-        r->dock_front_spr = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
+        r->dock_back_spr    = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
+        r->dock_front_light = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
+        r->dock_front_dark  = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
+        r->dock_front_blend = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
 
         float lcx   = (float)r->fb_w * 0.5f - (float)r->dock_x0;
         float lip_y = (float)r->dock_clip_y - (float)r->dock_y0;
 
         if (r->dock_back_spr) {
-            /* Cavidad oscura trasera de la ranura + resplandor azul neon ascendente */
             float slot_w = 212.0f * S;
             float slot_h = 26.0f * S;
             float slot_x = lcx - slot_w * 0.5f;
@@ -1095,49 +1575,10 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
                                 1.6f * S, RGBA8(116, 232, 255, 225), true);
         }
 
-        if (r->dock_front_spr) {
-            /* Bisel frontal estilo vidrio blanco esmerilado con borde superior iluminado en cian */
-            float bw = 240.0f * S;
-            float bh = 46.0f * S;
-            float bx = lcx - bw * 0.5f;
-            float by = lip_y - 4.0f * S;
-            float br = 16.0f * S;
-
-            /* Sombra suave debajo del dock */
-            drawPillOuterGlow(r->dock_front_spr, (uint32_t)r->dock_w, r->dock_w, r->dock_h,
-                              bx, by, bw, bh, br,
-                              5.0f * S, 13.0f * S, 104, 122, 142, 62.0f, true);
-
-            /* Halo cian suave en el contorno del dock */
-            drawPillOuterGlow(r->dock_front_spr, (uint32_t)r->dock_w, r->dock_w, r->dock_h,
-                              bx, by, bw, bh, br,
-                              0.0f, 9.0f * S, 42, 206, 255, 76.0f, true);
-
-            /* Cuerpo blanco/plata translucido del frente del dock */
-            fillRoundedRectAA(r->dock_front_spr, (uint32_t)r->dock_w, r->dock_w, r->dock_h,
-                              bx, by, bw, bh, br,
-                              RGBA8(248, 252, 255, 242), RGBA8(226, 235, 244, 246), true);
-
-            /* Recorte/borde luminoso superior donde entra el cartucho */
-            float in_w = 204.0f * S;
-            float in_h = 10.0f * S;
-            float in_x = lcx - in_w * 0.5f;
-            float in_y = by + 3.5f * S;
-            fillRoundedRectAA(r->dock_front_spr, (uint32_t)r->dock_w, r->dock_w, r->dock_h,
-                              in_x, in_y, in_w, in_h, 5.0f * S,
-                              RGBA8(88, 212, 255, 175), RGBA8(180, 238, 255, 110), true);
-
-            /* Linea de luz neon brillante a lo largo del labio de la ranura */
-            drawLineCapsuleAA(r->dock_front_spr, (uint32_t)r->dock_w, r->dock_w, r->dock_h,
-                              in_x + 12.0f * S, in_y + 2.0f * S,
-                              in_x + in_w - 12.0f * S, in_y + 2.0f * S,
-                              1.4f * S, RGBA8(168, 246, 255, 240), true);
-
-            /* Borde exterior nitido del bisel */
-            strokeRoundedRectAA(r->dock_front_spr, (uint32_t)r->dock_w, r->dock_w, r->dock_h,
-                                bx, by, bw, bh, br,
-                                1.5f * S, RGBA8(192, 216, 236, 235), true);
-        }
+        buildDockFrontSprite(r->dock_front_light, r->dock_w, r->dock_h, r->fb_w,
+                             r->dock_x0, r->dock_y0, r->dock_clip_y, S, &kThemeLight);
+        buildDockFrontSprite(r->dock_front_dark,  r->dock_w, r->dock_h, r->fb_w,
+                             r->dock_x0, r->dock_y0, r->dock_clip_y, S, &kThemeDark);
     }
 
     r->clock_w  = clampi((int)ceilf(168.0f * S), 32, r->fb_w);
@@ -1148,6 +1589,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->clock_cached_h = -1;
     r->clock_cached_m = -1;
     r->clock_cached_colon = -1;
+    r->clock_cached_theme = -1.0f;
 
     r->topbar_w  = clampi((int)ceilf(540.0f * S), 64, r->fb_w);
     r->topbar_h  = clampi((int)ceilf(104.0f * S), 32, r->fb_h);
@@ -1158,8 +1600,19 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->topbar_cached_sel      = -2;
     r->topbar_cached_count    = -1;
     r->topbar_cached_usb_conn = false;
+    r->topbar_cached_theme    = -1.0f;
     r->topbar_used_x0 = 1;
     r->topbar_used_x1 = 0;
+
+    /* Pildora indicadora de tema en esquina superior izquierda debajo de "XCI Loader NX" */
+    r->theme_pill_w  = clampi((int)ceilf(212.0f * S), 64, r->fb_w);
+    r->theme_pill_h  = clampi((int)ceilf(52.0f * S), 24, r->fb_h);
+    r->theme_pill_x0 = clampi((int)floorf(14.0f * S), 0, r->fb_w - r->theme_pill_w);
+    r->theme_pill_y0 = clampi((int)floorf(52.0f * S), 0, r->fb_h - r->theme_pill_h);
+    r->theme_pill_cache = (uint32_t *)calloc((size_t)r->theme_pill_w * (size_t)r->theme_pill_h, sizeof(uint32_t));
+    r->theme_pill_cached_t = -1.0f;
+    r->theme_pill_used_x0 = 1;
+    r->theme_pill_used_x1 = 0;
 
     r->storage_w  = clampi((int)ceilf(324.0f * S), 64, r->fb_w);
     r->storage_h  = clampi((int)ceilf(114.0f * S), 32, r->fb_h);
@@ -1167,6 +1620,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->storage_y0 = clampi((int)floorf(4.0f * S), 0, r->fb_h - r->storage_h);
     r->storage_cache = (uint32_t *)calloc((size_t)r->storage_w * (size_t)r->storage_h, sizeof(uint32_t));
     r->storage_cached_valid = false;
+    r->storage_cached_theme = -1.0f;
     r->storage_used_x0 = 1;
     r->storage_used_x1 = 0;
 
@@ -1177,6 +1631,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->overlay_cache = (uint32_t *)calloc((size_t)r->overlay_w * (size_t)r->overlay_h, sizeof(uint32_t));
     r->overlay_cached_msg[0] = '\0';
     r->overlay_cached_err = false;
+    r->overlay_cached_theme = -1.0f;
 
     r->blur_w = (r->fb_w + 3) / 4;
     r->blur_h = (r->fb_h + 3) / 4;
@@ -1188,45 +1643,56 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
 bool vgcV2RenderInit(VgcV2Renderer *r, int fb_w, int fb_h) {
     if (!r || fb_w <= 0 || fb_h <= 0) return false;
     memset(r, 0, sizeof(VgcV2Renderer));
-    r->fb_w    = fb_w;
-    r->fb_h    = fb_h;
-    r->scale   = (float)fb_h / (float)VGC_V2_DESIGN_H;
-    r->dirty_h = clampi((int)ceilf(616.0f * r->scale), 0, fb_h);
+    r->fb_w          = fb_w;
+    r->fb_h          = fb_h;
+    r->scale         = (float)fb_h / (float)VGC_V2_DESIGN_H;
+    r->dirty_h       = clampi((int)ceilf(616.0f * r->scale), 0, fb_h);
+    r->last_bg_blend = -1.0f;
 
     size_t fb_bytes = (size_t)fb_w * (size_t)fb_h * sizeof(uint32_t);
-    r->bg_cache = (uint32_t *)malloc(fb_bytes);
-    r->backbuf  = (uint32_t *)malloc(fb_bytes);
-    if (!r->bg_cache || !r->backbuf) {
+    r->bg_cache_light = (uint32_t *)malloc(fb_bytes);
+    r->bg_cache_dark  = (uint32_t *)malloc(fb_bytes);
+    r->backbuf        = (uint32_t *)malloc(fb_bytes);
+    if (!r->bg_cache_light || !r->bg_cache_dark || !r->backbuf) {
         vgcV2RenderFree(r);
         return false;
     }
 
-    buildStaticBackground(r);
-    /* Copiar fondo completo al backbuffer (las filas 616..719 con la pildora footer quedan intactas) */
-    memcpy(r->backbuf, r->bg_cache, fb_bytes);
+    buildStaticBackground(r, r->bg_cache_light, &kThemeLight);
+    buildStaticBackground(r, r->bg_cache_dark,  &kThemeDark);
+    memcpy(r->backbuf, r->bg_cache_light, fb_bytes);
     buildPrebakedStaticSprites(r);
     return true;
 }
 
 void vgcV2RenderFree(VgcV2Renderer *r) {
     if (!r) return;
-    free(r->bg_cache);      r->bg_cache      = NULL;
-    free(r->backbuf);       r->backbuf       = NULL;
-    free(r->arrow_l_spr);   r->arrow_l_spr   = NULL;
-    free(r->arrow_r_spr);   r->arrow_r_spr   = NULL;
-    free(r->glow_spr);      r->glow_spr      = NULL;
-    free(r->shadow_mask);   r->shadow_mask   = NULL;
-    free(r->meta_cache);        r->meta_cache        = NULL;
-    free(r->footer_launch_spr); r->footer_launch_spr = NULL;
-    free(r->footer_eject_spr);  r->footer_eject_spr  = NULL;
-    free(r->dock_back_spr);     r->dock_back_spr     = NULL;
-    free(r->dock_front_spr);    r->dock_front_spr    = NULL;
-    free(r->clock_cache);       r->clock_cache       = NULL;
-    free(r->topbar_cache);      r->topbar_cache      = NULL;
-    free(r->storage_cache);     r->storage_cache     = NULL;
-    free(r->overlay_cache);     r->overlay_cache     = NULL;
-    free(r->blur_a);            r->blur_a            = NULL;
-    free(r->blur_b);            r->blur_b            = NULL;
+    free(r->bg_cache_light);      r->bg_cache_light      = NULL;
+    free(r->bg_cache_dark);       r->bg_cache_dark       = NULL;
+    free(r->backbuf);             r->backbuf             = NULL;
+    free(r->arrow_l_light);       r->arrow_l_light       = NULL;
+    free(r->arrow_r_light);       r->arrow_r_light       = NULL;
+    free(r->arrow_l_dark);        r->arrow_l_dark        = NULL;
+    free(r->arrow_r_dark);        r->arrow_r_dark        = NULL;
+    free(r->arrow_blend_tmp);     r->arrow_blend_tmp     = NULL;
+    free(r->glow_spr);            r->glow_spr            = NULL;
+    free(r->shadow_mask);         r->shadow_mask         = NULL;
+    free(r->meta_cache);          r->meta_cache          = NULL;
+    free(r->footer_launch_light); r->footer_launch_light = NULL;
+    free(r->footer_eject_light);  r->footer_eject_light  = NULL;
+    free(r->footer_launch_dark);  r->footer_launch_dark  = NULL;
+    free(r->footer_eject_dark);   r->footer_eject_dark   = NULL;
+    free(r->dock_back_spr);       r->dock_back_spr       = NULL;
+    free(r->dock_front_light);    r->dock_front_light    = NULL;
+    free(r->dock_front_dark);     r->dock_front_dark     = NULL;
+    free(r->dock_front_blend);    r->dock_front_blend    = NULL;
+    free(r->clock_cache);         r->clock_cache         = NULL;
+    free(r->topbar_cache);        r->topbar_cache        = NULL;
+    free(r->theme_pill_cache);    r->theme_pill_cache    = NULL;
+    free(r->storage_cache);       r->storage_cache       = NULL;
+    free(r->overlay_cache);       r->overlay_cache       = NULL;
+    free(r->blur_a);              r->blur_a              = NULL;
+    free(r->blur_b);              r->blur_b              = NULL;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1576,7 +2042,7 @@ static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t 
                                  int fb_w, int fb_h,
                                  const uint32_t *spr, float cx, float cy,
                                  float angle_rad, float scale, bool draw_shadow, int clip_max_y,
-                                 float opacity) {
+                                 float opacity, uint32_t shadow_rgb) {
     if (!r || !spr || scale <= 0.05f || opacity <= 0.005f) return;
     const uint32_t op256 = (opacity >= 0.995f) ? 256u : (uint32_t)(clampf(opacity, 0.0f, 1.0f) * 256.0f + 0.5f);
     if (op256 == 0u) return;
@@ -1616,6 +2082,7 @@ static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t 
         const int mh = r->shadow_h;
         const int32_t smax_u = mw << 16;
         const int32_t smax_v = mh << 16;
+        const uint8_t sr = colR(shadow_rgb), sg = colG(shadow_rgb), sb = colB(shadow_rgb);
         float sh_cx = cx + 2.5f * scale;
         float sh_cy = cy + 7.5f * scale;
         float s_dx0 = (float)ix0 + 0.5f - sh_cx;
@@ -1636,7 +2103,7 @@ static void drawCartridgeRotated(const VgcV2Renderer *r, uint32_t *fb, uint32_t 
                     uint8_t sa = smask[(v >> 16) * mw + (u >> 16)];
                     if (sa != 0) {
                         if (op256 < 256u) sa = (uint8_t)((sa * op256) >> 8);
-                        if (sa != 0) dst_row[k] = blendOver(dst_row[k], 38, 48, 64, sa);
+                        if (sa != 0) dst_row[k] = blendOver(dst_row[k], sr, sg, sb, sa);
                     }
                     u += du_dx;
                     v += dv_dx;
@@ -1945,7 +2412,8 @@ static void drawSevenSegBarV(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_
 }
 
 static void drawSevenSegDigit(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h,
-                              float x, float y, float w, float h, float thick, int digit, bool dst_has_alpha) {
+                              float x, float y, float w, float h, float thick, int digit,
+                              bool dst_has_alpha, const ThemePalette *pal) {
     /* Bits: 0=A(top), 1=B(top-R), 2=C(bot-R), 3=D(bot), 4=E(bot-L), 5=F(top-L), 6=G(mid) */
     static const uint8_t seg_lut[10] = {
         0x3F, /* 0 */
@@ -1960,8 +2428,8 @@ static void drawSevenSegDigit(uint32_t *fb, uint32_t stride_px, int fb_w, int fb
         0x6F  /* 9 */
     };
     uint8_t mask = (digit >= 0 && digit <= 9) ? seg_lut[digit] : 0;
-    const uint32_t col_on  = RGBA8(84, 88, 94, 255);
-    const uint32_t col_off = RGBA8(206, 211, 218, 175);
+    const uint32_t col_on  = pal->clock_seg_on;
+    const uint32_t col_off = pal->clock_seg_off;
 
     float gap = thick * 0.32f;
     float h_len = w - thick - gap * 2.0f;
@@ -1988,7 +2456,8 @@ static void drawSevenSegDigit(uint32_t *fb, uint32_t stride_px, int fb_w, int fb
 }
 
 static void drawDigitalClock7Seg(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h,
-                                 float cx, float top_y, float S, int hour, int min, int sec, bool dst_has_alpha) {
+                                 float cx, float top_y, float S, int hour, int min, int sec,
+                                 bool dst_has_alpha, const ThemePalette *pal) {
     float dw    = 22.0f * S;
     float dh    = 34.0f * S;
     float thick = 4.2f * S;
@@ -2002,21 +2471,21 @@ static void drawDigitalClock7Seg(uint32_t *fb, uint32_t stride_px, int fb_w, int
     int m1 = (min / 10) % 10;
     int m2 = min % 10;
 
-    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, x0, top_y, dw, dh, thick, h1, dst_has_alpha);
-    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, x0 + dw + dgap, top_y, dw, dh, thick, h2, dst_has_alpha);
+    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, x0, top_y, dw, dh, thick, h1, dst_has_alpha, pal);
+    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, x0 + dw + dgap, top_y, dw, dh, thick, h2, dst_has_alpha, pal);
 
     /* Dos puntos ':' estilo LCD */
     float colon_x = x0 + dw * 2.0f + dgap + cgap * 0.5f;
     float dot_sz = 4.2f * S;
-    uint32_t colon_col = ((sec & 1) == 0) ? RGBA8(84, 88, 94, 255) : RGBA8(178, 184, 192, 220);
+    uint32_t colon_col = ((sec & 1) == 0) ? pal->clock_colon_on : pal->clock_colon_off;
     fillRoundedRectAA(fb, stride_px, fb_w, fb_h, colon_x - dot_sz * 0.5f, top_y + dh * 0.28f - dot_sz * 0.5f,
                       dot_sz, dot_sz, 0.8f * S, colon_col, colon_col, dst_has_alpha);
     fillRoundedRectAA(fb, stride_px, fb_w, fb_h, colon_x - dot_sz * 0.5f, top_y + dh * 0.72f - dot_sz * 0.5f,
                       dot_sz, dot_sz, 0.8f * S, colon_col, colon_col, dst_has_alpha);
 
     float mx0 = x0 + dw * 2.0f + dgap + cgap;
-    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, mx0, top_y, dw, dh, thick, m1, dst_has_alpha);
-    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, mx0 + dw + dgap, top_y, dw, dh, thick, m2, dst_has_alpha);
+    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, mx0, top_y, dw, dh, thick, m1, dst_has_alpha, pal);
+    drawSevenSegDigit(fb, stride_px, fb_w, fb_h, mx0 + dw + dgap, top_y, dw, dh, thick, m2, dst_has_alpha, pal);
 }
 
 /* Halo/sombra difusa SDF alrededor de una pildora redondeada */
@@ -2067,8 +2536,9 @@ static void formatGameSizePillText(uint64_t bytes, char *out, size_t out_sz) {
 /* Etiquetas minimalistas en pildora (Update vX.Y.Z + DLC ✓ + Tamano + INSERTADO) solo para el juego seleccionado */
 static void drawSelectedGameMetaPills(uint32_t *fb, uint32_t stride_px, int fb_w, int fb_h,
                                       float cx, float top_y, float S, float pulse,
-                                      const VgcV2GameEntry *g, bool is_inserted, bool dst_has_alpha) {
-    if (!g) return;
+                                      const VgcV2GameEntry *g, bool is_inserted, bool dst_has_alpha,
+                                      const ThemePalette *pal) {
+    if (!g || !pal) return;
 
     const char *ver_tag = (g->update_version[0]) ? g->update_version
                         : ((g->version[0]) ? g->version : "v1.0.0");
@@ -2126,25 +2596,29 @@ static void drawSelectedGameMetaPills(uint32_t *fb, uint32_t stride_px, int fb_w
     if (is_inserted) total_w += pill_gap + ins_w;
     float cur_x = cx - total_w * 0.5f;
 
-    /* 1. Pildora izquierda: blanca translucida con borde sutil azul neon */
+    /* 1. Pildora izquierda: glassmorphism translucida con borde sutil azul neon */
     float text_base = pill_cy + 6.5f * S;
     drawPillOuterGlow(fb, stride_px, fb_w, fb_h,
                       cur_x, top_y, upd_w, pill_h, pill_r,
-                      2.0f * S, 7.0f * S, 118, 138, 162, 34.0f, dst_has_alpha);
+                      2.0f * S, 7.0f * S,
+                      colR(pal->upd_pill_shadow), colG(pal->upd_pill_shadow), colB(pal->upd_pill_shadow),
+                      (float)colA(pal->upd_pill_shadow), dst_has_alpha);
     drawPillOuterGlow(fb, stride_px, fb_w, fb_h,
                       cur_x, top_y, upd_w, pill_h, pill_r,
-                      0.0f, 4.5f * S, 64, 194, 248, 34.0f, dst_has_alpha);
+                      0.0f, 4.5f * S,
+                      colR(pal->upd_pill_glow), colG(pal->upd_pill_glow), colB(pal->upd_pill_glow),
+                      (float)colA(pal->upd_pill_glow), dst_has_alpha);
     fillRoundedRectAA(fb, stride_px, fb_w, fb_h,
                       cur_x, top_y, upd_w, pill_h, pill_r,
-                      RGBA8(255, 255, 255, 224), RGBA8(242, 248, 254, 212), dst_has_alpha);
+                      pal->upd_pill_bg_top, pal->upd_pill_bg_bot, dst_has_alpha);
     strokeRoundedRectAA(fb, stride_px, fb_w, fb_h,
                         cur_x, top_y, upd_w, pill_h, pill_r,
-                        1.45f * S, RGBA8(116, 200, 244, 225), dst_has_alpha);
+                        1.45f * S, pal->upd_pill_border, dst_has_alpha);
 
     drawTextTruncCentered(fb, stride_px, fb_w, fb_h, &g_font_badge,
                           cur_x + upd_w * 0.5f, text_base,
                           upd_label, upd_w - 22.0f * S,
-                          RGBA8(64, 80, 98, 255), S, dst_has_alpha);
+                          pal->upd_pill_text, S, dst_has_alpha);
     cur_x += upd_w;
 
     /* 2. Pildora DLC ✓: azul neon brillante con texto blanco y check vectorial */
@@ -2351,31 +2825,34 @@ static void formatStorageLabel(char *dst, size_t dst_sz, const char *prefix, con
     }
 }
 
-/* Tarjeta dual translúcida de almacenamiento (microSD + USB) en esquina superior derecha */
+/* Tarjeta dual translucida de almacenamiento (microSD + USB) en esquina superior derecha */
 static void drawStorageDualCard(uint32_t *buf, uint32_t stride_px, int buf_w, int buf_h,
                                 float card_x, float card_y, float S,
-                                const VgcV2StorageInfo *sd, const VgcV2StorageInfo *usb) {
+                                const VgcV2StorageInfo *sd, const VgcV2StorageInfo *usb,
+                                const ThemePalette *pal) {
     const float card_w = 296.0f * S;
     const float card_h = 88.0f * S;
     const float card_r = 14.0f * S;
     const float row_h  = card_h * 0.5f;
 
-    /* 1. Sombra difusa + cuerpo blanco translucido con borde sutil */
+    /* 1. Sombra difusa + cuerpo glassmorphism con borde sutil */
     drawPillOuterGlow(buf, stride_px, buf_w, buf_h,
                       card_x, card_y, card_w, card_h, card_r,
-                      2.5f * S, 9.0f * S, 112, 126, 144, 38.0f, true);
+                      2.5f * S, 9.0f * S,
+                      colR(pal->storage_shadow), colG(pal->storage_shadow), colB(pal->storage_shadow),
+                      (float)colA(pal->storage_shadow), true);
     fillRoundedRectAA(buf, stride_px, buf_w, buf_h,
                       card_x, card_y, card_w, card_h, card_r,
-                      RGBA8(254, 255, 255, 232), RGBA8(244, 248, 252, 224), true);
+                      pal->storage_bg_top, pal->storage_bg_bot, true);
     strokeRoundedRectAA(buf, stride_px, buf_w, buf_h,
                         card_x, card_y, card_w, card_h, card_r,
-                        1.15f * S, RGBA8(208, 218, 230, 220), true);
+                        1.15f * S, pal->storage_border, true);
 
     /* Separador horizontal sutil entre fila microSD y fila USB */
     drawLineCapsuleAA(buf, stride_px, buf_w, buf_h,
                       card_x + 12.0f * S, card_y + row_h,
                       card_x + card_w - 12.0f * S, card_y + row_h,
-                      0.55f * S, RGBA8(214, 222, 232, 165), true);
+                      0.55f * S, pal->storage_divider, true);
 
     const float icon_cx   = card_x + 24.0f * S;
     const float content_x = card_x + 44.0f * S;
@@ -2388,8 +2865,8 @@ static void drawStorageDualCard(uint32_t *buf, uint32_t stride_px, int buf_w, in
     {
         float ry = card_y;
         bool sd_ok = (sd && sd->connected && sd->has_space_info && sd->total_bytes > 0);
-        uint32_t sd_icon_col = sd_ok ? RGBA8(32, 178, 248, 255) : RGBA8(168, 178, 190, 220);
-        uint32_t sd_txt_col  = sd_ok ? RGBA8(54, 70, 88, 255)   : RGBA8(138, 148, 162, 255);
+        uint32_t sd_icon_col = sd_ok ? pal->storage_icon_on : pal->storage_icon_off;
+        uint32_t sd_txt_col  = sd_ok ? pal->storage_text_on : pal->storage_text_off;
 
         drawMiniMicroSdIcon(buf, stride_px, buf_w, buf_h, icon_cx, ry + row_h * 0.5f, S, sd_icon_col);
 
@@ -2401,7 +2878,7 @@ static void drawStorageDualCard(uint32_t *buf, uint32_t stride_px, int buf_w, in
         float by = ry + 27.5f * S;
         fillRoundedRectAA(buf, stride_px, buf_w, buf_h,
                           content_x, by, bar_w, bar_h, bar_r,
-                          RGBA8(216, 224, 234, 235), RGBA8(224, 230, 238, 235), true);
+                          pal->storage_track_on_top, pal->storage_track_on_bot, true);
         if (sd_ok && sd->used_ratio > 0.002f) {
             float fw = clampf(bar_w * sd->used_ratio, bar_h, bar_w);
             drawPillOuterGlow(buf, stride_px, buf_w, buf_h,
@@ -2418,8 +2895,8 @@ static void drawStorageDualCard(uint32_t *buf, uint32_t stride_px, int buf_w, in
         float ry = card_y + row_h;
         bool usb_conn = (usb && usb->connected);
         bool usb_ok   = (usb_conn && usb->has_space_info && usb->total_bytes > 0);
-        uint32_t usb_icon_col = usb_conn ? RGBA8(32, 178, 248, 255) : RGBA8(168, 178, 190, 220);
-        uint32_t usb_txt_col  = usb_conn ? RGBA8(54, 70, 88, 255)   : RGBA8(138, 148, 162, 255);
+        uint32_t usb_icon_col = usb_conn ? pal->storage_icon_on : pal->storage_icon_off;
+        uint32_t usb_txt_col  = usb_conn ? pal->storage_text_on : pal->storage_text_off;
 
         drawMiniUsbIcon(buf, stride_px, buf_w, buf_h, icon_cx, ry + row_h * 0.5f, S, usb_icon_col);
 
@@ -2429,10 +2906,11 @@ static void drawStorageDualCard(uint32_t *buf, uint32_t stride_px, int buf_w, in
                        content_x, ry + 19.5f * S, usb_lbl, usb_txt_col, txt_scale, 0.0f, true);
 
         float by = ry + 27.5f * S;
-        uint32_t track_col = usb_conn ? RGBA8(216, 224, 234, 235) : RGBA8(226, 232, 238, 195);
+        uint32_t track_top = usb_conn ? pal->storage_track_on_top : pal->storage_track_off;
+        uint32_t track_bot = usb_conn ? pal->storage_track_on_bot : pal->storage_track_off;
         fillRoundedRectAA(buf, stride_px, buf_w, buf_h,
                           content_x, by, bar_w, bar_h, bar_r,
-                          track_col, track_col, true);
+                          track_top, track_bot, true);
         if (usb_ok && usb->used_ratio > 0.002f) {
             float fw = clampf(bar_w * usb->used_ratio, bar_h, bar_w);
             drawPillOuterGlow(buf, stride_px, buf_w, buf_h,
@@ -2449,7 +2927,7 @@ static void drawStorageDualCard(uint32_t *buf, uint32_t stride_px, int buf_w, in
 static void drawTopFilterAndCounter(uint32_t *buf, uint32_t stride_px, int buf_w, int buf_h,
                                     float cx, float pill_y, float counter_base_y, float S,
                                     VgcV2FilterMode filter_mode, int selected_idx, int filtered_count,
-                                    bool usb_connected) {
+                                    bool usb_connected, const ThemePalette *pal) {
     const float pill_w = 396.0f * S;
     const float pill_h = 42.0f * S;
     const float pill_r = pill_h * 0.5f;
@@ -2461,15 +2939,17 @@ static void drawTopFilterAndCounter(uint32_t *buf, uint32_t stride_px, int buf_w
     /* 1. Sombra difusa suave bajo la pildora flotante */
     drawPillOuterGlow(buf, stride_px, buf_w, buf_h,
                       pill_x, pill_y, pill_w, pill_h, pill_r,
-                      3.0f * S, 10.0f * S, 112, 126, 144, 42.0f, true);
+                      3.0f * S, 10.0f * S,
+                      colR(pal->filter_shadow), colG(pal->filter_shadow), colB(pal->filter_shadow),
+                      (float)colA(pal->filter_shadow), true);
 
-    /* 2. Cuerpo blanco minimalista de la pildora + borde sutil */
+    /* 2. Cuerpo glassmorphism de la pildora + borde sutil */
     fillRoundedRectAA(buf, stride_px, buf_w, buf_h,
                       pill_x, pill_y, pill_w, pill_h, pill_r,
-                      RGBA8(253, 254, 255, 245), RGBA8(243, 246, 250, 245), true);
+                      pal->filter_bg_top, pal->filter_bg_bot, true);
     strokeRoundedRectAA(buf, stride_px, buf_w, buf_h,
                         pill_x, pill_y, pill_w, pill_h, pill_r,
-                        1.2f * S, RGBA8(208, 216, 226, 225), true);
+                        1.2f * S, pal->filter_border, true);
 
     /* 3. Separadores verticales sutiles entre pestanas inactivas */
     for (int d = 1; d <= 2; d++) {
@@ -2477,10 +2957,10 @@ static void drawTopFilterAndCounter(uint32_t *buf, uint32_t stride_px, int buf_w
         float dx = pill_x + (float)d * tab_w;
         drawLineCapsuleAA(buf, stride_px, buf_w, buf_h,
                           dx, pill_cy - 9.0f * S, dx, pill_cy + 9.0f * S,
-                          0.65f * S, RGBA8(200, 210, 222, 195), true);
+                          0.65f * S, pal->filter_divider, true);
     }
 
-    /* 4. Pildora interior activa azul cian/celeste con resplandor suave */
+    /* 4. Pildora interior activa azul cian/neon con resplandor suave */
     {
         float ax = pill_x + (float)active_tab * tab_w + 4.0f * S;
         float ay = pill_y + 3.5f * S;
@@ -2515,8 +2995,8 @@ static void drawTopFilterAndCounter(uint32_t *buf, uint32_t stride_px, int buf_w
         } else {
             float tw = measureTextScaled(&g_font_badge, kTabLabels[t], S, 0.0f);
             uint32_t tab_col = (t == VGC_V2_FILTER_USB && !usb_connected)
-                ? RGBA8(168, 178, 190, 210)
-                : RGBA8(102, 114, 130, 255);
+                ? pal->filter_tab_disabled
+                : pal->filter_tab_inactive;
             drawTextBuffer(buf, stride_px, buf_w, buf_h, &g_font_badge,
                            tcx - tw * 0.5f, tab_text_base,
                            kTabLabels[t], tab_col, S, 0.0f, true);
@@ -2532,10 +3012,10 @@ static void drawTopFilterAndCounter(uint32_t *buf, uint32_t stride_px, int buf_w
         const float by = pill_cy - bh * 0.5f;
         const float lx = pill_x - gap - bw;
         const float rx = pill_x + pill_w + gap;
-        const uint32_t bg_t = RGBA8(248, 250, 253, 215);
-        const uint32_t bg_b = RGBA8(238, 242, 248, 215);
-        const uint32_t brd  = RGBA8(116, 128, 144, 225);
-        const uint32_t fg   = RGBA8(82, 94, 110, 255);
+        const uint32_t bg_t = pal->filter_lr_bg_top;
+        const uint32_t bg_b = pal->filter_lr_bg_bot;
+        const uint32_t brd  = pal->filter_lr_border;
+        const uint32_t fg   = pal->filter_lr_fg;
         const float l_scale = 0.85f * S;
         const float l_base  = pill_cy + 5.5f * S;
 
@@ -2567,10 +3047,151 @@ static void drawTopFilterAndCounter(uint32_t *buf, uint32_t stride_px, int buf_w
         float x0 = cx - (w_cur + w_tot) * 0.5f;
 
         drawTextBuffer(buf, stride_px, buf_w, buf_h, &g_font_btn,
-                       x0, counter_base_y, cur_str, RGBA8(44, 68, 92, 255), cur_scale, 0.0f, true);
+                       x0, counter_base_y, cur_str, pal->counter_primary, cur_scale, 0.0f, true);
         drawTextBuffer(buf, stride_px, buf_w, buf_h, &g_font_pill,
-                       x0 + w_cur, counter_base_y, tot_str, RGBA8(118, 132, 148, 255), tot_scale, 0.0f, true);
+                       x0 + w_cur, counter_base_y, tot_str, pal->counter_secondary, tot_scale, 0.0f, true);
     }
+}
+
+/* Icono vectorial anti-aliased de Sol (☀) y Luna creciente (☾) con transicion animada */
+static void drawSunMoonIconAA(uint32_t *buf, uint32_t stride_px, int buf_w, int buf_h,
+                              float cx, float cy, float S, float theme_blend,
+                              const ThemePalette *pal) {
+    float t = clampf(theme_blend, 0.0f, 1.0f);
+
+    /* 1. Sol ☀ (visible en Tema Claro, se encoge y gira suavemente al pasar a Oscuro) */
+    float sun_a = clampf(1.0f - t * 1.55f, 0.0f, 1.0f);
+    if (sun_a > 0.01f) {
+        float sc = (0.55f + 0.45f * sun_a) * S;
+        float rot = t * 1.15f;
+        uint32_t scol = scaleAlpha(pal->theme_pill_icon_sun, sun_a);
+        fillCircleAA(buf, stride_px, buf_w, buf_h, cx, cy, 3.8f * sc, scol, true);
+        for (int i = 0; i < 8; i++) {
+            float ang = rot + (float)i * ((float)M_PI * 0.25f);
+            float ca = cosf(ang), sa = sinf(ang);
+            float r0 = 5.4f * sc;
+            float r1 = 7.5f * sc;
+            drawLineCapsuleAA(buf, stride_px, buf_w, buf_h,
+                              cx + ca * r0, cy + sa * r0,
+                              cx + ca * r1, cy + sa * r1,
+                              0.85f * sc, scol, true);
+        }
+    }
+
+    /* 2. Luna creciente ☾ (emerge rotando suavemente al pasar a Tema Oscuro) */
+    float moon_a = clampf((t - 0.35f) * 1.55f, 0.0f, 1.0f);
+    if (moon_a > 0.01f) {
+        float sc = (0.55f + 0.45f * moon_a) * S;
+        float rot = (1.0f - moon_a) * -0.9f;
+        float outer_r = 6.6f * sc;
+        float cut_r   = 5.5f * sc;
+        float off_x   = (3.3f * cosf(rot) - (-2.1f) * sinf(rot)) * sc;
+        float off_y   = (3.3f * sinf(rot) + (-2.1f) * cosf(rot)) * sc;
+        uint8_t mr = colR(pal->theme_pill_icon_moon);
+        uint8_t mg = colG(pal->theme_pill_icon_moon);
+        uint8_t mb = colB(pal->theme_pill_icon_moon);
+        float   ma = (float)colA(pal->theme_pill_icon_moon) * moon_a;
+
+        int ix0 = clampi((int)floorf(cx - outer_r - 2.0f), 0, buf_w - 1);
+        int iy0 = clampi((int)floorf(cy - outer_r - 2.0f), 0, buf_h - 1);
+        int ix1 = clampi((int)ceilf(cx + outer_r + 2.0f), 0, buf_w - 1);
+        int iy1 = clampi((int)ceilf(cy + outer_r + 2.0f), 0, buf_h - 1);
+        for (int py = iy0; py <= iy1; py++) {
+            float y = (float)py + 0.5f;
+            uint32_t *row = &buf[py * stride_px];
+            for (int px = ix0; px <= ix1; px++) {
+                float x = (float)px + 0.5f;
+                float d_out = hypotf(x - cx, y - cy) - outer_r;
+                float d_cut = -(hypotf(x - (cx + off_x), y - (cy + off_y)) - cut_r);
+                float d = (d_out > d_cut) ? d_out : d_cut;
+                if (d < 0.75f) {
+                    float cov = clampf(0.5f - d, 0.0f, 1.0f);
+                    uint8_t a = (uint8_t)(cov * ma + 0.5f);
+                    if (a > 0) row[px] = blendOverRgba(row[px], mr, mg, mb, a);
+                }
+            }
+        }
+    }
+}
+
+/* Pequena pildora translucida indicadora debajo del titulo: "(-) Tema: Claro ☀" / "(-) Tema: Oscuro ☾" */
+static void drawThemeIndicatorPill(uint32_t *buf, uint32_t stride_px, int buf_w, int buf_h,
+                                   float px, float py, float S, float theme_blend,
+                                   const ThemePalette *pal) {
+    const float pw = 178.0f * S;
+    const float ph = 29.0f * S;
+    const float pr = ph * 0.5f;
+    const float cy = py + ph * 0.5f;
+
+    /* Sombra difusa + cuerpo glassmorphism translucido + borde sutil */
+    drawPillOuterGlow(buf, stride_px, buf_w, buf_h,
+                      px, py, pw, ph, pr,
+                      2.0f * S, 7.0f * S,
+                      colR(pal->theme_pill_shadow), colG(pal->theme_pill_shadow), colB(pal->theme_pill_shadow),
+                      (float)colA(pal->theme_pill_shadow), true);
+    fillRoundedRectAA(buf, stride_px, buf_w, buf_h,
+                      px, py, pw, ph, pr,
+                      pal->theme_pill_bg_top, pal->theme_pill_bg_bot, true);
+    strokeRoundedRectAA(buf, stride_px, buf_w, buf_h,
+                        px, py, pw, ph, pr,
+                        1.15f * S, pal->theme_pill_border, true);
+
+    /* Icono circular compacto (-) a la izquierda */
+    float bx = px + 16.0f * S;
+    float br = 8.0f * S;
+    {
+        /* Dibujo AA del aro circular sobre buffer RGBA */
+        float half_t = 0.75f * S;
+        int ix0 = clampi((int)floorf(bx - br - half_t - 1.5f), 0, buf_w - 1);
+        int iy0 = clampi((int)floorf(cy - br - half_t - 1.5f), 0, buf_h - 1);
+        int ix1 = clampi((int)ceilf(bx + br + half_t + 1.5f), 0, buf_w - 1);
+        int iy1 = clampi((int)ceilf(cy + br + half_t + 1.5f), 0, buf_h - 1);
+        uint8_t cr = colR(pal->theme_pill_badge_fg);
+        uint8_t cg = colG(pal->theme_pill_badge_fg);
+        uint8_t cb = colB(pal->theme_pill_badge_fg);
+        float   ca = (float)colA(pal->theme_pill_badge_fg);
+        for (int yy = iy0; yy <= iy1; yy++) {
+            float dy = (float)yy + 0.5f - cy;
+            uint32_t *row = &buf[yy * stride_px];
+            for (int xx = ix0; xx <= ix1; xx++) {
+                float dx = (float)xx + 0.5f - bx;
+                float d = fabsf(hypotf(dx, dy) - br) - half_t;
+                if (d < 0.75f) {
+                    float cov = clampf(0.5f - d, 0.0f, 1.0f);
+                    uint8_t a = (uint8_t)(cov * ca + 0.5f);
+                    if (a > 0) row[xx] = blendOverRgba(row[xx], cr, cg, cb, a);
+                }
+            }
+        }
+        drawLineCapsuleAA(buf, stride_px, buf_w, buf_h,
+                          bx - 3.6f * S, cy, bx + 3.6f * S, cy,
+                          0.9f * S, pal->theme_pill_badge_fg, true);
+    }
+
+    /* Texto "Tema: Claro" <-> "Tema: Oscuro" con crossfade limpio */
+    const float tscale = 0.80f * S;
+    const float tx = px + 30.0f * S;
+    const float tb = cy + 5.3f * S;
+    const char *prefix = "Tema: ";
+    float pref_w = measureTextScaled(&g_font_badge, prefix, tscale, 0.0f);
+    drawTextBuffer(buf, stride_px, buf_w, buf_h, &g_font_badge,
+                   tx, tb, prefix, pal->theme_pill_text, tscale, 0.0f, true);
+
+    float light_txt_a = clampf(1.0f - theme_blend * 2.0f, 0.0f, 1.0f);
+    float dark_txt_a  = clampf((theme_blend - 0.5f) * 2.0f, 0.0f, 1.0f);
+    if (light_txt_a > 0.01f) {
+        drawTextBuffer(buf, stride_px, buf_w, buf_h, &g_font_badge_b,
+                       tx + pref_w, tb, "Claro",
+                       scaleAlpha(pal->theme_pill_text, light_txt_a), tscale, 0.0f, true);
+    }
+    if (dark_txt_a > 0.01f) {
+        drawTextBuffer(buf, stride_px, buf_w, buf_h, &g_font_badge_b,
+                       tx + pref_w, tb, "Oscuro",
+                       scaleAlpha(pal->theme_pill_text, dark_txt_a), tscale, 0.0f, true);
+    }
+
+    /* Icono vectorial animado Sol ☀ / Luna ☾ en el extremo derecho de la pildora */
+    drawSunMoonIconAA(buf, stride_px, buf_w, buf_h, px + pw - 19.0f * S, cy, S, theme_blend, pal);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2645,11 +3266,17 @@ int vgcV2CountVisibleCarts(const VgcV2Catalog *cat, const VgcV2UiState *ui) {
 /* -------------------------------------------------------------------------- */
 /* Desenfoque suave + atenuacion de fondo y ventanas flotantes (glassmorphism)*/
 /* -------------------------------------------------------------------------- */
-static void applyBackdropBlurAndDim(VgcV2Renderer *r, uint32_t *bb, float alpha) {
-    if (!r || !bb || alpha <= 0.005f) return;
+static void applyBackdropBlurAndDim(VgcV2Renderer *r, uint32_t *bb, float alpha,
+                                    const ThemePalette *pal) {
+    if (!r || !bb || alpha <= 0.005f || !pal) return;
     const int W = r->fb_w;
     const int H = r->fb_h;
     const float a = clampf(alpha, 0.0f, 1.0f);
+    const uint32_t dim_r = colR(pal->modal_backdrop_tint);
+    const uint32_t dim_g = colG(pal->modal_backdrop_tint);
+    const uint32_t dim_b = colB(pal->modal_backdrop_tint);
+    const uint32_t dim_w = colA(pal->modal_backdrop_tint);
+    const uint32_t src_w = 255u - dim_w;
 
     if (r->blur_a && r->blur_b && r->blur_w > 2 && r->blur_h > 2) {
         const int bw = r->blur_w;
@@ -2688,7 +3315,7 @@ static void applyBackdropBlurAndDim(VgcV2Renderer *r, uint32_t *bb, float alpha)
             }
         }
 
-        /* 3. Desenfoque separable 3-tap vertical (1-2-1) + atenuacion fria sutil */
+        /* 3. Desenfoque separable 3-tap vertical (1-2-1) + atenuacion segun tema activo */
         for (int by = 0; by < bh; by++) {
             const uint32_t *ru = &r->blur_b[(by > 0) ? ((by - 1) * bw) : 0];
             const uint32_t *rc = &r->blur_b[by * bw];
@@ -2699,10 +3326,9 @@ static void applyBackdropBlurAndDim(VgcV2Renderer *r, uint32_t *bb, float alpha)
                 uint32_t sr = ((pu & 0xFFu) + ((pc & 0xFFu) << 1) + (pd & 0xFFu)) >> 2;
                 uint32_t sg = (((pu >> 8) & 0xFFu) + (((pc >> 8) & 0xFFu) << 1) + ((pd >> 8) & 0xFFu)) >> 2;
                 uint32_t sb = (((pu >> 16) & 0xFFu) + (((pc >> 16) & 0xFFu) << 1) + ((pd >> 16) & 0xFFu)) >> 2;
-                /* Atenuar fondo ~30% hacia azul pizarra suave para realzar el cristal blanco */
-                sr = (sr * 176u + 18u * 79u) >> 8;
-                sg = (sg * 176u + 28u * 79u) >> 8;
-                sb = (sb * 176u + 42u * 79u) >> 8;
+                sr = (sr * src_w + dim_r * dim_w) >> 8;
+                sg = (sg * src_w + dim_g * dim_w) >> 8;
+                sb = (sb * src_w + dim_b * dim_w) >> 8;
                 dst[bx] = RGBA8(sr, sg, sb, 255);
             }
         }
@@ -2729,9 +3355,9 @@ static void applyBackdropBlurAndDim(VgcV2Renderer *r, uint32_t *bb, float alpha)
             }
         }
     } else {
-        uint8_t da = (uint8_t)(a * 96.0f + 0.5f);
+        uint8_t da = (uint8_t)(a * (float)dim_w + 0.5f);
         for (int i = 0; i < W * H; i++) {
-            bb[i] = blendOver(bb[i], 18, 28, 42, da);
+            bb[i] = blendOver(bb[i], (uint8_t)dim_r, (uint8_t)dim_g, (uint8_t)dim_b, da);
         }
     }
 }
@@ -2914,12 +3540,13 @@ static void drawNeonSpinnerAA(uint32_t *buf, uint32_t stride_px, int W, int H,
 }
 
 static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
-                              const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+                              const VgcV2Catalog *cat, const VgcV2UiState *ui,
+                              const ThemePalette *pal) {
     const int W = r->fb_w;
     const int H = r->fb_h;
     const float S = r->scale;
     const float a = clampf(ui->mount_modal_alpha, 0.0f, 1.0f);
-    if (a <= 0.005f) return;
+    if (a <= 0.005f || !pal) return;
 
     const float t = ui->mount_modal_time;
     const float slide_y = (1.0f - a) * 14.0f * S;
@@ -2931,18 +3558,22 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     const float y0 = cy - ch * 0.5f;
     const float rad = 24.0f * S;
 
-    /* Sombra suave + halo perimetral glassmorphism blanco/cian */
+    /* Sombra suave + halo perimetral glassmorphism */
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 10.0f * S, cw, ch, rad,
-                      0.0f, 26.0f * S, 16, 36, 58, a * 88.0f, false);
+                      0.0f, 26.0f * S,
+                      colR(pal->modal_shadow), colG(pal->modal_shadow), colB(pal->modal_shadow),
+                      a * (float)colA(pal->modal_shadow), false);
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      0.0f, 14.0f * S, 180, 232, 255, a * 75.0f, false);
+                      0.0f, 14.0f * S,
+                      colR(pal->modal_halo), colG(pal->modal_halo), colB(pal->modal_halo),
+                      a * (float)colA(pal->modal_halo), false);
 
-    /* Tarjeta modal translucida blanca (glassmorphism) */
+    /* Tarjeta modal translucida (glassmorphism) */
     fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      RGBA8(255, 255, 255, (uint8_t)(a * 234.0f)),
-                      RGBA8(236, 246, 255, (uint8_t)(a * 226.0f)), false);
+                      scaleAlpha(pal->modal_bg_top, a),
+                      scaleAlpha(pal->modal_bg_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.6f * S,
-                        RGBA8(255, 255, 255, (uint8_t)(a * 245.0f)), false);
+                        scaleAlpha(pal->modal_border, a), false);
 
     /* --- Ilustracion superior: cartucho descendiendo hacia ranura brillante --- */
     float slot_cx = cx;
@@ -2959,11 +3590,11 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     /* Bisel exterior minimalista de la ranura */
     fillRoundedRectAA(bb, stride_px, W, H,
                       slot_cx - slot_bw * 0.5f, slot_cy - slot_bh * 0.5f, slot_bw, slot_bh, 11.0f * S,
-                      RGBA8(246, 251, 255, (uint8_t)(a * 242.0f)),
-                      RGBA8(224, 236, 248, (uint8_t)(a * 242.0f)), false);
+                      scaleAlpha(pal->modal_slot_top, a),
+                      scaleAlpha(pal->modal_slot_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H,
                         slot_cx - slot_bw * 0.5f, slot_cy - slot_bh * 0.5f, slot_bw, slot_bh, 11.0f * S,
-                        1.4f * S, RGBA8(168, 194, 218, (uint8_t)(a * 225.0f)), false);
+                        1.4f * S, scaleAlpha(pal->modal_slot_border, a), false);
 
     /* Cavidad oscura retroiluminada de la ranura */
     float cav_w = 114.0f * S;
@@ -2997,9 +3628,8 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
         cspr = cat->games[ui->mount_modal_game_idx].cart_sprite;
     }
     if (cspr && a > 0.15f) {
-        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cx, cart_cy, -0.025f, 0.45f, false, H, a);
+        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cx, cart_cy, -0.025f, 0.45f, false, H, a, pal->cart_shadow_rgb);
     } else {
-        /* Respaldo minimalista si no hubiera sprite */
         float kw = 82.0f * S, kh = 118.0f * S;
         fillRoundedRectAA(bb, stride_px, W, H, cx - kw * 0.5f, cart_cy - kh * 0.5f, kw, kh, 9.0f * S,
                           RGBA8(56, 64, 76, (uint8_t)(a * 245.0f)),
@@ -3027,11 +3657,11 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     /* --- Texto destacado central: "Montando..." + nombre del juego --- */
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
                           cx, y0 + 264.0f * S, "Montando...", cw - 44.0f * S,
-                          RGBA8(26, 42, 60, (uint8_t)(a * 255.0f)), 1.04f * S, false);
+                          scaleAlpha(pal->modal_title, a), 1.04f * S, false);
     const char *gtitle = (ui->mount_modal_title[0]) ? ui->mount_modal_title : "Cartucho Nintendo Switch";
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                           cx, y0 + 296.0f * S, gtitle, cw - 48.0f * S,
-                          RGBA8(72, 92, 114, (uint8_t)(a * 255.0f)), 0.94f * S, false);
+                          scaleAlpha(pal->modal_subtitle, a), 0.94f * S, false);
 
     /* --- Spinner circular azul neon --- */
     drawNeonSpinnerAA(bb, stride_px, W, H, cx, y0 + 340.0f * S, 17.0f * S, 4.0f * S, t * 4.8f, a);
@@ -3042,8 +3672,8 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     float bar_x = cx - bar_w * 0.5f;
     float bar_y = y0 + 382.0f * S;
     fillRoundedRectAA(bb, stride_px, W, H, bar_x, bar_y, bar_w, bar_h, bar_h * 0.5f,
-                      RGBA8(198, 214, 230, (uint8_t)(a * 220.0f)),
-                      RGBA8(212, 224, 238, (uint8_t)(a * 220.0f)), false);
+                      scaleAlpha(pal->modal_track_top, a),
+                      scaleAlpha(pal->modal_track_bot, a), false);
 
     float prog = clampf(ui->mount_modal_progress, 0.10f, 1.0f);
     float fill_w = bar_w * prog;
@@ -3064,7 +3694,7 @@ static void drawMountingModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     /* --- Texto complementario inferior simple --- */
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                           cx, y0 + 420.0f * S, "Por favor, espera...", cw - 48.0f * S,
-                          RGBA8(96, 114, 136, (uint8_t)(a * 245.0f)), 0.86f * S, false);
+                          scaleAlpha(pal->modal_muted, a), 0.86f * S, false);
 }
 
 static void drawModalStorageBadge(uint32_t *bb, uint32_t stride_px, int W, int H,
@@ -3185,8 +3815,9 @@ static void drawCurvedTransferArrow(uint32_t *bb, uint32_t stride_px, int W, int
 /* Anillo circular de porcentaje real (ej. "62%") */
 static void drawProgressRingWithPercent(uint32_t *bb, uint32_t stride_px, int W, int H,
                                         float cx, float cy, float radius, float thickness,
-                                        float prog, float S, float alpha) {
-    if (alpha <= 0.01f) return;
+                                        float prog, float S, float alpha,
+                                        const ThemePalette *pal) {
+    if (alpha <= 0.01f || !pal) return;
     prog = clampf(prog, 0.0f, 1.0f);
     float half_t = thickness * 0.5f;
     int ix0 = clampi((int)floorf(cx - radius - half_t - 3.0f), 0, W - 1);
@@ -3196,6 +3827,8 @@ static void drawProgressRingWithPercent(uint32_t *bb, uint32_t stride_px, int W,
     const float two_pi = (float)(2.0 * M_PI);
     const float start_ang = -(float)(M_PI * 0.5);
     const float fill_ang = prog * two_pi;
+    const uint8_t tr = colR(pal->modal_ring_track), tg = colG(pal->modal_ring_track), tb = colB(pal->modal_ring_track);
+    const float   ta_max = (float)colA(pal->modal_ring_track);
 
     for (int py = iy0; py <= iy1; py++) {
         float dy = (float)py + 0.5f - cy;
@@ -3207,9 +3840,9 @@ static void drawProgressRingWithPercent(uint32_t *bb, uint32_t stride_px, int W,
             if (d < 1.5f) {
                 float cov = clampf(0.55f - d, 0.0f, 1.0f);
                 if (cov > 0.01f) {
-                    /* Pista gris suave */
-                    uint8_t ta = (uint8_t)(cov * 115.0f * alpha + 0.5f);
-                    if (ta > 0) row[px] = blendOver(row[px], 190, 206, 222, ta);
+                    /* Pista segun tema */
+                    uint8_t ta = (uint8_t)(cov * ta_max * alpha + 0.5f);
+                    if (ta > 0) row[px] = blendOver(row[px], tr, tg, tb, ta);
 
                     /* Arco activo azul neon */
                     if (prog > 0.002f) {
@@ -3231,16 +3864,17 @@ static void drawProgressRingWithPercent(uint32_t *bb, uint32_t stride_px, int W,
     snprintf(pct_txt, sizeof(pct_txt), "%d%%", pct);
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_badge_b,
                           cx, cy + 5.5f * S, pct_txt, radius * 1.85f,
-                          RGBA8(36, 62, 86, (uint8_t)(alpha * 255.0f)), 0.78f * S, false);
+                          scaleAlpha(pal->modal_ring_text, alpha), 0.78f * S, false);
 }
 
 static void drawMoveConfirmModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
-                                 const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+                                 const VgcV2Catalog *cat, const VgcV2UiState *ui,
+                                 const ThemePalette *pal) {
     const int W = r->fb_w;
     const int H = r->fb_h;
     const float S = r->scale;
     const float a = clampf(ui->confirm_modal_alpha, 0.0f, 1.0f);
-    if (a <= 0.005f) return;
+    if (a <= 0.005f || !pal) return;
 
     const float t = ui->confirm_modal_time;
     const float slide_y = (1.0f - a) * 14.0f * S;
@@ -3254,16 +3888,20 @@ static void drawMoveConfirmModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride
 
     /* Sombra difusa + halo glassmorphism */
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 10.0f * S, cw, ch, rad,
-                      0.0f, 26.0f * S, 16, 36, 58, a * 92.0f, false);
+                      0.0f, 26.0f * S,
+                      colR(pal->modal_shadow), colG(pal->modal_shadow), colB(pal->modal_shadow),
+                      a * (float)colA(pal->modal_shadow), false);
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      0.0f, 14.0f * S, 180, 232, 255, a * 76.0f, false);
+                      0.0f, 14.0f * S,
+                      colR(pal->modal_halo), colG(pal->modal_halo), colB(pal->modal_halo),
+                      a * (float)colA(pal->modal_halo), false);
 
-    /* Tarjeta modal blanca translucida con bordes redondeados */
+    /* Tarjeta modal translucida con bordes redondeados */
     fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      RGBA8(255, 255, 255, (uint8_t)(a * 238.0f)),
-                      RGBA8(236, 246, 255, (uint8_t)(a * 230.0f)), false);
+                      scaleAlpha(pal->modal_bg_top, a),
+                      scaleAlpha(pal->modal_bg_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.6f * S,
-                        RGBA8(255, 255, 255, (uint8_t)(a * 248.0f)), false);
+                        scaleAlpha(pal->modal_border, a), false);
 
     /* --- Ilustracion superior visual minimalista --- */
     bool left_is_usb  = !ui->confirm_sd_to_usb;
@@ -3293,7 +3931,7 @@ static void drawMoveConfirmModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride
         cspr = cat->games[ui->confirm_modal_game_idx].cart_sprite;
     }
     if (cspr && a > 0.15f) {
-        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cart_x, cart_y, cart_ang, 0.36f * S, true, H, a);
+        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cart_x, cart_y, cart_ang, 0.36f * S, true, H, a, pal->cart_shadow_rgb);
     }
 
     float sp1 = 0.55f + 0.45f * sinf(t * 3.8f);
@@ -3313,30 +3951,30 @@ static void drawMoveConfirmModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride
     float dp_x = cx - dp_w * 0.5f;
     float dp_y = y0 + 132.0f * S;
     fillRoundedRectAA(bb, stride_px, W, H, dp_x, dp_y, dp_w, dp_h, dp_h * 0.5f,
-                      RGBA8(246, 250, 255, (uint8_t)(a * 242.0f)),
-                      RGBA8(232, 240, 250, (uint8_t)(a * 242.0f)), false);
+                      scaleAlpha(pal->modal_dir_bg_top, a),
+                      scaleAlpha(pal->modal_dir_bg_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, dp_x, dp_y, dp_w, dp_h, dp_h * 0.5f, 1.1f * S,
-                        RGBA8(198, 212, 228, (uint8_t)(a * 215.0f)), false);
+                        scaleAlpha(pal->modal_dir_border, a), false);
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_badge_b,
                           cx, dp_y + dp_h * 0.70f, dir_txt, dp_w - 14.0f * S,
-                          RGBA8(54, 72, 92, (uint8_t)(a * 255.0f)), 0.86f * S, false);
+                          scaleAlpha(pal->modal_dir_text, a), 0.86f * S, false);
 
     /* --- Textos centrados y limpios --- */
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
                           cx, y0 + 204.0f * S, "\xC2\xBFMover juego?", cw - 44.0f * S,
-                          RGBA8(26, 42, 60, (uint8_t)(a * 255.0f)), 1.04f * S, false);
+                          scaleAlpha(pal->modal_title, a), 1.04f * S, false);
 
     const char *gtitle = (ui->confirm_modal_title[0]) ? ui->confirm_modal_title : "Cartucho Nintendo Switch";
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                           cx, y0 + 236.0f * S, gtitle, cw - 48.0f * S,
-                          RGBA8(22, 108, 184, (uint8_t)(a * 255.0f)), 1.05f * S, false);
+                          scaleAlpha(pal->modal_accent_title, a), 1.05f * S, false);
 
     const char *desc_txt = ui->confirm_sd_to_usb
         ? "Se mover\xC3\xA1 de la tarjeta microSD al USB."
         : "Se mover\xC3\xA1 del USB a la tarjeta microSD.";
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                           cx, y0 + 266.0f * S, desc_txt, cw - 48.0f * S,
-                          RGBA8(76, 94, 114, (uint8_t)(a * 245.0f)), 0.90f * S, false);
+                          scaleAlpha(pal->modal_subtitle, a), 0.90f * S, false);
 
     /* --- Botones de accion inferiores en paralelo: [A] Confirmar | [B] Cancelar --- */
     float bw  = 212.0f * S;
@@ -3366,16 +4004,18 @@ static void drawMoveConfirmModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride
                        ac_x + 21.0f * S, ac_y + 6.8f * S, "Confirmar", wcol, 1.04f * S, 0.2f, false);
     }
 
-    /* Boton derecho: [B] Cancelar (blanco/gris claro translucido + texto oscuro) */
+    /* Boton derecho: [B] Cancelar (glassmorphism acorde al tema) */
     drawPillOuterGlow(bb, stride_px, W, H, bx_no, by + 3.0f * S, bw, bh, bh * 0.5f,
-                      0.0f, 10.0f * S, 96, 114, 134, a * 58.0f, false);
+                      0.0f, 10.0f * S,
+                      colR(pal->modal_btn_sec_shadow), colG(pal->modal_btn_sec_shadow), colB(pal->modal_btn_sec_shadow),
+                      a * (float)colA(pal->modal_btn_sec_shadow), false);
     fillRoundedRectAA(bb, stride_px, W, H, bx_no, by, bw, bh, bh * 0.5f,
-                      RGBA8(255, 255, 255, (uint8_t)(a * 246.0f)),
-                      RGBA8(240, 245, 252, (uint8_t)(a * 246.0f)), false);
+                      scaleAlpha(pal->modal_btn_sec_top, a),
+                      scaleAlpha(pal->modal_btn_sec_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, bx_no, by, bw, bh, bh * 0.5f, 1.3f * S,
-                        RGBA8(204, 214, 228, (uint8_t)(a * 235.0f)), false);
+                        scaleAlpha(pal->modal_btn_sec_border, a), false);
     {
-        uint32_t dcol = RGBA8(52, 64, 80, (uint8_t)(a * 255.0f));
+        uint32_t dcol = scaleAlpha(pal->modal_btn_sec_text, a);
         float bc_x = bx_no + 54.0f * S;
         float bc_y = by + bh * 0.5f;
         drawCircleOutlineAA(bb, stride_px, W, H, bc_x, bc_y, 12.0f * S, 1.7f * S, dcol);
@@ -3388,12 +4028,13 @@ static void drawMoveConfirmModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride
 }
 
 static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
-                              const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+                              const VgcV2Catalog *cat, const VgcV2UiState *ui,
+                              const ThemePalette *pal) {
     const int W = r->fb_w;
     const int H = r->fb_h;
     const float S = r->scale;
     const float a = clampf(ui->transfer_modal_alpha, 0.0f, 1.0f);
-    if (a <= 0.005f) return;
+    if (a <= 0.005f || !pal) return;
 
     const float t = ui->transfer_modal_time;
     const float slide_y = (1.0f - a) * 14.0f * S;
@@ -3405,21 +4046,24 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     const float y0 = cy - ch * 0.5f;
     const float rad = 24.0f * S;
 
-    /* Sombra difusa + halo glassmorphism blanco/cian */
+    /* Sombra difusa + halo glassmorphism */
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 10.0f * S, cw, ch, rad,
-                      0.0f, 26.0f * S, 16, 36, 58, a * 92.0f, false);
+                      0.0f, 26.0f * S,
+                      colR(pal->modal_shadow), colG(pal->modal_shadow), colB(pal->modal_shadow),
+                      a * (float)colA(pal->modal_shadow), false);
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      0.0f, 14.0f * S, 180, 232, 255, a * 78.0f, false);
+                      0.0f, 14.0f * S,
+                      colR(pal->modal_halo), colG(pal->modal_halo), colB(pal->modal_halo),
+                      a * (float)colA(pal->modal_halo), false);
 
-    /* Ventana modal blanca translucida con bordes redondeados */
+    /* Ventana modal translucida con bordes redondeados */
     fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      RGBA8(255, 255, 255, (uint8_t)(a * 238.0f)),
-                      RGBA8(236, 246, 255, (uint8_t)(a * 230.0f)), false);
+                      scaleAlpha(pal->modal_bg_top, a),
+                      scaleAlpha(pal->modal_bg_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.6f * S,
-                        RGBA8(255, 255, 255, (uint8_t)(a * 248.0f)), false);
+                        scaleAlpha(pal->modal_border, a), false);
 
     /* --- Ilustracion superior dinamica --- */
-    /* Si microSD -> USB: izquierda=microSD, derecha=USB; si USB -> microSD: izquierda=USB, derecha=microSD */
     bool left_is_usb  = !ui->transfer_sd_to_usb;
     bool right_is_usb =  ui->transfer_sd_to_usb;
     float icon_y = y0 + 148.0f * S;
@@ -3447,7 +4091,7 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
         cspr = cat->games[ui->transfer_modal_game_idx].cart_sprite;
     }
     if (cspr && a > 0.15f) {
-        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cart_x, cart_y, cart_ang, 0.44f * S, true, H, a);
+        drawCartridgeRotated(r, bb, stride_px, W, H, cspr, cart_x, cart_y, cart_ang, 0.44f * S, true, H, a, pal->cart_shadow_rgb);
     }
 
     /* Destellos estelares azul cian alrededor del cartucho */
@@ -3466,12 +4110,12 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
                         : (ui->transfer_verifying ? "Verificando..." : "Moviendo...");
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
                           cx, y0 + 252.0f * S, hdr_txt, cw - 40.0f * S,
-                          RGBA8(26, 42, 60, (uint8_t)(a * 255.0f)), 1.06f * S, false);
+                          scaleAlpha(pal->modal_title, a), 1.06f * S, false);
 
     const char *gtitle = (ui->transfer_modal_title[0]) ? ui->transfer_modal_title : "Cartucho Nintendo Switch";
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                           cx, y0 + 284.0f * S, gtitle, cw - 44.0f * S,
-                          RGBA8(64, 82, 102, (uint8_t)(a * 255.0f)), 0.96f * S, false);
+                          scaleAlpha(pal->modal_subtitle, a), 0.96f * S, false);
 
     /* --- Pildora de direccion: "microSD → USB" o "USB → microSD" --- */
     const char *dir_txt = ui->transfer_sd_to_usb
@@ -3483,27 +4127,27 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     float dp_x = cx - dp_w * 0.5f;
     float dp_y = y0 + 298.0f * S;
     fillRoundedRectAA(bb, stride_px, W, H, dp_x, dp_y, dp_w, dp_h, dp_h * 0.5f,
-                      RGBA8(224, 236, 248, (uint8_t)(a * 235.0f)),
-                      RGBA8(212, 228, 244, (uint8_t)(a * 235.0f)), false);
+                      scaleAlpha(pal->modal_dir_bg_top, a),
+                      scaleAlpha(pal->modal_dir_bg_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, dp_x, dp_y, dp_w, dp_h, dp_h * 0.5f, 1.1f * S,
-                        RGBA8(184, 206, 226, (uint8_t)(a * 210.0f)), false);
+                        scaleAlpha(pal->modal_dir_border, a), false);
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_badge_b,
                           cx, dp_y + dp_h * 0.69f, dir_txt, dp_w - 14.0f * S,
-                          RGBA8(56, 86, 114, (uint8_t)(a * 255.0f)), 0.88f * S, false);
+                          scaleAlpha(pal->modal_dir_text, a), 0.88f * S, false);
 
     /* --- Fila de progreso: anillo con porcentaje real + barra horizontal delgada azul neon --- */
     float prog = clampf(ui->transfer_modal_progress, 0.0f, 1.0f);
     float row_y = y0 + 366.0f * S;
     float ring_cx = x0 + 62.0f * S;
-    drawProgressRingWithPercent(bb, stride_px, W, H, ring_cx, row_y, 23.0f * S, 4.2f * S, prog, S, a);
+    drawProgressRingWithPercent(bb, stride_px, W, H, ring_cx, row_y, 23.0f * S, 4.2f * S, prog, S, a, pal);
 
     float bar_x = x0 + 98.0f * S;
     float bar_w = cw - 134.0f * S;
     float bar_h = 10.0f * S;
     float bar_y = row_y - bar_h * 0.5f;
     fillRoundedRectAA(bb, stride_px, W, H, bar_x, bar_y, bar_w, bar_h, bar_h * 0.5f,
-                      RGBA8(206, 218, 232, (uint8_t)(a * 225.0f)),
-                      RGBA8(218, 228, 240, (uint8_t)(a * 225.0f)), false);
+                      scaleAlpha(pal->modal_track_top, a),
+                      scaleAlpha(pal->modal_track_bot, a), false);
     if (prog > 0.002f) {
         float fill_w = bar_w * prog;
         if (fill_w < bar_h) fill_w = bar_h;
@@ -3526,7 +4170,7 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
                                                    : "Por favor, espera...");
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                           cx + 14.0f * S, row_y + 29.0f * S, wait_txt, cw - 44.0f * S,
-                          RGBA8(82, 100, 122, (uint8_t)(a * 245.0f)), 0.88f * S, false);
+                          scaleAlpha(pal->modal_muted, a), 0.88f * S, false);
 
     /* --- Boton inferior "[B] Cancelar" --- */
     float bw = 166.0f * S;
@@ -3534,16 +4178,18 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
     float bx = cx - bw * 0.5f;
     float by = y0 + ch - 56.0f * S;
     drawPillOuterGlow(bb, stride_px, W, H, bx, by + 3.0f * S, bw, bh, bh * 0.5f,
-                      0.0f, 10.0f * S, 96, 114, 134, a * 58.0f, false);
+                      0.0f, 10.0f * S,
+                      colR(pal->modal_btn_sec_shadow), colG(pal->modal_btn_sec_shadow), colB(pal->modal_btn_sec_shadow),
+                      a * (float)colA(pal->modal_btn_sec_shadow), false);
     fillRoundedRectAA(bb, stride_px, W, H, bx, by, bw, bh, bh * 0.5f,
-                      RGBA8(255, 255, 255, (uint8_t)(a * 248.0f)),
-                      RGBA8(242, 247, 252, (uint8_t)(a * 248.0f)), false);
+                      scaleAlpha(pal->modal_btn_sec_top, a),
+                      scaleAlpha(pal->modal_btn_sec_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, bx, by, bw, bh, bh * 0.5f, 1.3f * S,
-                        RGBA8(202, 214, 228, (uint8_t)(a * 235.0f)), false);
+                        scaleAlpha(pal->modal_btn_sec_border, a), false);
 
     uint32_t btn_col = ui->transfer_cancelling
-        ? RGBA8(140, 152, 166, (uint8_t)(a * 220.0f))
-        : RGBA8(56, 68, 84, (uint8_t)(a * 255.0f));
+        ? scaleAlpha(pal->modal_btn_sec_disabled, a)
+        : scaleAlpha(pal->modal_btn_sec_text, a);
     float bc_x = bx + 34.0f * S;
     float bc_y = by + bh * 0.5f;
     drawCircleOutlineAA(bb, stride_px, W, H, bc_x, bc_y, 11.5f * S, 1.6f * S, btn_col);
@@ -3557,12 +4203,12 @@ static void drawTransferModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px
 }
 
 static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
-                           const VgcV2UiState *ui) {
+                           const VgcV2UiState *ui, const ThemePalette *pal) {
     const int W = r->fb_w;
     const int H = r->fb_h;
     const float S = r->scale;
     const float a = clampf(ui->error_modal_alpha, 0.0f, 1.0f);
-    if (a <= 0.005f) return;
+    if (a <= 0.005f || !pal) return;
 
     const float cw = 540.0f * S;
     const float ch = 264.0f * S;
@@ -3573,12 +4219,14 @@ static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
     const float rad = 22.0f * S;
 
     drawPillOuterGlow(bb, stride_px, W, H, x0, y0 + 8.0f * S, cw, ch, rad,
-                      0.0f, 24.0f * S, 24, 18, 26, a * 96.0f, false);
+                      0.0f, 24.0f * S,
+                      colR(pal->modal_shadow), colG(pal->modal_shadow), colB(pal->modal_shadow),
+                      a * (float)colA(pal->modal_shadow), false);
     fillRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad,
-                      RGBA8(255, 255, 255, (uint8_t)(a * 244.0f)),
-                      RGBA8(255, 244, 246, (uint8_t)(a * 240.0f)), false);
+                      scaleAlpha(pal->err_modal_bg_top, a),
+                      scaleAlpha(pal->err_modal_bg_bot, a), false);
     strokeRoundedRectAA(bb, stride_px, W, H, x0, y0, cw, ch, rad, 1.8f * S,
-                        RGBA8(236, 98, 112, (uint8_t)(a * 225.0f)), false);
+                        scaleAlpha(pal->err_modal_border, a), false);
 
     /* Icono circular de alerta (!) */
     float ic_y = y0 + 52.0f * S;
@@ -3592,12 +4240,13 @@ static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
     const char *etitle = (ui->error_modal_title[0]) ? ui->error_modal_title : "Error al montar el juego";
     drawTextTruncCentered(bb, stride_px, W, H, &g_font_title,
                           cx, y0 + 112.0f * S, etitle, cw - 44.0f * S,
-                          RGBA8(146, 30, 44, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+                          scaleAlpha(pal->err_modal_title, a), 0.90f * S, false);
 
     const char *msg = (ui->error_modal_msg[0]) ? ui->error_modal_msg
                     : "Error al montar el juego. Verifica el archivo o el almacenamiento.";
     /* Dividir limpiamente en 2 lineas si contiene ". " para lectura clara y equilibrada */
     const char *split = strstr(msg, ". ");
+    uint32_t body_col = scaleAlpha(pal->err_modal_body, a);
     if (split) {
         char line1[160];
         size_t len1 = (size_t)(split - msg) + 1;
@@ -3607,14 +4256,14 @@ static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
         const char *line2 = split + 2;
         drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                               cx, y0 + 146.0f * S, line1, cw - 52.0f * S,
-                              RGBA8(64, 78, 96, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+                              body_col, 0.90f * S, false);
         drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                               cx, y0 + 172.0f * S, line2, cw - 52.0f * S,
-                              RGBA8(64, 78, 96, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+                              body_col, 0.90f * S, false);
     } else {
         drawTextTruncCentered(bb, stride_px, W, H, &g_font_ui,
                               cx, y0 + 156.0f * S, msg, cw - 52.0f * S,
-                              RGBA8(64, 78, 96, (uint8_t)(a * 255.0f)), 0.90f * S, false);
+                              body_col, 0.90f * S, false);
     }
 
     /* Boton pildora inferior (A) Aceptar */
@@ -3631,7 +4280,7 @@ static void drawErrorModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
 /* -------------------------------------------------------------------------- */
 void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                       const VgcV2Catalog *cat, const VgcV2UiState *ui) {
-    if (!r || !r->bg_cache || !r->backbuf || !fb || !ui) return;
+    if (!r || !r->bg_cache_light || !r->bg_cache_dark || !r->backbuf || !fb || !ui) return;
 
     const int W = r->fb_w;
     const int H = r->fb_h;
@@ -3639,31 +4288,87 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
     uint32_t *bb = r->backbuf;
     const uint32_t bb_stride = (uint32_t)W;
 
+    const float theme_t = clampf(ui->theme_blend, 0.0f, 1.0f);
+    ThemePalette pal;
+    computeInterpolatedPalette(&pal, theme_t);
+
     bool modal_active = (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) ||
                         (ui->confirm_modal_active && ui->confirm_modal_alpha > 0.005f) ||
                         (ui->transfer_modal_active && ui->transfer_modal_alpha > 0.005f) ||
                         (ui->error_modal_active && ui->error_modal_alpha > 0.005f);
-    bool  intro_active = ui->intro_active;
-    float ui_alpha     = intro_active ? clampf(ui->intro_ui_alpha, 0.0f, 1.0f) : 1.0f;
-    float focus_alpha  = intro_active ? clampf(ui->intro_focus_alpha, 0.0f, 1.0f) : 1.0f;
-    bool  full_redraw  = modal_active || (ui_alpha < 0.995f);
+    bool  intro_active  = ui->intro_active;
+    float ui_alpha      = intro_active ? clampf(ui->intro_ui_alpha, 0.0f, 1.0f) : 1.0f;
+    float focus_alpha   = intro_active ? clampf(ui->intro_focus_alpha, 0.0f, 1.0f) : 1.0f;
+    bool  theme_changed = (fabsf(r->last_bg_blend - theme_t) > 0.0005f);
+    bool  full_redraw   = modal_active || (ui_alpha < 0.995f) || theme_changed;
 
-    /* 1. Restaurar filas dinamicas (o pantalla completa si hay/hubo modal o fade-in inicial) */
-    if (full_redraw || r->modal_was_active) {
-        memcpy(bb, r->bg_cache, (size_t)W * (size_t)H * sizeof(uint32_t));
-        r->footer_cached_mode = -1;
+    /* 1. Restaurar fondo (copia rapida en reposo o interpolacion 60 FPS durante transicion de tema) */
+    if (theme_t <= 0.0005f) {
+        if (full_redraw || r->modal_was_active) {
+            memcpy(bb, r->bg_cache_light, (size_t)W * (size_t)H * sizeof(uint32_t));
+            r->footer_cached_mode = -1;
+        } else {
+            memcpy(bb, r->bg_cache_light, (size_t)W * (size_t)r->dirty_h * sizeof(uint32_t));
+        }
+    } else if (theme_t >= 0.9995f) {
+        if (full_redraw || r->modal_was_active) {
+            memcpy(bb, r->bg_cache_dark, (size_t)W * (size_t)H * sizeof(uint32_t));
+            r->footer_cached_mode = -1;
+        } else {
+            memcpy(bb, r->bg_cache_dark, (size_t)W * (size_t)r->dirty_h * sizeof(uint32_t));
+        }
     } else {
-        memcpy(bb, r->bg_cache, (size_t)W * (size_t)r->dirty_h * sizeof(uint32_t));
+        size_t copy_px = (size_t)W * (size_t)((full_redraw || r->modal_was_active) ? H : r->dirty_h);
+        blendRgbaBuffers(bb, r->bg_cache_light, r->bg_cache_dark, copy_px, theme_t, true);
+        if (full_redraw || r->modal_was_active) {
+            r->footer_cached_mode = -1;
+        }
     }
-    r->modal_was_active = full_redraw;
+    r->last_bg_blend    = theme_t;
+    r->modal_was_active = modal_active || (ui_alpha < 0.995f);
 
-    /* 2. Flechas minimalistas pre-renderizadas en extremos izquierdo y derecho (despejadas de la tarjeta superior derecha) */
+    /* 2. Flechas minimalistas pre-renderizadas en extremos izquierdo y derecho */
     float nudge_l = ui->arrow_flash_l * 4.0f * S;
     float nudge_r = ui->arrow_flash_r * 4.0f * S;
-    blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_l_spr, r->arrow_w, r->arrow_h,
-                        84.0f * S - nudge_l, 156.0f * S, ui->arrow_flash_l);
-    blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_r_spr, r->arrow_w, r->arrow_h,
-                        (float)W - 84.0f * S + nudge_r, 156.0f * S, ui->arrow_flash_r);
+    if (theme_t <= 0.0005f) {
+        blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_l_light, r->arrow_w, r->arrow_h,
+                            84.0f * S - nudge_l, 156.0f * S, ui->arrow_flash_l);
+        blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_r_light, r->arrow_w, r->arrow_h,
+                            (float)W - 84.0f * S + nudge_r, 156.0f * S, ui->arrow_flash_r);
+    } else if (theme_t >= 0.9995f) {
+        blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_l_dark, r->arrow_w, r->arrow_h,
+                            84.0f * S - nudge_l, 156.0f * S, ui->arrow_flash_l);
+        blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_r_dark, r->arrow_w, r->arrow_h,
+                            (float)W - 84.0f * S + nudge_r, 156.0f * S, ui->arrow_flash_r);
+    } else if (r->arrow_blend_tmp && r->arrow_l_light && r->arrow_l_dark && r->arrow_r_light && r->arrow_r_dark) {
+        size_t acnt = (size_t)r->arrow_w * (size_t)r->arrow_h;
+        blendRgbaBuffers(r->arrow_blend_tmp, r->arrow_l_light, r->arrow_l_dark, acnt, theme_t, false);
+        blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_blend_tmp, r->arrow_w, r->arrow_h,
+                            84.0f * S - nudge_l, 156.0f * S, ui->arrow_flash_l);
+        blendRgbaBuffers(r->arrow_blend_tmp, r->arrow_r_light, r->arrow_r_dark, acnt, theme_t, false);
+        blitWiiNavArrowFast(bb, bb_stride, W, H, r->arrow_blend_tmp, r->arrow_w, r->arrow_h,
+                            (float)W - 84.0f * S + nudge_r, 156.0f * S, ui->arrow_flash_r);
+    }
+
+    /* 2a. Pildora indicadora de tema debajo del titulo "XCI Loader NX" (esquina superior izquierda) */
+    if (r->theme_pill_cache) {
+        if (fabsf(r->theme_pill_cached_t - theme_t) > 0.002f) {
+            memset(r->theme_pill_cache, 0, (size_t)r->theme_pill_w * (size_t)r->theme_pill_h * sizeof(uint32_t));
+            drawThemeIndicatorPill(r->theme_pill_cache, (uint32_t)r->theme_pill_w,
+                                   r->theme_pill_w, r->theme_pill_h,
+                                   26.0f * S - (float)r->theme_pill_x0,
+                                   62.0f * S - (float)r->theme_pill_y0,
+                                   S, theme_t, &pal);
+            computeTightAlphaBounds(r->theme_pill_cache, r->theme_pill_w, r->theme_pill_h,
+                                    &r->theme_pill_used_x0, &r->theme_pill_used_y0,
+                                    &r->theme_pill_used_x1, &r->theme_pill_used_y1);
+            r->theme_pill_cached_t = theme_t;
+        }
+        blitRgbaSpriteRect(bb, bb_stride, W, H, r->theme_pill_cache, r->theme_pill_w, r->theme_pill_h,
+                           r->theme_pill_x0, r->theme_pill_y0,
+                           r->theme_pill_used_x0, r->theme_pill_used_y0,
+                           r->theme_pill_used_x1, r->theme_pill_used_y1);
+    }
 
     /* 2b. Pildora superior de filtro (L/R: Todos | microSD | USB) y contador de posicion */
     int count = (cat) ? clampi(ui->filtered_count, 0, cat->count) : 0;
@@ -3672,14 +4377,15 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
         if (r->topbar_cached_filter != (int)ui->filter_mode ||
             r->topbar_cached_sel != clamped_sel ||
             r->topbar_cached_count != count ||
-            r->topbar_cached_usb_conn != ui->usb_connected) {
+            r->topbar_cached_usb_conn != ui->usb_connected ||
+            fabsf(r->topbar_cached_theme - theme_t) > 0.002f) {
             memset(r->topbar_cache, 0, (size_t)r->topbar_w * (size_t)r->topbar_h * sizeof(uint32_t));
             float local_cx = (float)W * 0.5f - (float)r->topbar_x0;
             drawTopFilterAndCounter(r->topbar_cache, (uint32_t)r->topbar_w, r->topbar_w, r->topbar_h,
                                     local_cx,
                                     22.0f * S - (float)r->topbar_y0,
                                     95.0f * S - (float)r->topbar_y0,
-                                    S, ui->filter_mode, clamped_sel, count, ui->usb_connected);
+                                    S, ui->filter_mode, clamped_sel, count, ui->usb_connected, &pal);
             computeTightAlphaBounds(r->topbar_cache, r->topbar_w, r->topbar_h,
                                     &r->topbar_used_x0, &r->topbar_used_y0,
                                     &r->topbar_used_x1, &r->topbar_used_y1);
@@ -3687,6 +4393,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
             r->topbar_cached_sel      = clamped_sel;
             r->topbar_cached_count    = count;
             r->topbar_cached_usb_conn = ui->usb_connected;
+            r->topbar_cached_theme    = theme_t;
         }
         blitRgbaSpriteRect(bb, bb_stride, W, H, r->topbar_cache, r->topbar_w, r->topbar_h,
                            r->topbar_x0, r->topbar_y0,
@@ -3705,13 +4412,14 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                      (r->storage_cached_usb_conn  != usb->connected) ||
                      (r->storage_cached_usb_ok    != usb->has_space_info) ||
                      (r->storage_cached_usb_used  != usb->used_bytes) ||
-                     (r->storage_cached_usb_total != usb->total_bytes);
+                     (r->storage_cached_usb_total != usb->total_bytes) ||
+                     (fabsf(r->storage_cached_theme - theme_t) > 0.002f);
         if (dirty) {
             memset(r->storage_cache, 0, (size_t)r->storage_w * (size_t)r->storage_h * sizeof(uint32_t));
             float card_x = (float)W - 296.0f * S - 20.0f * S - (float)r->storage_x0;
             float card_y = 14.0f * S - (float)r->storage_y0;
             drawStorageDualCard(r->storage_cache, (uint32_t)r->storage_w, r->storage_w, r->storage_h,
-                                card_x, card_y, S, sd, usb);
+                                card_x, card_y, S, sd, usb, &pal);
             computeTightAlphaBounds(r->storage_cache, r->storage_w, r->storage_h,
                                     &r->storage_used_x0, &r->storage_used_y0,
                                     &r->storage_used_x1, &r->storage_used_y1);
@@ -3723,6 +4431,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
             r->storage_cached_usb_ok    = usb->has_space_info;
             r->storage_cached_usb_used  = usb->used_bytes;
             r->storage_cached_usb_total = usb->total_bytes;
+            r->storage_cached_theme     = theme_t;
         }
         blitRgbaSpriteRect(bb, bb_stride, W, H, r->storage_cache, r->storage_w, r->storage_h,
                            r->storage_x0, r->storage_y0,
@@ -3811,7 +4520,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
             computeArcTransform(r, rel_adj, &cx, &cy, &ang, &sc);
             drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[i].idx].cart_sprite,
                                  cx + slide_x, cy + slide_y, ang + tilt_off, sc * sc_mul,
-                                 true, H, card_opacity);
+                                 true, H, card_opacity, pal.cart_shadow_rgb);
         }
 
         float dock_open  = clampf(ui->dock_open, 0.0f, 1.0f) * focus_alpha;
@@ -3850,7 +4559,6 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                     float op_e  = easeOutCubicRender(clampf(local_t / 0.55f, 0.0f, 1.0f));
                     float sc_e  = easeOutCubicRender(local_t);
                     float foc_e = easeOutCubicRender(focus_alpha);
-                    /* Antes del enfoque final permanece al nivel de los vecinos; al enfocarse se eleva y hace zoom */
                     float focus_sc_mul = 0.962f + 0.038f * foc_e;
                     float focus_y_off  = 5.5f * S * (1.0f - foc_e);
                     slide_x      = -240.0f * S * (1.0f - pos_e);
@@ -3865,14 +4573,26 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 computeArcTransform(r, vis[center_vis_idx].rel, &cx, &cy, &ang, &sc);
                 drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[center_vis_idx].idx].cart_sprite,
                                      cx + slide_x, cy + descend_px + slide_y, ang + tilt_off, sc * sc_mul,
-                                     false, cart_clip, card_opacity);
+                                     false, cart_clip, card_opacity, pal.cart_shadow_rgb);
             }
         }
 
         /* Bisel frontal translucido de la ranura (cubre suavemente la mitad inferior del cartucho) */
-        if (dock_open > 0.01f && r->dock_front_spr) {
-            blitRgbaSpriteAlpha(bb, bb_stride, W, H, r->dock_front_spr, r->dock_w, r->dock_h,
-                                r->dock_x0, r->dock_y0, dock_open);
+        if (dock_open > 0.01f) {
+            const uint32_t *df = NULL;
+            if (theme_t <= 0.0005f) {
+                df = r->dock_front_light;
+            } else if (theme_t >= 0.9995f) {
+                df = r->dock_front_dark;
+            } else if (r->dock_front_blend && r->dock_front_light && r->dock_front_dark) {
+                blendRgbaBuffers(r->dock_front_blend, r->dock_front_light, r->dock_front_dark,
+                                 (size_t)r->dock_w * (size_t)r->dock_h, theme_t, false);
+                df = r->dock_front_blend;
+            }
+            if (df) {
+                blitRgbaSpriteAlpha(bb, bb_stride, W, H, df, r->dock_w, r->dock_h,
+                                    r->dock_x0, r->dock_y0, dock_open);
+            }
         }
 
         /* Efecto visual breve de destello "¡CLICK! / INSERTADO" al acoplar el cartucho */
@@ -3900,7 +4620,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
             }
         }
 
-        /* 4. Titulo + etiquetas Update/DLC/INSERTADO cacheadas (solo se redibujan al cambiar seleccion) */
+        /* 4. Titulo + etiquetas Update/DLC/INSERTADO cacheadas (se redibujan al cambiar seleccion o tema) */
         int real_sel = ui->filtered_indices[clamped_sel];
         if (real_sel < 0 || real_sel >= cat->count) real_sel = 0;
         const VgcV2GameEntry *g = &cat->games[real_sel];
@@ -3914,6 +4634,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                               (r->meta_cached_has_dlc != g->has_dlc) ||
                               (r->meta_cached_inserted != show_ins) ||
                               (r->meta_cached_size != g_sz) ||
+                              (fabsf(r->meta_cached_theme - theme_t) > 0.002f) ||
                               (strcmp(r->meta_cached_title, g->title_name) != 0) ||
                               (strcmp(r->meta_cached_ver, ver_tag) != 0);
             if (meta_dirty) {
@@ -3922,10 +4643,10 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 drawTextTruncCentered(r->meta_cache, (uint32_t)r->meta_w, r->meta_w, r->meta_h, &g_font_title,
                                       local_cx, 464.0f * S - (float)r->meta_y0,
                                       g->title_name, 740.0f * S,
-                                      RGBA8(36, 68, 92, 255), S, true);
+                                      pal.game_title, S, true);
                 drawSelectedGameMetaPills(r->meta_cache, (uint32_t)r->meta_w, r->meta_w, r->meta_h,
                                           local_cx, 479.0f * S - (float)r->meta_y0,
-                                          S, 0.98f, g, show_ins, true);
+                                          S, 0.98f, g, show_ins, true, &pal);
                 computeTightAlphaBounds(r->meta_cache, r->meta_w, r->meta_h,
                                         &r->meta_used_x0, &r->meta_used_y0,
                                         &r->meta_used_x1, &r->meta_used_y1);
@@ -3934,6 +4655,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 r->meta_cached_has_dlc  = g->has_dlc;
                 r->meta_cached_inserted = show_ins;
                 r->meta_cached_size     = g_sz;
+                r->meta_cached_theme    = theme_t;
                 snprintf(r->meta_cached_title, sizeof(r->meta_cached_title), "%s", g->title_name);
                 snprintf(r->meta_cached_ver, sizeof(r->meta_cached_ver), "%s", ver_tag);
             }
@@ -3961,27 +4683,29 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
         drawTextTruncCentered(bb, bb_stride, W, H, &g_font_title,
                               (float)W * 0.5f, 290.0f * S,
                               empty_title, 900.0f * S,
-                              RGBA8(64, 86, 108, 255), S, false);
+                              pal.empty_title, S, false);
         drawTextTruncCentered(bb, bb_stride, W, H, &g_font_ui,
                               (float)W * 0.5f, 326.0f * S,
                               empty_sub,
-                              920.0f * S, RGBA8(112, 128, 146, 255), S, false);
+                              920.0f * S, pal.empty_subtitle, S, false);
     }
 
-    /* 5. Reloj digital de 7 segmentos cacheado (solo se redibuja al cambiar segundo/minuto) */
+    /* 5. Reloj digital de 7 segmentos cacheado (se redibuja al cambiar segundo/minuto o tema) */
     if (r->clock_cache) {
         int colon_state = ui->clock_sec & 1;
         if (r->clock_cached_h != ui->clock_hour ||
             r->clock_cached_m != ui->clock_min ||
-            r->clock_cached_colon != colon_state) {
+            r->clock_cached_colon != colon_state ||
+            fabsf(r->clock_cached_theme - theme_t) > 0.002f) {
             memset(r->clock_cache, 0, (size_t)r->clock_w * (size_t)r->clock_h * sizeof(uint32_t));
             drawDigitalClock7Seg(r->clock_cache, (uint32_t)r->clock_w, r->clock_w, r->clock_h,
                                  (float)W * 0.5f - (float)r->clock_x0,
                                  524.0f * S - (float)r->clock_y0, S,
-                                 ui->clock_hour, ui->clock_min, ui->clock_sec, true);
+                                 ui->clock_hour, ui->clock_min, ui->clock_sec, true, &pal);
             r->clock_cached_h     = ui->clock_hour;
             r->clock_cached_m     = ui->clock_min;
             r->clock_cached_colon = colon_state;
+            r->clock_cached_theme = theme_t;
         }
         blitRgbaSpriteRect(bb, bb_stride, W, H, r->clock_cache, r->clock_w, r->clock_h,
                            r->clock_x0, r->clock_y0, 0, 0, r->clock_w - 1, r->clock_h - 1);
@@ -3993,40 +4717,59 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
     bool is_err = (ui->overlay_msg && ui->overlay_msg[0]) ? ui->overlay_is_err
                 : (cat ? cat->status_is_err : false);
     if (msg && r->overlay_cache) {
-        if (r->overlay_cached_err != is_err || strcmp(r->overlay_cached_msg, msg) != 0) {
+        if (r->overlay_cached_err != is_err ||
+            fabsf(r->overlay_cached_theme - theme_t) > 0.002f ||
+            strcmp(r->overlay_cached_msg, msg) != 0) {
             memset(r->overlay_cache, 0, (size_t)r->overlay_w * (size_t)r->overlay_h * sizeof(uint32_t));
             float tw = measureTextScaled(&g_font_ui, msg, S, 0.0f);
             float pw = clampf(tw + 44.0f * S, 240.0f * S, 820.0f * S);
             float ph = 38.0f * S;
             float px = ((float)r->overlay_w - pw) * 0.5f;
             float py = 26.0f * S - (float)r->overlay_y0;
-            uint32_t bg_top = is_err ? RGBA8(255, 238, 240, 245) : RGBA8(255, 255, 255, 245);
-            uint32_t bg_bot = is_err ? RGBA8(252, 226, 230, 245) : RGBA8(244, 249, 255, 245);
-            uint32_t brd    = is_err ? RGBA8(232, 92, 108, 230)  : RGBA8(72, 192, 248, 230);
-            uint32_t fg     = is_err ? RGBA8(158, 32, 46, 255)   : RGBA8(34, 68, 96, 255);
+            uint32_t bg_top = is_err ? pal.toast_err_bg_top : pal.toast_bg_top;
+            uint32_t bg_bot = is_err ? pal.toast_err_bg_bot : pal.toast_bg_bot;
+            uint32_t brd    = is_err ? pal.toast_err_border : pal.toast_border;
+            uint32_t fg     = is_err ? pal.toast_err_text   : pal.toast_text;
             fillRoundedRectAA(r->overlay_cache, (uint32_t)r->overlay_w, r->overlay_w, r->overlay_h,
                               px, py, pw, ph, ph * 0.5f, bg_top, bg_bot, true);
             strokeRoundedRectAA(r->overlay_cache, (uint32_t)r->overlay_w, r->overlay_w, r->overlay_h,
                                 px, py, pw, ph, ph * 0.5f, 1.5f * S, brd, true);
             drawTextTruncCentered(r->overlay_cache, (uint32_t)r->overlay_w, r->overlay_w, r->overlay_h, &g_font_ui,
                                   (float)r->overlay_w * 0.5f, py + ph * 0.67f, msg, pw - 28.0f * S, fg, S, true);
-            r->overlay_cached_err = is_err;
+            r->overlay_cached_err   = is_err;
+            r->overlay_cached_theme = theme_t;
             snprintf(r->overlay_cached_msg, sizeof(r->overlay_cached_msg), "%s", msg);
         }
         blitRgbaSpriteRect(bb, bb_stride, W, H, r->overlay_cache, r->overlay_w, r->overlay_h,
                            r->overlay_x0, r->overlay_y0, 0, 0, r->overlay_w - 1, r->overlay_h - 1);
     }
 
-    /* 6b. Boton dinamico (A) Lanzar <-> (A) Expulsar en la pildora inferior (solo se copia al cambiar) */
+    /* 6b. Boton dinamico (A) Lanzar <-> (A) Expulsar en la pildora inferior */
     {
         int want_mode = ui->footer_show_eject ? 1 : 0;
         if (r->footer_cached_mode != want_mode) {
-            const uint32_t *fspr = want_mode ? r->footer_eject_spr : r->footer_launch_spr;
-            if (fspr) {
-                for (int y = 0; y < r->footer_h; y++) {
-                    memcpy(&bb[(r->footer_y0 + y) * bb_stride + r->footer_x0],
-                           &fspr[y * r->footer_w],
-                           (size_t)r->footer_w * sizeof(uint32_t));
+            const uint32_t *fspr0 = want_mode ? r->footer_eject_light : r->footer_launch_light;
+            const uint32_t *fspr1 = want_mode ? r->footer_eject_dark  : r->footer_launch_dark;
+            if (fspr0 && fspr1) {
+                if (theme_t <= 0.0005f) {
+                    for (int y = 0; y < r->footer_h; y++) {
+                        memcpy(&bb[(r->footer_y0 + y) * bb_stride + r->footer_x0],
+                               &fspr0[y * r->footer_w],
+                               (size_t)r->footer_w * sizeof(uint32_t));
+                    }
+                } else if (theme_t >= 0.9995f) {
+                    for (int y = 0; y < r->footer_h; y++) {
+                        memcpy(&bb[(r->footer_y0 + y) * bb_stride + r->footer_x0],
+                               &fspr1[y * r->footer_w],
+                               (size_t)r->footer_w * sizeof(uint32_t));
+                    }
+                } else {
+                    for (int y = 0; y < r->footer_h; y++) {
+                        blendRgbaBuffers(&bb[(r->footer_y0 + y) * bb_stride + r->footer_x0],
+                                         &fspr0[y * r->footer_w],
+                                         &fspr1[y * r->footer_w],
+                                         (size_t)r->footer_w, theme_t, true);
+                    }
                 }
                 r->footer_cached_mode = want_mode;
             }
@@ -4035,27 +4778,26 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
 
     /* 6c. Ventana flotante ilustrativa de confirmacion, transferencia, montaje o alerta modal (glassmorphism) */
     if (ui->confirm_modal_active && ui->confirm_modal_alpha > 0.005f) {
-        applyBackdropBlurAndDim(r, bb, ui->confirm_modal_alpha);
-        drawMoveConfirmModal(r, bb, bb_stride, cat, ui);
+        applyBackdropBlurAndDim(r, bb, ui->confirm_modal_alpha, &pal);
+        drawMoveConfirmModal(r, bb, bb_stride, cat, ui, &pal);
     } else if (ui->transfer_modal_active && ui->transfer_modal_alpha > 0.005f) {
-        applyBackdropBlurAndDim(r, bb, ui->transfer_modal_alpha);
-        drawTransferModal(r, bb, bb_stride, cat, ui);
+        applyBackdropBlurAndDim(r, bb, ui->transfer_modal_alpha, &pal);
+        drawTransferModal(r, bb, bb_stride, cat, ui, &pal);
     } else if (ui->mount_modal_active && ui->mount_modal_alpha > 0.005f) {
-        applyBackdropBlurAndDim(r, bb, ui->mount_modal_alpha);
-        drawMountingModal(r, bb, bb_stride, cat, ui);
+        applyBackdropBlurAndDim(r, bb, ui->mount_modal_alpha, &pal);
+        drawMountingModal(r, bb, bb_stride, cat, ui, &pal);
     } else if (ui->error_modal_active && ui->error_modal_alpha > 0.005f) {
-        applyBackdropBlurAndDim(r, bb, ui->error_modal_alpha);
-        drawErrorModal(r, bb, bb_stride, ui);
+        applyBackdropBlurAndDim(r, bb, ui->error_modal_alpha, &pal);
+        drawErrorModal(r, bb, bb_stride, ui, &pal);
     }
 
-    /* 6d. Fade-in global suave de la interfaz base (250-300 ms tras el crossfade del video) */
+    /* 6d. Fade-in global suave de la interfaz base acorde al tema activo (sin parpadeo claro/oscuro) */
     if (ui_alpha < 0.995f) {
         uint32_t a256  = (uint32_t)(ui_alpha * 256.0f + 0.5f);
         if (a256 > 256u) a256 = 256u;
         uint32_t ia256 = 256u - a256;
-        /* Color luminoso blanco/gris claro (#F2F4F7 -> R=242, G=244, B=247) */
-        const uint32_t base_rb = 0x00F700F2u;
-        const uint32_t base_g  = 244u;
+        const uint32_t base_rb = pal.fade_base_col & 0x00FF00FFu;
+        const uint32_t base_g  = (pal.fade_base_col >> 8) & 0xFFu;
         const size_t total = (size_t)W * (size_t)H;
         for (size_t i = 0; i < total; i++) {
             uint32_t p  = bb[i];
@@ -4087,6 +4829,11 @@ VgcV2HitAction vgcV2HitTest(const VgcV2Renderer *r, const VgcV2Catalog *cat,
     float fx = (float)tx * S;
     float fy = (float)ty * S;
     float W = (float)r->fb_w;
+
+    /* Pildora indicadora de tema en esquina superior izquierda debajo de "XCI Loader NX" */
+    if (fx >= 22.0f * S && fx <= 208.0f * S && fy >= 58.0f * S && fy <= 96.0f * S) {
+        return VGC_V2_HIT_BTN_THEME;
+    }
 
     /* Flechas de navegacion (posicionadas a cy=156*S, debajo de la tarjeta de almacenamiento) */
     if (fx >= 44.0f * S && fx <= 128.0f * S && fy >= 112.0f * S && fy <= 200.0f * S) {
@@ -4148,16 +4895,17 @@ VgcV2HitAction vgcV2HitTest(const VgcV2Renderer *r, const VgcV2Catalog *cat,
         return VGC_V2_HIT_NONE;
     }
 
-    /* Pildora inferior: (A) Lanzar, (B) Atras, (Y) Mover, (+) Salir */
-    float pill_w = 656.0f * S;
+    /* Pildora inferior: (A) Lanzar, (B) Atras, (Y) Mover, (-) Tema, (+) Salir */
+    float pill_w = 724.0f * S;
     float pill_x = (W - pill_w) * 0.5f;
     float pill_y = 620.0f * S;
     float pill_h = 68.0f * S;
     if (fy >= pill_y && fy <= pill_y + pill_h && fx >= pill_x && fx <= pill_x + pill_w) {
         float rel_x = (fx - pill_x) / S;
-        if (rel_x < 192.0f) return VGC_V2_HIT_BTN_LAUNCH;
-        if (rel_x < 338.0f) return VGC_V2_HIT_BTN_BACK;
-        if (rel_x < 490.0f) return VGC_V2_HIT_BTN_MOVE;
+        if (rel_x < 186.0f) return VGC_V2_HIT_BTN_LAUNCH;
+        if (rel_x < 316.0f) return VGC_V2_HIT_BTN_BACK;
+        if (rel_x < 464.0f) return VGC_V2_HIT_BTN_MOVE;
+        if (rel_x < 598.0f) return VGC_V2_HIT_BTN_THEME;
         return VGC_V2_HIT_BTN_EXIT;
     }
 

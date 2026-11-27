@@ -339,6 +339,24 @@ static void applyFilterMode(const VgcV2Catalog *cat, VgcV2UiState *ui, VgcV2Filt
     if (hold_repeat)   *hold_repeat   = 0.0f;
 }
 
+static void triggerThemeToggle(VgcV2UiState *ui, float *theme_from, float *theme_to,
+                               float *theme_anim_t, float *theme_anim_dur,
+                               bool *theme_save_dirty, float *theme_save_delay) {
+    if (!ui || !theme_from || !theme_to || !theme_anim_t || !theme_anim_dur) return;
+    ui->theme_mode = (ui->theme_mode == VGC_V2_THEME_DARK)
+        ? VGC_V2_THEME_LIGHT
+        : VGC_V2_THEME_DARK;
+    *theme_from = ui->theme_blend;
+    *theme_to   = (ui->theme_mode == VGC_V2_THEME_DARK) ? 1.0f : 0.0f;
+    float dist  = fabsf(*theme_to - *theme_from);
+    /* ~300 ms para transicion completa; proporcional en inversiones rapidas sin saltos */
+    *theme_anim_dur = 0.30f * (0.35f + 0.65f * dist);
+    if (*theme_anim_dur < 0.08f) *theme_anim_dur = 0.08f;
+    *theme_anim_t = 0.0f;
+    if (theme_save_dirty) *theme_save_dirty = true;
+    if (theme_save_delay) *theme_save_delay = 0.35f;
+}
+
 int main(int argc, char *argv[]) {
     (void)argc;
     (void)argv;
@@ -370,10 +388,14 @@ int main(int argc, char *argv[]) {
     memset(&ui, 0, sizeof(ui));
     updateLocalClock(&ui);
 
-    AppRenderCtx rc = { &fb, true, &renderer, &catalog, &ui };
-
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[XCI-APP-V2] StarDust XCI Loader NX iniciado (set_rc=0x%X).", set_rc);
+
+    /* Cargar tema persistente (o respaldo del sistema Switch) ANTES de renderizar el primer frame */
+    ui.theme_mode  = vgcV2LoadThemePreference();
+    ui.theme_blend = (ui.theme_mode == VGC_V2_THEME_DARK) ? 1.0f : 0.0f;
+
+    AppRenderCtx rc = { &fb, true, &renderer, &catalog, &ui };
 
     /* Mostrar interfaz base limpia sin cartuchos durante el escaneo inicial */
     ui.intro_active       = true;
@@ -459,6 +481,14 @@ int main(int argc, char *argv[]) {
     memset(&move_locks, 0, sizeof(move_locks));
     char                post_move_toast[128];
     post_move_toast[0] = '\0';
+
+    /* Estado de animacion suave (300 ms ease-in-out) y guardado diferido del tema */
+    float theme_from       = ui.theme_blend;
+    float theme_to         = ui.theme_blend;
+    float theme_anim_t     = 1.0f;
+    float theme_anim_dur   = 0.30f;
+    bool  theme_save_dirty = false;
+    float theme_save_delay = 0.0f;
 
     uint64_t last_tick       = armGetSystemTick();
     const double tick_freq   = (double)armGetSystemTickFreq();
@@ -559,7 +589,8 @@ int main(int argc, char *argv[]) {
 
         /* Polling no bloqueante de hot-plug USB a <= 1 Hz sin interrumpir animaciones a 60 FPS */
         usb_poll_acc += dt;
-        if (usb_poll_acc >= 1.0f && !input_locked && !is_scrolling && ui.arrow_flash_l <= 0.0f && ui.arrow_flash_r <= 0.0f) {
+        if (usb_poll_acc >= 1.0f && !input_locked && !is_scrolling &&
+            theme_anim_t >= 1.0f && ui.arrow_flash_l <= 0.0f && ui.arrow_flash_r <= 0.0f) {
             usb_poll_acc = 0.0f;
             char prev_path[512];
             prev_path[0] = '\0';
@@ -677,11 +708,17 @@ int main(int argc, char *argv[]) {
         bool trigger_primary = false;
         bool trigger_back    = false;
         bool trigger_move    = false;
+        bool trigger_theme   = false;
         bool trigger_exit    = false;
 
         /* Boton (+) Salir */
         if (kDown & HidNpadButton_Plus) {
             trigger_exit = true;
+        }
+
+        /* Boton (-) Alternar Tema Claro / Oscuro */
+        if (kDown & HidNpadButton_Minus) {
+            trigger_theme = true;
         }
 
         /* Boton (B) Atras */
@@ -806,6 +843,9 @@ int main(int argc, char *argv[]) {
                     case VGC_V2_HIT_BTN_MOVE:
                         trigger_move = true;
                         break;
+                    case VGC_V2_HIT_BTN_THEME:
+                        trigger_theme = true;
+                        break;
                     case VGC_V2_HIT_BTN_EXIT:
                         trigger_exit = true;
                         break;
@@ -835,6 +875,11 @@ int main(int argc, char *argv[]) {
             prev_touched = true;
         } else if (!input_locked) {
             prev_touched = false;
+        }
+
+        if (trigger_theme && slot_phase == SLOT_ANIM_IDLE) {
+            triggerThemeToggle(&ui, &theme_from, &theme_to, &theme_anim_t, &theme_anim_dur,
+                               &theme_save_dirty, &theme_save_delay);
         }
 
         if (trigger_exit) {
@@ -1223,8 +1268,32 @@ int main(int argc, char *argv[]) {
             if (ui.arrow_flash_r < 0.0f) ui.arrow_flash_r = 0.0f;
         }
 
+        /* Interpolacion fluida 60 FPS entre Tema Claro (0.0) y Tema Oscuro (1.0) */
+        if (theme_anim_t < 1.0f) {
+            theme_anim_t += dt / theme_anim_dur;
+            if (theme_anim_t >= 1.0f) {
+                theme_anim_t   = 1.0f;
+                ui.theme_blend = theme_to;
+            } else {
+                float e = easeInOutCubic(theme_anim_t);
+                ui.theme_blend = theme_from + (theme_to - theme_from) * e;
+            }
+        } else if (theme_save_dirty) {
+            theme_save_delay -= dt;
+            if (theme_save_delay <= 0.0f) {
+                theme_save_dirty = false;
+                vgcV2SaveThemePreference(ui.theme_mode);
+            }
+        }
+
         /* Presentacion sincronizada a VSync (60 FPS fluidos en NWindow) */
         presentFrame(&rc);
+    }
+
+    /* Asegurar guardado de preferencia de tema si el usuario salio antes de vencer el debounce */
+    if (theme_save_dirty) {
+        theme_save_dirty = false;
+        vgcV2SaveThemePreference(ui.theme_mode);
     }
 
     if (move_thread_active) {

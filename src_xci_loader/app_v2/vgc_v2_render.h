@@ -19,17 +19,170 @@
 #define VGC_V2_CART_SPR_W  (VGC_V2_CART_BODY_W + VGC_V2_CART_PAD * 2) /* 196 */
 #define VGC_V2_CART_SPR_H  (VGC_V2_CART_BODY_H + VGC_V2_CART_PAD * 2) /* 292 */
 
+/* Paleta centralizada de colores RGBA8888 para alternar e interpolar entre Tema Claro y Oscuro */
+typedef struct {
+    /* Fondo superior y estante curvo inferior */
+    uint32_t bg_top_start;
+    uint32_t bg_top_end;
+    uint32_t tray_top;
+    uint32_t tray_bot;
+    uint32_t curve_shadow_tint;
+    uint32_t curve_sheen_tint;
+    uint32_t curve_highlight;
+    uint32_t curve_line;
+    uint32_t curve_glow;
+    uint32_t fade_base_col;
+
+    /* Marca superior izquierda ("XCI Loader NX") */
+    uint32_t brand_main;
+    uint32_t brand_accent;
+
+    /* Pildora indicadora de tema debajo del titulo */
+    uint32_t theme_pill_shadow;
+    uint32_t theme_pill_bg_top;
+    uint32_t theme_pill_bg_bot;
+    uint32_t theme_pill_border;
+    uint32_t theme_pill_text;
+    uint32_t theme_pill_badge_fg;
+    uint32_t theme_pill_icon_sun;
+    uint32_t theme_pill_icon_moon;
+
+    /* Barra inferior de acciones (footer pill) */
+    uint32_t footer_shadow;
+    uint32_t footer_bg_top;
+    uint32_t footer_bg_bot;
+    uint32_t footer_border;
+    uint32_t footer_icon;
+    uint32_t footer_text;
+
+    /* Flechas de navegacion estilo Wii */
+    uint32_t arrow_shadow;
+    uint32_t arrow_fill_top;
+    uint32_t arrow_fill_bot;
+    uint32_t arrow_border;
+
+    /* Ranura/dock retroiluminada */
+    uint32_t dock_shadow;
+    uint32_t dock_glow;
+    uint32_t dock_body_top;
+    uint32_t dock_body_bot;
+    uint32_t dock_lip_top;
+    uint32_t dock_lip_bot;
+    uint32_t dock_lip_line;
+    uint32_t dock_border;
+
+    /* Sombra proyectada de cartuchos laterales */
+    uint32_t cart_shadow_rgb;
+
+    /* Reloj digital 7 segmentos */
+    uint32_t clock_seg_on;
+    uint32_t clock_seg_off;
+    uint32_t clock_colon_on;
+    uint32_t clock_colon_off;
+
+    /* Barra superior de filtros [L] Todos | microSD | USB [R] y contador */
+    uint32_t filter_shadow;
+    uint32_t filter_bg_top;
+    uint32_t filter_bg_bot;
+    uint32_t filter_border;
+    uint32_t filter_divider;
+    uint32_t filter_tab_inactive;
+    uint32_t filter_tab_disabled;
+    uint32_t filter_lr_bg_top;
+    uint32_t filter_lr_bg_bot;
+    uint32_t filter_lr_border;
+    uint32_t filter_lr_fg;
+    uint32_t counter_primary;
+    uint32_t counter_secondary;
+
+    /* Tarjeta dual de almacenamiento microSD / USB */
+    uint32_t storage_shadow;
+    uint32_t storage_bg_top;
+    uint32_t storage_bg_bot;
+    uint32_t storage_border;
+    uint32_t storage_divider;
+    uint32_t storage_icon_on;
+    uint32_t storage_icon_off;
+    uint32_t storage_text_on;
+    uint32_t storage_text_off;
+    uint32_t storage_track_on_top;
+    uint32_t storage_track_on_bot;
+    uint32_t storage_track_off;
+
+    /* Titulo del juego, pildora Update y estado vacio */
+    uint32_t game_title;
+    uint32_t empty_title;
+    uint32_t empty_subtitle;
+    uint32_t upd_pill_shadow;
+    uint32_t upd_pill_glow;
+    uint32_t upd_pill_bg_top;
+    uint32_t upd_pill_bg_bot;
+    uint32_t upd_pill_border;
+    uint32_t upd_pill_text;
+
+    /* Banner toast flotante superior */
+    uint32_t toast_bg_top;
+    uint32_t toast_bg_bot;
+    uint32_t toast_border;
+    uint32_t toast_text;
+    uint32_t toast_err_bg_top;
+    uint32_t toast_err_bg_bot;
+    uint32_t toast_err_border;
+    uint32_t toast_err_text;
+
+    /* Modales flotantes (glassmorphism) */
+    uint32_t modal_backdrop_tint;
+    uint32_t modal_shadow;
+    uint32_t modal_halo;
+    uint32_t modal_bg_top;
+    uint32_t modal_bg_bot;
+    uint32_t modal_border;
+    uint32_t modal_title;
+    uint32_t modal_subtitle;
+    uint32_t modal_accent_title;
+    uint32_t modal_muted;
+    uint32_t modal_slot_top;
+    uint32_t modal_slot_bot;
+    uint32_t modal_slot_border;
+    uint32_t modal_track_top;
+    uint32_t modal_track_bot;
+    uint32_t modal_ring_track;
+    uint32_t modal_ring_text;
+    uint32_t modal_dir_bg_top;
+    uint32_t modal_dir_bg_bot;
+    uint32_t modal_dir_border;
+    uint32_t modal_dir_text;
+    uint32_t modal_btn_sec_shadow;
+    uint32_t modal_btn_sec_top;
+    uint32_t modal_btn_sec_bot;
+    uint32_t modal_btn_sec_border;
+    uint32_t modal_btn_sec_text;
+    uint32_t modal_btn_sec_disabled;
+
+    /* Modal de alerta de error */
+    uint32_t err_modal_bg_top;
+    uint32_t err_modal_bg_bot;
+    uint32_t err_modal_border;
+    uint32_t err_modal_title;
+    uint32_t err_modal_body;
+} ThemePalette;
+
 typedef struct {
     int       fb_w;
     int       fb_h;
     float     scale;          /* fb_h / 720.0f (1.0 en 720p, 1.5 en 1080p) */
     int       dirty_h;        /* Filas dinamicas a restaurar desde bg_cache (0..dirty_h) */
-    uint32_t *bg_cache;       /* Fondo estatico pre-renderizado (fb_w * fb_h RGBA8888) */
+    uint32_t *bg_cache_light; /* Fondo estatico pre-renderizado Tema Claro (fb_w * fb_h RGBA8888) */
+    uint32_t *bg_cache_dark;  /* Fondo estatico pre-renderizado Tema Oscuro (fb_w * fb_h RGBA8888) */
     uint32_t *backbuf;        /* Backbuffer en RAM cacheable CPU (elimina lecturas WC del framebuffer) */
+    float     last_bg_blend;  /* Ultimo factor de mezcla de tema aplicado al backbuffer (-1 = sin inicializar) */
 
-    /* Sprites pre-renderizados estaticos para 60 FPS sostenidos */
-    uint32_t *arrow_l_spr;
-    uint32_t *arrow_r_spr;
+    /* Sprites pre-renderizados estaticos para 60 FPS sostenidos (Claro y Oscuro) */
+    uint32_t *arrow_l_light;
+    uint32_t *arrow_r_light;
+    uint32_t *arrow_l_dark;
+    uint32_t *arrow_r_dark;
+    uint32_t *arrow_blend_tmp;
     int       arrow_w;
     int       arrow_h;
 
@@ -47,7 +200,7 @@ typedef struct {
     int       shadow_w;
     int       shadow_h;
 
-    /* Cache dinamico del titulo + pildoras Update/DLC (solo se redibuja al cambiar seleccion) */
+    /* Cache dinamico del titulo + pildoras Update/DLC (solo se redibuja al cambiar seleccion o tema) */
     uint32_t *meta_cache;
     int       meta_w;
     int       meta_h;
@@ -62,28 +215,33 @@ typedef struct {
     bool      meta_cached_has_dlc;
     bool      meta_cached_inserted;
     uint64_t  meta_cached_size;
+    float     meta_cached_theme;
     char      meta_cached_title[256];
     char      meta_cached_ver[32];
 
-    /* Sprites pre-renderizados del boton (A) en la pildora inferior: Lanzar vs Expulsar */
-    uint32_t *footer_launch_spr;
-    uint32_t *footer_eject_spr;
+    /* Sprites pre-renderizados del boton (A) en la pildora inferior: Lanzar vs Expulsar (Claro y Oscuro) */
+    uint32_t *footer_launch_light;
+    uint32_t *footer_eject_light;
+    uint32_t *footer_launch_dark;
+    uint32_t *footer_eject_dark;
     int       footer_x0;
     int       footer_y0;
     int       footer_w;
     int       footer_h;
     int       footer_cached_mode; /* -1=none, 0=Lanzar, 1=Expulsar */
 
-    /* Sprites pre-renderizados de la ranura/dock retroiluminada (fondo detras + bisel frontal) */
+    /* Sprites pre-renderizados de la ranura/dock retroiluminada (fondo detras + bisel frontal Claro/Oscuro) */
     uint32_t *dock_back_spr;
-    uint32_t *dock_front_spr;
+    uint32_t *dock_front_light;
+    uint32_t *dock_front_dark;
+    uint32_t *dock_front_blend;
     int       dock_w;
     int       dock_h;
     int       dock_x0;
     int       dock_y0;
     int       dock_clip_y;       /* Linea Y de recorte donde el cartucho entra en la ranura */
 
-    /* Cache dinamico del reloj digital 7 segmentos (solo se redibuja 1 vez/segundo) */
+    /* Cache dinamico del reloj digital 7 segmentos (solo se redibuja al cambiar segundo/minuto o tema) */
     uint32_t *clock_cache;
     int       clock_w;
     int       clock_h;
@@ -92,6 +250,7 @@ typedef struct {
     int       clock_cached_h;
     int       clock_cached_m;
     int       clock_cached_colon;
+    float     clock_cached_theme;
 
     /* Cache dinamico de la pildora superior de filtro (L/R) y contador de posicion */
     uint32_t *topbar_cache;
@@ -107,6 +266,19 @@ typedef struct {
     int       topbar_cached_sel;
     int       topbar_cached_count;
     bool      topbar_cached_usb_conn;
+    float     topbar_cached_theme;
+
+    /* Cache dinamico de la pildora indicadora de tema debajo del titulo "XCI Loader NX" */
+    uint32_t *theme_pill_cache;
+    int       theme_pill_w;
+    int       theme_pill_h;
+    int       theme_pill_x0;
+    int       theme_pill_y0;
+    int       theme_pill_used_x0;
+    int       theme_pill_used_x1;
+    int       theme_pill_used_y0;
+    int       theme_pill_used_y1;
+    float     theme_pill_cached_t;
 
     /* Cache dinamico de la tarjeta dual de almacenamiento (microSD / USB) en esquina superior derecha */
     uint32_t *storage_cache;
@@ -126,6 +298,7 @@ typedef struct {
     bool      storage_cached_usb_ok;
     uint64_t  storage_cached_usb_used;
     uint64_t  storage_cached_usb_total;
+    float     storage_cached_theme;
 
     /* Cache dinamico de la pildora superior de aviso/error */
     uint32_t *overlay_cache;
@@ -134,6 +307,7 @@ typedef struct {
     int       overlay_x0;
     int       overlay_y0;
     bool      overlay_cached_err;
+    float     overlay_cached_theme;
     char      overlay_cached_msg[256];
 
     /* Buffers 1/4 de escala para desenfoque suave (glassmorphism) en modales */
@@ -218,6 +392,10 @@ typedef struct {
     float           intro_ui_alpha;       /* 0..1 fade-in suave de la interfaz base (250-300 ms) */
     float           intro_cart_elapsed;   /* Segundos transcurridos en la entrada escalonada izq->der */
     float           intro_focus_alpha;    /* 0..1 zoom/elevacion + brillo cian + fade-in de metadatos */
+
+    /* Sistema de temas (Claro <-> Oscuro) con interpolacion fluida 60 FPS */
+    VgcV2ThemeMode  theme_mode;           /* Tema logico objetivo: LIGHT o DARK */
+    float           theme_blend;          /* Factor visual animado: 0.0f = Claro, 1.0f = Oscuro */
 } VgcV2UiState;
 
 /* Constantes de ritmo de la animacion escalonada de cartuchos (izquierda -> derecha) */
@@ -251,6 +429,7 @@ typedef enum {
     VGC_V2_HIT_BTN_LAUNCH,
     VGC_V2_HIT_BTN_BACK,
     VGC_V2_HIT_BTN_MOVE,
+    VGC_V2_HIT_BTN_THEME,
     VGC_V2_HIT_BTN_EXIT,
     VGC_V2_HIT_TRANSFER_CANCEL,
     VGC_V2_HIT_CONFIRM_OK,
