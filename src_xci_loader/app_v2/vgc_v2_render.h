@@ -120,6 +120,16 @@ typedef struct {
     uint32_t upd_pill_border;
     uint32_t upd_pill_text;
 
+    /* Pildora de actualizacion disponible (tono ambar/naranja suave) */
+    uint32_t upd_warn_pill_shadow;
+    uint32_t upd_warn_pill_glow;
+    uint32_t upd_warn_pill_bg_top;
+    uint32_t upd_warn_pill_bg_bot;
+    uint32_t upd_warn_pill_border;
+    uint32_t upd_warn_pill_icon;
+    uint32_t upd_warn_pill_text;
+    uint32_t upd_warn_pill_accent;
+
     /* Banner toast flotante superior */
     uint32_t toast_bg_top;
     uint32_t toast_bg_bot;
@@ -200,6 +210,13 @@ typedef struct {
     int       shadow_w;
     int       shadow_h;
 
+    /* Sprite pre-renderizado del badge ambar "↑ Update" para cartuchos no seleccionados con parche pendiente */
+    uint32_t *cart_upd_badge_light;
+    uint32_t *cart_upd_badge_dark;
+    uint32_t *cart_upd_badge_blend;
+    int       cart_upd_w;
+    int       cart_upd_h;
+
     /* Cache dinamico del titulo + pildoras Update/DLC (solo se redibuja al cambiar seleccion o tema) */
     uint32_t *meta_cache;
     int       meta_w;
@@ -213,11 +230,13 @@ typedef struct {
     int       meta_cached_sel;
     int       meta_cached_count;
     bool      meta_cached_has_dlc;
+    bool      meta_cached_has_upd;
     bool      meta_cached_inserted;
     uint64_t  meta_cached_size;
     float     meta_cached_theme;
     char      meta_cached_title[256];
     char      meta_cached_ver[32];
+    char      meta_cached_latest_ver[32];
 
     /* Sprites pre-renderizados del boton (A) en la pildora inferior: Lanzar vs Expulsar (Claro y Oscuro) */
     uint32_t *footer_launch_light;

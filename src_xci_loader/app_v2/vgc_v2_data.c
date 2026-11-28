@@ -484,6 +484,166 @@ static uint64_t computeExactOnDiskFileSize(const VgcV2GameEntry *g) {
     return g->size_bytes;
 }
 
+static bool parseHexTitleId16(const char *s, uint64_t *out_tid) {
+    if (!s || !out_tid) return false;
+    uint64_t val = 0;
+    for (int i = 0; i < 16; i++) {
+        int hv = hexCharVal(s[i]);
+        if (hv < 0) return false;
+        val = (val << 4) | (uint64_t)hv;
+    }
+    if (!isValidAppTitleId(val)) return false;
+    *out_tid = val & ~0xFFFULL;
+    return true;
+}
+
+static void trimInlineWhitespace(char *s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == '\r' || s[len - 1] == '\n' || s[len - 1] == ' ' || s[len - 1] == '\t')) {
+        s[--len] = '\0';
+    }
+    char *start = s;
+    while (*start == ' ' || *start == '\t') start++;
+    if (start != s) {
+        memmove(s, start, strlen(start) + 1);
+    }
+}
+
+/* Lee la base local versions_db.tsv en streaming (0 malloc, ~2 ms) y marca los juegos con actualizacion disponible */
+static void applyLocalVersionsDatabase(VgcV2Catalog *cat) {
+    if (!cat || cat->count <= 0) return;
+
+    uint64_t base_ids[VGC_V2_MAX_GAMES];
+    bool     any_tid = false;
+    for (int i = 0; i < cat->count; i++) {
+        VgcV2GameEntry *g = &cat->games[i];
+        g->latest_version[0]    = '\0';
+        g->latest_cnmt_ver      = 0;
+        g->has_available_update = false;
+        base_ids[i] = getBaseApplicationId(g);
+        if (base_ids[i] != 0) any_tid = true;
+    }
+    if (!any_tid) return;
+
+    const char *used_path = VGC_V2_VERSIONS_DB_PATH;
+    FILE *f = fopen(used_path, "rb");
+    if (!f) {
+        used_path = VGC_V2_VERSIONS_DB_ALT;
+        f = fopen(used_path, "rb");
+    }
+    if (!f) {
+        vgcLog("[XCI-APP-V2][VERDB] Base local versions_db.tsv no encontrada (sin aviso de actualizaciones).");
+        return;
+    }
+
+    char io_buf[4096];
+    setvbuf(f, io_buf, _IOFBF, sizeof(io_buf));
+
+    char line[384];
+    uint32_t matched_games = 0;
+    uint32_t outdated_games = 0;
+
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char *p = line;
+        /* Saltar UTF-8 BOM si existe */
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
+            p += 3;
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '#' || *p == '\r' || *p == '\n') continue;
+
+        uint64_t row_tid = 0;
+        if (!parseHexTitleId16(p, &row_tid)) continue;
+
+        /* Verificar rapidamente si algun juego del catalogo coincide con este Title ID */
+        bool any_match = false;
+        for (int i = 0; i < cat->count; i++) {
+            if (base_ids[i] == row_tid) {
+                any_match = true;
+                break;
+            }
+        }
+        if (!any_match) continue;
+
+        char *sep1 = strchr(p + 16, '|');
+        if (!sep1) continue;
+        char *col2 = sep1 + 1;
+        char *sep2 = strchr(col2, '|');
+        char *col3 = NULL;
+        if (sep2) {
+            *sep2 = '\0';
+            col3 = sep2 + 1;
+            char *sep3 = strchr(col3, '|');
+            if (sep3) *sep3 = '\0';
+        }
+
+        trimInlineWhitespace(col2);
+        if (col3) trimInlineWhitespace(col3);
+
+        /* Soporta tanto formato estandar "TID|CNMT|Commercial|Name" como simplificado "TID|Commercial|Name" */
+        uint32_t row_cnmt = 0;
+        const char *row_comm = "";
+        bool col2_is_commercial = (strchr(col2, '.') != NULL || col2[0] == 'v' || col2[0] == 'V');
+        if (col2_is_commercial) {
+            row_comm = col2;
+        } else {
+            row_cnmt = (uint32_t)strtoul(col2, NULL, 10);
+            if (col3 && col3[0] != '\0') {
+                row_comm = col3;
+            }
+        }
+
+        for (int i = 0; i < cat->count; i++) {
+            if (base_ids[i] != row_tid) continue;
+            VgcV2GameEntry *g = &cat->games[i];
+            matched_games++;
+            if (row_cnmt > g->latest_cnmt_ver) {
+                g->latest_cnmt_ver = row_cnmt;
+            }
+
+            const char *cur_ver = (g->update_version[0]) ? g->update_version
+                                : ((g->version[0]) ? g->version : "v1.0.0");
+
+            if (row_comm[0] != '\0') {
+                char norm_latest[32];
+                formatCleanVersionTag(norm_latest, sizeof(norm_latest), row_comm);
+                snprintf(g->latest_version, sizeof(g->latest_version), "%s", norm_latest);
+                g->has_available_update = (compareVersionTags(g->latest_version, cur_ver) > 0);
+            } else if (row_cnmt >= 0x10000u) {
+                /* Respaldo CNMT sin falsos positivos: solo si el parche instalado en NCM es menor
+                 * o si el juego esta en v1.0.0 base sin parche embebido ni instalado. */
+                bool cnmt_outdated = false;
+                if (g->current_cnmt_ver > 0 && g->current_cnmt_ver < row_cnmt) {
+                    cnmt_outdated = true;
+                } else if (!g->has_installed_update && compareVersionTags(cur_ver, "v1.0.0") == 0) {
+                    cnmt_outdated = true;
+                }
+                if (cnmt_outdated) {
+                    snprintf(g->latest_version, sizeof(g->latest_version),
+                             "Rev.%u", (unsigned)(row_cnmt >> 16));
+                    g->has_available_update = true;
+                }
+            }
+        }
+    }
+
+    fclose(f);
+
+    for (int i = 0; i < cat->count; i++) {
+        const VgcV2GameEntry *g = &cat->games[i];
+        if (g->has_available_update) {
+            outdated_games++;
+            vgcLog("[XCI-APP-V2][VERDB] ACTUALIZACION DISPONIBLE: '%s' tid=0x%016llX actual='%s' -> disponible='%s' (cnmt %u/%u)",
+                   g->title_name, (unsigned long long)base_ids[i],
+                   g->update_version[0] ? g->update_version : g->version,
+                   g->latest_version, (unsigned)g->current_cnmt_ver, (unsigned)g->latest_cnmt_ver);
+        }
+    }
+    vgcLog("[XCI-APP-V2][VERDB] Leida '%s': %u coincidencias, %u juegos con actualizacion pendiente.",
+           used_path, (unsigned)matched_games, (unsigned)outdated_games);
+}
+
 /* Enriquece cada juego del catalogo con su version de actualizacion efectiva, DLC y tamano total en disco */
 static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
     if (!cat || cat->count <= 0) return;
@@ -738,6 +898,10 @@ static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
                     }
                 }
 
+                if (best_patch_valid[gi]) {
+                    g->current_cnmt_ver = best_patch_ver[gi];
+                }
+
                 if (best_patch_valid[gi] && !got_patch_disp_ver[gi] && best_patch_ver[gi] >= 0x10000u) {
                     if (strcmp(g->update_version, "v1.0.0") == 0) {
                         snprintf(g->update_version, sizeof(g->update_version),
@@ -752,15 +916,21 @@ static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
     }
 
     for (int gi = 0; gi < cat->count; gi++) {
+        if (best_patch_valid[gi] && cat->games[gi].current_cnmt_ver == 0) {
+            cat->games[gi].current_cnmt_ver = best_patch_ver[gi];
+        }
         const VgcV2GameEntry *g = &cat->games[gi];
-        vgcLog("[XCI-APP-V2][META] '%s' tid=0x%016llX base='%s' upd='%s' inst_upd=%d dlc=%d(%u)",
+        vgcLog("[XCI-APP-V2][META] '%s' tid=0x%016llX base='%s' upd='%s' cnmt=%u inst_upd=%d dlc=%d(%u)",
                g->title_name, (unsigned long long)base_ids[gi], g->version, g->update_version,
-               g->has_installed_update ? 1 : 0, g->has_dlc ? 1 : 0, (unsigned)g->dlc_count);
+               (unsigned)g->current_cnmt_ver, g->has_installed_update ? 1 : 0,
+               g->has_dlc ? 1 : 0, (unsigned)g->dlc_count);
     }
 
     if (R_SUCCEEDED(ns_rc))  nsExit();
     if (R_SUCCEEDED(ncm_rc)) ncmExit();
 #endif
+
+    applyLocalVersionsDatabase(cat);
 }
 
 static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEntry *g, bool force_refresh_cache) {

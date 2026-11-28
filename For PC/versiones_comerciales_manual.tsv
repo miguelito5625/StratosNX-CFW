@@ -1,0 +1,20 @@
+# ==============================================================================
+# StarDust XCI Loader NX — Versiones Comerciales Manuales (Editable en PC)
+# ==============================================================================
+# Aqui puedes agregar o corregir la version comercial mas reciente de cualquier
+# juego. Estas lineas SIEMPRE tienen prioridad al ejecutar:
+#   For PC\Actualizar_Versiones_XCI_Loader.bat
+#
+# Formato por linea:
+#   BaseTitleID|VersionComercial|Nombre del juego (opcional)
+#
+# Ejemplos (puedes editar, agregar o borrar segun necesites):
+0100152000022000|4.0.1|Mario Kart 8 Deluxe
+0100F2C0115B6000|1.4.3|The Legend of Zelda: Tears of the Kingdom
+01007EF00011E000|1.9.0|The Legend of Zelda: Breath of the Wild
+010074F013262000|3.0.0|Xenoblade Chronicles 3
+010093801237C000|2.1.0|Metroid Dread
+01006F8002326000|3.0.2|Animal Crossing: New Horizons
+010015100B514000|1.2.1|Super Mario Bros. Wonder
+0100000000010000|1.4.1|Super Mario Odyssey
+01006A800016E000|13.0.5|Super Smash Bros. Ultimate
