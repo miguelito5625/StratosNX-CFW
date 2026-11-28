@@ -1,6 +1,7 @@
-# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
+﻿# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
 param(
     [switch]$RegenAssets,
+    [switch]$RebuildForwarder,
     [switch]$DeploySD
 )
 
@@ -13,6 +14,12 @@ $env:PATH = "C:\devkitPro\devkitA64\bin;C:\devkitPro\tools\bin;C:\devkitPro\msys
 
 if ($RegenAssets) {
     python src_xci_loader\app_v2\gen_assets.py
+}
+
+if ($RebuildForwarder -or -not (Test-Path "src_xci_loader\app_v2\vgc_v2_forwarder_blob.c")) {
+    Write-Host "[FWD] Generando y verificando forwarder Home Screen..."
+    python src_xci_loader\forwarder\build_forwarder.py
+    if ($LASTEXITCODE -ne 0) { throw "Forwarder build failed" }
 }
 
 New-Item -ItemType Directory -Force -Path "src_xci_loader\build" | Out-Null
@@ -32,11 +39,13 @@ $LDFLAGS = @(
 )
 
 $sources = @(
-    @("src_xci_loader/common/vgc_core.c",      "src_xci_loader/build/v2_vgc_core.o",   $false),
-    @("src_xci_loader/common/vgc_debug.c",     "src_xci_loader/build/v2_vgc_debug.o",  $false),
-    @("src_xci_loader/app_v2/vgc_v2_data.c",   "src_xci_loader/build/v2_data.o",       $false),
-    @("src_xci_loader/app_v2/vgc_v2_render.c", "src_xci_loader/build/v2_render.o",     $true),
-    @("src_xci_loader/app_v2/main.c",          "src_xci_loader/build/v2_main.o",       $true)
+    @("src_xci_loader/common/vgc_core.c",               "src_xci_loader/build/v2_vgc_core.o",       $false),
+    @("src_xci_loader/common/vgc_debug.c",              "src_xci_loader/build/v2_vgc_debug.o",      $false),
+    @("src_xci_loader/app_v2/vgc_v2_data.c",            "src_xci_loader/build/v2_data.o",           $false),
+    @("src_xci_loader/app_v2/vgc_v2_forwarder.c",       "src_xci_loader/build/v2_forwarder.o",      $false),
+    @("src_xci_loader/app_v2/vgc_v2_forwarder_blob.c",  "src_xci_loader/build/v2_forwarder_blob.o", $false),
+    @("src_xci_loader/app_v2/vgc_v2_render.c",          "src_xci_loader/build/v2_render.o",         $true),
+    @("src_xci_loader/app_v2/main.c",                   "src_xci_loader/build/v2_main.o",           $true)
 )
 
 foreach ($s in $sources) {
@@ -50,6 +59,8 @@ Write-Host "[LD] src_xci_loader/build/xci_loader_v2.elf"
 & aarch64-none-elf-gcc @LDFLAGS `
     src_xci_loader/build/v2_main.o `
     src_xci_loader/build/v2_data.o `
+    src_xci_loader/build/v2_forwarder.o `
+    src_xci_loader/build/v2_forwarder_blob.o `
     src_xci_loader/build/v2_render.o `
     src_xci_loader/build/v2_vgc_core.o `
     src_xci_loader/build/v2_vgc_debug.o `

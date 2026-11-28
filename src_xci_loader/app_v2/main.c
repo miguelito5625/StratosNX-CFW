@@ -13,6 +13,7 @@
 #include "../common/vgc_debug.h"
 #include "vgc_v2_data.h"
 #include "vgc_v2_render.h"
+#include "vgc_v2_forwarder.h"
 
 typedef enum {
     INTRO_CARTS_STAGGER = 0,
@@ -404,6 +405,12 @@ int main(int argc, char *argv[]) {
     ui.overlay_is_err     = false;
     presentFrame(&rc);
 
+    /* Auto-instalar forwarder de Menu HOME al iniciar (estilo Tinfoil; si ya existe no hace nada) */
+    VgcFwdInstallStatus fwd_status = vgcV2EnsureHomeForwarderInstalled(onProgressUpdate, &rc);
+    if (fwd_status == VGC_FWD_INSTALLED_NOW) {
+        onProgressUpdate("Escaneando juegos en microSD y USB...", &rc);
+    }
+
     vgcV2CatalogRescan(&catalog, false, onProgressUpdate, &rc);
     vgcV2BakeAllCartridges(&catalog);
 
@@ -459,6 +466,11 @@ int main(int argc, char *argv[]) {
     float         sd_stat_acc     = 0.0f;
     float         clock_acc       = 0.0f;
     float         overlay_timer   = 0.0f;
+    if (fwd_status == VGC_FWD_INSTALLED_NOW) {
+        ui.overlay_msg    = "Acceso directo instalado en Menu HOME";
+        ui.overlay_is_err = false;
+        overlay_timer     = 3.5f;
+    }
     int           hold_dir        = 0;
     float         hold_timer      = 0.0f;
     float         hold_repeat     = 0.0f;
