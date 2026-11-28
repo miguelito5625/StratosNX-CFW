@@ -1,11 +1,13 @@
 ---
 trigger: always_on
-description: Procedimiento para actualizar la base local de versiones comerciales versions_db.tsv de XCI Loader NX y sincronizarla con la microSD si esta conectada.
+description: Procedimiento para actualizar versions_db.tsv de XCI Loader NX y sincronizarlo con la microSD UNICAMENTE cuando el usuario lo solicite explicitamente.
 ---
 
 # Regla Operativa: Actualización de `versions_db.tsv` (XCI Loader NX)
 
-Cada vez que el usuario pida actualizar el archivo `versions_db.tsv` (la base de versiones comerciales/CNMT que lee **XCI Loader NX** para mostrar avisos `⚠ Update vX.Y.Z ↗ vA.B.C` y el badge `↑ Update`), seguir siempre este procedimiento:
+**RESTRICCIÓN IMPORTANTE:** Ejecutar este procedimiento **ÚNICAMENTE cuando el usuario pida explícitamente** actualizar `versions_db.tsv` (o la base de versiones de XCI Loader NX). **NO** ejecutar `actualizar_versiones_db.py`, no descargar listas de versiones ni regenerar `versions_db.tsv` automáticamente en otros cambios de código, UI o CFW si el usuario no lo ha pedido.
+
+Cuando el usuario solicite actualizar `versions_db.tsv` (la base de versiones comerciales/CNMT que lee **XCI Loader NX** para mostrar avisos `⚠ Update vX.Y.Z ↗ vA.B.C` y el badge `↑ Update`), seguir siempre este procedimiento:
 
 ## 1. Archivos Involucrados
 - **Script generador (PC):** `For PC/actualizar_versiones_db.py` (lanzador manual: `For PC/Actualizar_Versiones_XCI_Loader.bat`).
