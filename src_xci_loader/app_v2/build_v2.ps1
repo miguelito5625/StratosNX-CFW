@@ -42,6 +42,7 @@ $sources = @(
     @("src_xci_loader/common/vgc_core.c",               "src_xci_loader/build/v2_vgc_core.o",       $false),
     @("src_xci_loader/common/vgc_debug.c",              "src_xci_loader/build/v2_vgc_debug.o",      $false),
     @("src_xci_loader/app_v2/vgc_v2_data.c",            "src_xci_loader/build/v2_data.o",           $false),
+    @("src_xci_loader/app_v2/vgc_v2_audio.c",           "src_xci_loader/build/v2_audio.o",          $false),
     @("src_xci_loader/app_v2/vgc_v2_forwarder.c",       "src_xci_loader/build/v2_forwarder.o",      $false),
     @("src_xci_loader/app_v2/vgc_v2_forwarder_blob.c",  "src_xci_loader/build/v2_forwarder_blob.o", $false),
     @("src_xci_loader/app_v2/vgc_v2_render.c",          "src_xci_loader/build/v2_render.o",         $true),
@@ -59,6 +60,7 @@ Write-Host "[LD] src_xci_loader/build/xci_loader_v2.elf"
 & aarch64-none-elf-gcc @LDFLAGS `
     src_xci_loader/build/v2_main.o `
     src_xci_loader/build/v2_data.o `
+    src_xci_loader/build/v2_audio.o `
     src_xci_loader/build/v2_forwarder.o `
     src_xci_loader/build/v2_forwarder_blob.o `
     src_xci_loader/build/v2_render.o `

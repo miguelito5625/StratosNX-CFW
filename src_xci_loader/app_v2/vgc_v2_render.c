@@ -1207,8 +1207,8 @@ static void buildStaticBackground(const VgcV2Renderer *r, uint32_t *bg, const Th
         }
     }
 
-    /* 2. Pildora flotante glassmorphism en el footer (5 acciones: A, B, Y, -, +) */
-    float pill_w = 724.0f * S;
+    /* 2. Pildora flotante glassmorphism en el footer (4 acciones: A, B, Y, +) */
+    float pill_w = 588.0f * S;
     float pill_h = 56.0f * S;
     float pill_x = ((float)W - pill_w) * 0.5f;
     float pill_y = 626.0f * S;
@@ -1246,7 +1246,7 @@ static void buildStaticBackground(const VgcV2Renderer *r, uint32_t *bg, const Th
     strokeRoundedRectAA(bg, (uint32_t)W, W, H, pill_x, pill_y, pill_w, pill_h, pill_r,
                         1.25f * S, pal->footer_border, false);
 
-    /* 3. Opciones minimalistas dentro de la pildora: (A) Lanzar  (B) Atrás  (Y) Mover  (-) Tema  (+) Salir */
+    /* 3. Opciones minimalistas dentro de la pildora: (A) Lanzar  (B) Atrás  (Y) Mover  (+) Salir */
     const uint32_t icon_col = pal->footer_icon;
     const uint32_t text_col = pal->footer_text;
     float btn_cy = pill_y + pill_h * 0.5f;
@@ -1280,24 +1280,15 @@ static void buildStaticBackground(const VgcV2Renderer *r, uint32_t *bg, const Th
         drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x3 + 23.0f * S, text_base, "Mover", text_col, S, 0.0f, false);
     }
 
-    /* Item 4: (-) Tema */
+    /* Item 4: (+) Salir */
     float x4 = pill_x + 486.0f * S;
     drawCircleOutlineAA(bg, (uint32_t)W, W, H, x4, btn_cy, btn_r, 1.8f * S, icon_col);
     {
-        float arm = 6.2f * S;
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4 - arm, btn_cy, x4 + arm, btn_cy, 1.2f * S, icon_col, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x4 + 23.0f * S, text_base, "Tema", text_col, S, 0.0f, false);
-    }
-
-    /* Item 5: (+) Salir */
-    float x5 = pill_x + 622.0f * S;
-    drawCircleOutlineAA(bg, (uint32_t)W, W, H, x5, btn_cy, btn_r, 1.8f * S, icon_col);
-    {
         /* Cruz '+' dibujada vectorialmente para simetria perfecta dentro del circulo */
         float arm = 6.5f * S;
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x5 - arm, btn_cy, x5 + arm, btn_cy, 1.15f * S, icon_col, false);
-        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x5, btn_cy - arm, x5, btn_cy + arm, 1.15f * S, icon_col, false);
-        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x5 + 23.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4 - arm, btn_cy, x4 + arm, btn_cy, 1.15f * S, icon_col, false);
+        drawLineCapsuleAA(bg, (uint32_t)W, W, H, x4, btn_cy - arm, x4, btn_cy + arm, 1.15f * S, icon_col, false);
+        drawTextBuffer(bg, (uint32_t)W, W, H, &g_font_pill, x4 + 23.0f * S, text_base, "Salir", text_col, S, 0.0f, false);
     }
 
     /* 4. Titulo "XCI Loader NX" limpio arriba a la izquierda */
@@ -1378,7 +1369,7 @@ static void buildFooterVariantSprites(const VgcV2Renderer *r, const uint32_t *bg
                                       const ThemePalette *pal) {
     if (!r || !bg || !out_launch || !out_eject || !pal) return;
     const float S = r->scale;
-    float pill_w = 724.0f * S;
+    float pill_w = 588.0f * S;
     float pill_h = 56.0f * S;
     float pill_x = ((float)r->fb_w - pill_w) * 0.5f;
     float pill_y = 626.0f * S;
@@ -1610,7 +1601,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
 
     /* 4b. Pre-renderizado de las variantes del boton (A) en la pildora footer: Lanzar vs Expulsar (Claro y Oscuro) */
     {
-        float pill_w = 724.0f * S;
+        float pill_w = 588.0f * S;
         float pill_x = ((float)r->fb_w - pill_w) * 0.5f;
         float pill_y = 626.0f * S;
         r->footer_x0 = clampi((int)floorf(pill_x + 61.0f * S), 0, r->fb_w - 1);
@@ -5179,8 +5170,8 @@ VgcV2HitAction vgcV2HitTest(const VgcV2Renderer *r, const VgcV2Catalog *cat,
         return VGC_V2_HIT_NONE;
     }
 
-    /* Pildora inferior: (A) Lanzar, (B) Atras, (Y) Mover, (-) Tema, (+) Salir */
-    float pill_w = 724.0f * S;
+    /* Pildora inferior: (A) Lanzar, (B) Atras, (Y) Mover, (+) Salir */
+    float pill_w = 588.0f * S;
     float pill_x = (W - pill_w) * 0.5f;
     float pill_y = 620.0f * S;
     float pill_h = 68.0f * S;
@@ -5188,8 +5179,7 @@ VgcV2HitAction vgcV2HitTest(const VgcV2Renderer *r, const VgcV2Catalog *cat,
         float rel_x = (fx - pill_x) / S;
         if (rel_x < 186.0f) return VGC_V2_HIT_BTN_LAUNCH;
         if (rel_x < 316.0f) return VGC_V2_HIT_BTN_BACK;
-        if (rel_x < 464.0f) return VGC_V2_HIT_BTN_MOVE;
-        if (rel_x < 598.0f) return VGC_V2_HIT_BTN_THEME;
+        if (rel_x < 462.0f) return VGC_V2_HIT_BTN_MOVE;
         return VGC_V2_HIT_BTN_EXIT;
     }
 

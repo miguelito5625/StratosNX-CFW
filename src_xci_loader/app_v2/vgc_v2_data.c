@@ -2910,33 +2910,151 @@ static bool parseThemeFromConfigText(const char *buf, VgcV2ThemeMode *out_theme)
     return false;
 }
 
-VgcV2ThemeMode vgcV2LoadThemePreference(void) {
+static bool parseJsonStringField(const char *buf, const char *key, char *out, size_t out_sz) {
+    if (!buf || !key || !out || out_sz == 0) return false;
+    size_t klen = strlen(key);
+    const char *p = buf;
+    while (*p) {
+        if (*p == '"' && strncmp(p + 1, key, klen) == 0 && p[1 + klen] == '"') {
+            p += 2 + klen;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (*p != ':') continue;
+            p++;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (*p != '"') continue;
+            p++;
+            size_t w = 0;
+            while (*p && *p != '"') {
+                char c = *p++;
+                if (c == '\\' && *p) {
+                    char esc = *p++;
+                    if (esc == '"' || esc == '\\' || esc == '/') c = esc;
+                    else if (esc == 'n') c = '\n';
+                    else if (esc == 'r') c = '\r';
+                    else if (esc == 't') c = '\t';
+                    else c = esc;
+                }
+                if (w + 1 < out_sz) {
+                    out[w++] = c;
+                }
+            }
+            if (*p == '"') {
+                out[w] = '\0';
+                return true;
+            }
+            return false;
+        }
+        p++;
+    }
+    return false;
+}
+
+static bool parseJsonIntField(const char *buf, const char *key, int *out_val) {
+    if (!buf || !key || !out_val) return false;
+    size_t klen = strlen(key);
+    const char *p = buf;
+    while (*p) {
+        if (*p == '"' && strncmp(p + 1, key, klen) == 0 && p[1 + klen] == '"') {
+            p += 2 + klen;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (*p != ':') continue;
+            p++;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            char *endp = NULL;
+            long v = strtol(p, &endp, 10);
+            if (endp && endp != p) {
+                *out_val = (int)v;
+                return true;
+            }
+            return false;
+        }
+        p++;
+    }
+    return false;
+}
+
+static void jsonEscapeString(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    size_t w = 0;
+    if (src) {
+        for (const char *p = src; *p && w + 2 < dst_sz; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '"' || c == '\\') {
+                dst[w++] = '\\';
+                dst[w++] = (char)c;
+            } else if (c >= 0x20) {
+                dst[w++] = (char)c;
+            }
+        }
+    }
+    dst[w] = '\0';
+}
+
+void vgcV2LoadUserPrefs(VgcV2UserPrefs *out_prefs) {
+    if (!out_prefs) return;
+    memset(out_prefs, 0, sizeof(*out_prefs));
+    out_prefs->theme = VGC_V2_THEME_LIGHT;
+    out_prefs->last_selected_index = 0;
+    out_prefs->has_last_selected = false;
+
+    bool theme_loaded = false;
     FILE *fp = fopen(VGC_V2_CONFIG_PATH, "rb");
     if (fp) {
-        char buf[1024];
+        char buf[2048];
         size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
         fclose(fp);
         buf[n] = '\0';
-        VgcV2ThemeMode parsed = VGC_V2_THEME_LIGHT;
-        if (n > 0 && parseThemeFromConfigText(buf, &parsed)) {
-            vgcLog("[XCI-APP-V2][THEME] Preferencia cargada desde '%s': %s.",
-                   VGC_V2_CONFIG_PATH, (parsed == VGC_V2_THEME_DARK) ? "dark" : "light");
-            return parsed;
+        if (n > 0) {
+            VgcV2ThemeMode parsed = VGC_V2_THEME_LIGHT;
+            if (parseThemeFromConfigText(buf, &parsed)) {
+                out_prefs->theme = parsed;
+                theme_loaded = true;
+                vgcLog("[XCI-APP-V2][THEME] Preferencia cargada desde '%s': %s.",
+                       VGC_V2_CONFIG_PATH, (parsed == VGC_V2_THEME_DARK) ? "dark" : "light");
+            }
+            if (parseJsonStringField(buf, "last_selected",
+                                     out_prefs->last_selected_path, sizeof(out_prefs->last_selected_path)) &&
+                out_prefs->last_selected_path[0] != '\0') {
+                out_prefs->has_last_selected = true;
+            }
+            int idx_val = 0;
+            if (parseJsonIntField(buf, "last_index", &idx_val) && idx_val >= 0) {
+                out_prefs->last_selected_index = idx_val;
+                out_prefs->has_last_selected = true;
+            }
+            if (out_prefs->has_last_selected) {
+                vgcLog("[XCI-APP-V2][PREFS] Ultima posicion cargada: idx=%d path='%s'.",
+                       out_prefs->last_selected_index, out_prefs->last_selected_path);
+            }
         }
-        vgcLog("[XCI-APP-V2][THEME][WARN] '%s' vacio o invalido; usando tema del sistema.",
-               VGC_V2_CONFIG_PATH);
     }
 
-    VgcV2ThemeMode sys_theme = querySystemDefaultTheme();
-    vgcLog("[XCI-APP-V2][THEME] Usando tema de respaldo del sistema Switch: %s.",
-           (sys_theme == VGC_V2_THEME_DARK) ? "dark" : "light");
-    return sys_theme;
+    if (!theme_loaded) {
+        out_prefs->theme = querySystemDefaultTheme();
+        vgcLog("[XCI-APP-V2][THEME] Usando tema de respaldo del sistema Switch: %s.",
+               (out_prefs->theme == VGC_V2_THEME_DARK) ? "dark" : "light");
+    }
 }
 
-bool vgcV2SaveThemePreference(VgcV2ThemeMode theme) {
-    const char *theme_str = (theme == VGC_V2_THEME_DARK) ? "dark" : "light";
-    char payload[128];
-    int plen = snprintf(payload, sizeof(payload), "{\n  \"theme\": \"%s\"\n}\n", theme_str);
+bool vgcV2SaveUserPrefs(const VgcV2UserPrefs *prefs) {
+    if (!prefs) return false;
+    const char *theme_str = (prefs->theme == VGC_V2_THEME_DARK) ? "dark" : "light";
+    char esc_path[1024];
+    jsonEscapeString(prefs->last_selected_path, esc_path, sizeof(esc_path));
+
+    char payload[1536];
+    int plen = 0;
+    if (prefs->has_last_selected && esc_path[0] != '\0') {
+        plen = snprintf(payload, sizeof(payload),
+                        "{\n  \"theme\": \"%s\",\n  \"last_selected\": \"%s\",\n  \"last_index\": %d\n}\n",
+                        theme_str, esc_path, prefs->last_selected_index >= 0 ? prefs->last_selected_index : 0);
+    } else if (prefs->has_last_selected) {
+        plen = snprintf(payload, sizeof(payload),
+                        "{\n  \"theme\": \"%s\",\n  \"last_index\": %d\n}\n",
+                        theme_str, prefs->last_selected_index >= 0 ? prefs->last_selected_index : 0);
+    } else {
+        plen = snprintf(payload, sizeof(payload), "{\n  \"theme\": \"%s\"\n}\n", theme_str);
+    }
     if (plen <= 0 || (size_t)plen >= sizeof(payload)) return false;
 
     /* Asegurar directorios sin fallar si ya existen */
@@ -2953,8 +3071,6 @@ bool vgcV2SaveThemePreference(VgcV2ThemeMode theme) {
         if (written == (size_t)plen && fl == 0 && cl == 0) {
             remove(VGC_V2_CONFIG_PATH);
             if (rename(tmp_path, VGC_V2_CONFIG_PATH) == 0) {
-                vgcLog("[XCI-APP-V2][THEME] Preferencia guardada en '%s': %s.",
-                       VGC_V2_CONFIG_PATH, theme_str);
                 return true;
             }
         }
@@ -2964,7 +3080,7 @@ bool vgcV2SaveThemePreference(VgcV2ThemeMode theme) {
     /* Respaldo directo si rename falla en el sistema de archivos */
     fp = fopen(VGC_V2_CONFIG_PATH, "wb");
     if (!fp) {
-        vgcLog("[XCI-APP-V2][THEME][WARN] No se pudo guardar '%s' (errno=%d).",
+        vgcLog("[XCI-APP-V2][PREFS][WARN] No se pudo guardar '%s' (errno=%d).",
                VGC_V2_CONFIG_PATH, errno);
         return false;
     }
@@ -2972,10 +3088,21 @@ bool vgcV2SaveThemePreference(VgcV2ThemeMode theme) {
     fflush(fp);
     fclose(fp);
     if (written != (size_t)plen) {
-        vgcLog("[XCI-APP-V2][THEME][WARN] Escritura incompleta en '%s'.", VGC_V2_CONFIG_PATH);
+        vgcLog("[XCI-APP-V2][PREFS][WARN] Escritura incompleta en '%s'.", VGC_V2_CONFIG_PATH);
         return false;
     }
-    vgcLog("[XCI-APP-V2][THEME] Preferencia guardada (directo) en '%s': %s.",
-           VGC_V2_CONFIG_PATH, theme_str);
     return true;
+}
+
+VgcV2ThemeMode vgcV2LoadThemePreference(void) {
+    VgcV2UserPrefs prefs;
+    vgcV2LoadUserPrefs(&prefs);
+    return prefs.theme;
+}
+
+bool vgcV2SaveThemePreference(VgcV2ThemeMode theme) {
+    VgcV2UserPrefs prefs;
+    vgcV2LoadUserPrefs(&prefs);
+    prefs.theme = theme;
+    return vgcV2SaveUserPrefs(&prefs);
 }

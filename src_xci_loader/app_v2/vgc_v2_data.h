@@ -202,22 +202,35 @@ void vgcV2ExecuteMoveJob(VgcV2MoveJob *job);
 void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *plan);
 
 /* -------------------------------------------------------------------------- */
-/* Persistencia segura de preferencias de usuario (Tema Claro / Oscuro)       */
+/* Persistencia segura de preferencias de usuario (Tema + Ultima posicion)    */
 /* -------------------------------------------------------------------------- */
 typedef enum {
     VGC_V2_THEME_LIGHT = 0,
     VGC_V2_THEME_DARK  = 1
 } VgcV2ThemeMode;
 
+typedef struct {
+    VgcV2ThemeMode theme;
+    char           last_selected_path[512];
+    int            last_selected_index;
+    bool           has_last_selected;
+} VgcV2UserPrefs;
+
 #define VGC_V2_CONFIG_DIR          "sdmc:/switch/XCI Loader NX"
 #define VGC_V2_CONFIG_PATH         "sdmc:/switch/XCI Loader NX/config.json"
 #define VGC_V2_VERSIONS_DB_PATH    "sdmc:/switch/XCI Loader NX/versions_db.tsv"
 #define VGC_V2_VERSIONS_DB_ALT     "sdmc:/config/XCI Loader NX/versions_db.tsv"
 
+/* Carga preferencias (tema + ultima seleccion) desde config.json con compatibilidad previa */
+void vgcV2LoadUserPrefs(VgcV2UserPrefs *out_prefs);
+
+/* Guarda de forma segura y atomica tema + ultima posicion en config.json */
+bool vgcV2SaveUserPrefs(const VgcV2UserPrefs *prefs);
+
 /* Lee el tema guardado en config.json; si falta o esta corrupto, consulta setsysGetColorSetId() */
 VgcV2ThemeMode vgcV2LoadThemePreference(void);
 
-/* Guarda de forma segura y atomica el tema elegido en config.json (sin fallar ni abortar) */
+/* Guarda de forma segura y atomica el tema elegido en config.json (preservando ultima posicion) */
 bool vgcV2SaveThemePreference(VgcV2ThemeMode theme);
 
 #endif /* VGC_V2_DATA_H */

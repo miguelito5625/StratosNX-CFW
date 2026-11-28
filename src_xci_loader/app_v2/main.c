@@ -12,6 +12,7 @@
 
 #include "../common/vgc_debug.h"
 #include "vgc_v2_data.h"
+#include "vgc_v2_audio.h"
 #include "vgc_v2_render.h"
 #include "vgc_v2_forwarder.h"
 
@@ -265,8 +266,32 @@ static void stepSelection(VgcV2UiState *ui, int count, int delta) {
     int next = (prev + delta + count) % count;
     ui->selected_idx = next;
 
+    if (next != prev) {
+        vgcV2AudioPlayNavTick();
+    }
+
     if (delta < 0) ui->arrow_flash_l = 1.0f;
     if (delta > 0) ui->arrow_flash_r = 1.0f;
+}
+
+static void recordSelectionForPersistence(const VgcV2Catalog *cat, const VgcV2UiState *ui,
+                                          VgcV2UserPrefs *prefs, bool *prefs_save_dirty,
+                                          float *prefs_save_delay) {
+    if (!cat || !ui || !prefs) return;
+    if (ui->filtered_count <= 0 || ui->selected_idx < 0 || ui->selected_idx >= ui->filtered_count) return;
+    int ridx = ui->filtered_indices[ui->selected_idx];
+    if (ridx < 0 || ridx >= cat->count) return;
+
+    const char *new_path = cat->games[ridx].path;
+    if (!prefs->has_last_selected ||
+        prefs->last_selected_index != ui->selected_idx ||
+        strcasecmp(prefs->last_selected_path, new_path) != 0) {
+        snprintf(prefs->last_selected_path, sizeof(prefs->last_selected_path), "%s", new_path);
+        prefs->last_selected_index = ui->selected_idx;
+        prefs->has_last_selected   = true;
+        if (prefs_save_dirty) *prefs_save_dirty = true;
+        if (prefs_save_delay) *prefs_save_delay = 0.40f;
+    }
 }
 
 static void rebuildFilteredCatalog(const VgcV2Catalog *cat, VgcV2UiState *ui, const char *prefer_path) {
@@ -390,8 +415,13 @@ int main(int argc, char *argv[]) {
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[XCI-APP-V2] StarDust XCI Loader NX iniciado (set_rc=0x%X).", set_rc);
 
-    /* Cargar tema persistente (o respaldo del sistema Switch) ANTES de renderizar el primer frame */
-    ui.theme_mode  = vgcV2LoadThemePreference();
+    /* Inicializar motor ligero de efectos de sonido (no bloqueante, fallo silencioso) */
+    vgcV2AudioInit();
+
+    /* Cargar preferencias persistentes (tema + ultima posicion) ANTES de renderizar el primer frame */
+    VgcV2UserPrefs user_prefs;
+    vgcV2LoadUserPrefs(&user_prefs);
+    ui.theme_mode  = user_prefs.theme;
     ui.theme_blend = (ui.theme_mode == VGC_V2_THEME_DARK) ? 1.0f : 0.0f;
 
     AppRenderCtx rc = { &fb, true, &renderer, &catalog, &ui };
@@ -427,7 +457,38 @@ int main(int argc, char *argv[]) {
                    (unsigned long long)ui.mounted_title_id, ui.mounted_path);
         }
     }
-    rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+    /* Restaurar ultima posicion guardada (con respaldo al cartucho montado o indice acotado) */
+    if (user_prefs.has_last_selected && user_prefs.last_selected_path[0]) {
+        rebuildFilteredCatalog(&catalog, &ui, user_prefs.last_selected_path);
+        bool matched_saved = false;
+        if (ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
+            int ridx = ui.filtered_indices[ui.selected_idx];
+            if (ridx >= 0 && ridx < catalog.count &&
+                strcasecmp(catalog.games[ridx].path, user_prefs.last_selected_path) == 0) {
+                matched_saved = true;
+            }
+        }
+        if (!matched_saved) {
+            if (ui.mounted_path[0]) {
+                rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path);
+            } else if (ui.filtered_count > 0 && user_prefs.last_selected_index > 0) {
+                int clamped = user_prefs.last_selected_index;
+                if (clamped >= ui.filtered_count) clamped = ui.filtered_count - 1;
+                ui.selected_idx = clamped;
+                ui.anim_pos     = (float)clamped;
+            }
+        }
+    } else if (user_prefs.has_last_selected && user_prefs.last_selected_index > 0) {
+        rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+        if (!ui.mounted_path[0] && ui.filtered_count > 0) {
+            int clamped = user_prefs.last_selected_index;
+            if (clamped >= ui.filtered_count) clamped = ui.filtered_count - 1;
+            ui.selected_idx = clamped;
+            ui.anim_pos     = (float)clamped;
+        }
+    } else {
+        rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+    }
     syncMountedSelectionFlags(&catalog, &ui);
     if (ui.selected_is_mounted) {
         ui.dock_open       = 1.0f;
@@ -492,13 +553,13 @@ int main(int argc, char *argv[]) {
     char                post_move_toast[128];
     post_move_toast[0] = '\0';
 
-    /* Estado de animacion suave (300 ms ease-in-out) y guardado diferido del tema */
+    /* Estado de animacion suave (300 ms ease-in-out) y guardado diferido de preferencias */
     float theme_from       = ui.theme_blend;
     float theme_to         = ui.theme_blend;
     float theme_anim_t     = 1.0f;
     float theme_anim_dur   = 0.30f;
-    bool  theme_save_dirty = false;
-    float theme_save_delay = 0.0f;
+    bool  prefs_save_dirty = false;
+    float prefs_save_delay = 0.0f;
 
     uint64_t last_tick       = armGetSystemTick();
     const double tick_freq   = (double)armGetSystemTickFreq();
@@ -514,7 +575,10 @@ int main(int argc, char *argv[]) {
 
         /* Animacion de entrada de los cartuchos (izquierda -> derecha) y enfoque central */
         if (intro_phase != INTRO_DONE) {
-            padUpdate(&pad);
+            /* Drenar buffers de audio liberados (no bloqueante) */
+        vgcV2AudioPoll();
+
+        padUpdate(&pad);
             u64 intro_down = padGetButtonsDown(&pad);
             HidTouchScreenState intro_touch;
             bool intro_tapped = false;
@@ -633,6 +697,9 @@ int main(int argc, char *argv[]) {
             vgcV2RefreshStorageStats(&catalog);
             ui.usb_connected = vgcV2CanAccessUsb(&catalog);
         }
+
+        /* Drenar buffers de audio liberados (no bloqueante) */
+        vgcV2AudioPoll();
 
         padUpdate(&pad);
         u64 rawDown = padGetButtonsDown(&pad);
@@ -813,7 +880,38 @@ int main(int argc, char *argv[]) {
             if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
                 ui.filter_mode = VGC_V2_FILTER_ALL;
             }
-            rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+            /* Restaurar ultima posicion guardada (con respaldo al cartucho montado o indice acotado) */
+    if (user_prefs.has_last_selected && user_prefs.last_selected_path[0]) {
+        rebuildFilteredCatalog(&catalog, &ui, user_prefs.last_selected_path);
+        bool matched_saved = false;
+        if (ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
+            int ridx = ui.filtered_indices[ui.selected_idx];
+            if (ridx >= 0 && ridx < catalog.count &&
+                strcasecmp(catalog.games[ridx].path, user_prefs.last_selected_path) == 0) {
+                matched_saved = true;
+            }
+        }
+        if (!matched_saved) {
+            if (ui.mounted_path[0]) {
+                rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path);
+            } else if (ui.filtered_count > 0 && user_prefs.last_selected_index > 0) {
+                int clamped = user_prefs.last_selected_index;
+                if (clamped >= ui.filtered_count) clamped = ui.filtered_count - 1;
+                ui.selected_idx = clamped;
+                ui.anim_pos     = (float)clamped;
+            }
+        }
+    } else if (user_prefs.has_last_selected && user_prefs.last_selected_index > 0) {
+        rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+        if (!ui.mounted_path[0] && ui.filtered_count > 0) {
+            int clamped = user_prefs.last_selected_index;
+            if (clamped >= ui.filtered_count) clamped = ui.filtered_count - 1;
+            ui.selected_idx = clamped;
+            ui.anim_pos     = (float)clamped;
+        }
+    } else {
+        rebuildFilteredCatalog(&catalog, &ui, ui.mounted_path[0] ? ui.mounted_path : NULL);
+    }
             ui.overlay_msg = NULL;
             overlay_timer = 0.0f;
         }
@@ -838,7 +936,10 @@ int main(int argc, char *argv[]) {
                         break;
                     case VGC_V2_HIT_SIDE_CART:
                         if (hit_idx >= 0 && hit_idx < ui.filtered_count) {
-                            ui.selected_idx = hit_idx;
+                            if (ui.selected_idx != hit_idx) {
+                                ui.selected_idx = hit_idx;
+                                vgcV2AudioPlayNavTick();
+                            }
                             ui.overlay_msg = NULL;
                             overlay_timer = 0.0f;
                         }
@@ -889,7 +990,14 @@ int main(int argc, char *argv[]) {
 
         if (trigger_theme && slot_phase == SLOT_ANIM_IDLE) {
             triggerThemeToggle(&ui, &theme_from, &theme_to, &theme_anim_t, &theme_anim_dur,
-                               &theme_save_dirty, &theme_save_delay);
+                               &prefs_save_dirty, &prefs_save_delay);
+            user_prefs.theme = ui.theme_mode;
+        }
+
+        /* Registrar automaticamente cualquier cambio de seleccion para persistencia */
+        if (slot_phase == SLOT_ANIM_IDLE && ui.filtered_count > 0) {
+            recordSelectionForPersistence(&catalog, &ui, &user_prefs,
+                                          &prefs_save_dirty, &prefs_save_delay);
         }
 
         if (trigger_exit) {
@@ -1104,6 +1212,11 @@ int main(int argc, char *argv[]) {
                 ui.overlay_msg    = NULL;
                 ui.overlay_is_err = false;
                 overlay_timer     = 0.0f;
+                if (prefs_save_dirty) {
+                    prefs_save_dirty = false;
+                    user_prefs.theme = ui.theme_mode;
+                    vgcV2SaveUserPrefs(&user_prefs);
+                }
                 vgcV2ReturnToHomeOnly();
             }
         } else if (slot_phase == SLOT_ANIM_MOVE_CONFIRM_MODAL) {
@@ -1288,11 +1401,12 @@ int main(int argc, char *argv[]) {
                 float e = easeInOutCubic(theme_anim_t);
                 ui.theme_blend = theme_from + (theme_to - theme_from) * e;
             }
-        } else if (theme_save_dirty) {
-            theme_save_delay -= dt;
-            if (theme_save_delay <= 0.0f) {
-                theme_save_dirty = false;
-                vgcV2SaveThemePreference(ui.theme_mode);
+        } else if (prefs_save_dirty && !is_scrolling && slot_phase == SLOT_ANIM_IDLE) {
+            prefs_save_delay -= dt;
+            if (prefs_save_delay <= 0.0f) {
+                prefs_save_dirty = false;
+                user_prefs.theme = ui.theme_mode;
+                vgcV2SaveUserPrefs(&user_prefs);
             }
         }
 
@@ -1300,10 +1414,15 @@ int main(int argc, char *argv[]) {
         presentFrame(&rc);
     }
 
-    /* Asegurar guardado de preferencia de tema si el usuario salio antes de vencer el debounce */
-    if (theme_save_dirty) {
-        theme_save_dirty = false;
-        vgcV2SaveThemePreference(ui.theme_mode);
+    /* Asegurar guardado de preferencias (tema + ultima posicion) al cerrar la app */
+    if (ui.filtered_count > 0) {
+        recordSelectionForPersistence(&catalog, &ui, &user_prefs,
+                                      &prefs_save_dirty, &prefs_save_delay);
+    }
+    if (prefs_save_dirty) {
+        prefs_save_dirty = false;
+        user_prefs.theme = ui.theme_mode;
+        vgcV2SaveUserPrefs(&user_prefs);
     }
 
     if (move_thread_active) {
@@ -1314,6 +1433,7 @@ int main(int argc, char *argv[]) {
     finishAsyncIoThread(&io_thread, &io_thread_active);
     vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2.");
 
+    vgcV2AudioExit();
     vgcV2CatalogFree(&catalog);
     vgcV2RenderFree(&renderer);
     framebufferClose(&fb);
