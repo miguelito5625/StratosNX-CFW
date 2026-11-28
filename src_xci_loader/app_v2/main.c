@@ -91,13 +91,56 @@ static void moveWorkerFunc(void *arg) {
     vgcV2ExecuteMoveJob(job);
 }
 
+static Result createWorkerThreadSmart(Thread *thr, ThreadFunc func, void *arg,
+                                      size_t stack_sz, bool higher_prio_than_main,
+                                      int *out_core, int *out_prio,
+                                      u32 *out_main_core, s32 *out_main_prio) {
+    u32 cur_core  = svcGetCurrentProcessorNumber();
+    s32 main_prio = 0x2C;
+    if (R_FAILED(svcGetThreadPriority(&main_prio, CUR_THREAD_HANDLE)) || main_prio < 0x1C || main_prio > 0x3B) {
+        main_prio = 0x2C;
+    }
+    if (out_main_core) *out_main_core = cur_core;
+    if (out_main_prio) *out_main_prio = main_prio;
+
+    /* Elegir un nucleo libre distinto al de renderizado (en aplicaciones/forwarder cores 0..2 estan disponibles)
+     * para evitar inanicion cooperativa en Horizon OS (prio 0x2C en el mismo nucleo no tiene time-slicing). */
+    int alt_core = (cur_core == 0) ? 1 : 0;
+    int pref_prio = main_prio;
+    if (higher_prio_than_main && main_prio > 0x1E) {
+        pref_prio = main_prio - 2; /* Menor numero = mayor prioridad en HOS (ej. 0x2A > 0x2C) */
+    }
+
+    struct { int prio; int core; } attempts[4] = {
+        { pref_prio, alt_core },
+        { pref_prio, -2       },
+        { main_prio, alt_core },
+        { 0x2C,      -2       }
+    };
+
+    Result last_rc = 0;
+    for (int i = 0; i < 4; i++) {
+        last_rc = threadCreate(thr, func, arg, NULL, stack_sz, attempts[i].prio, attempts[i].core);
+        if (R_SUCCEEDED(last_rc)) {
+            if (out_core) *out_core = attempts[i].core;
+            if (out_prio) *out_prio = attempts[i].prio;
+            return last_rc;
+        }
+    }
+    return last_rc;
+}
+
 static bool startMoveThread(Thread *thr, bool *thr_active, VgcV2MoveJob *job, const VgcV2MovePlan *plan) {
     if (!thr || !thr_active || !job || !plan) return false;
     memset(job, 0, sizeof(*job));
     job->plan        = *plan;
     job->total_bytes = plan->total_bytes;
 
-    Result rc = threadCreate(thr, moveWorkerFunc, job, NULL, 0x40000, 0x2C, -2);
+    int chosen_core = -2, chosen_prio = 0x2C;
+    u32 main_core = 0;
+    s32 main_prio = 0x2C;
+    Result rc = createWorkerThreadSmart(thr, moveWorkerFunc, job, 0x40000, false,
+                                        &chosen_core, &chosen_prio, &main_core, &main_prio);
     if (R_FAILED(rc)) {
         vgcLog("[XCI-APP-V2][MOVE][ERR] threadCreate fallo (0x%X).", rc);
         return false;
@@ -108,6 +151,8 @@ static bool startMoveThread(Thread *thr, bool *thr_active, VgcV2MoveJob *job, co
         vgcLog("[XCI-APP-V2][MOVE][ERR] threadStart fallo (0x%X).", rc);
         return false;
     }
+    vgcLog("[XCI-APP-V2][MOVE] Hilo de transferencia iniciado (core=%d prio=0x%X, main core=%u prio=0x%X).",
+           chosen_core, chosen_prio, (unsigned)main_core, (unsigned)main_prio);
     *thr_active = true;
     return true;
 }
@@ -171,7 +216,11 @@ static bool startAsyncIoJob(Thread *thr, bool *thr_active, AsyncIoJob *job,
     job->done       = false;
     job->success    = false;
 
-    Result rc = threadCreate(thr, asyncIoWorkerFunc, job, NULL, 0x20000, 0x2C, -2);
+    int chosen_core = -2, chosen_prio = 0x2C;
+    u32 main_core = 0;
+    s32 main_prio = 0x2C;
+    Result rc = createWorkerThreadSmart(thr, asyncIoWorkerFunc, job, 0x20000, true,
+                                        &chosen_core, &chosen_prio, &main_core, &main_prio);
     if (R_FAILED(rc)) {
         vgcLog("[XCI-APP-V2][WARN] threadCreate fallo (0x%X), ejecutando sincrono.", rc);
         asyncIoWorkerFunc(job);
@@ -186,6 +235,9 @@ static bool startAsyncIoJob(Thread *thr, bool *thr_active, AsyncIoJob *job,
         *thr_active = false;
         return true;
     }
+    vgcLog("[XCI-APP-V2][ASYNC] io_thread %s iniciado (core=%d prio=0x%X, main core=%u prio=0x%X).",
+           is_unmount ? "unmount" : "mount",
+           chosen_core, chosen_prio, (unsigned)main_core, (unsigned)main_prio);
     *thr_active = true;
     return true;
 }
@@ -1412,6 +1464,11 @@ int main(int argc, char *argv[]) {
 
         /* Presentacion sincronizada a VSync (60 FPS fluidos en NWindow) */
         presentFrame(&rc);
+
+        /* Ceder cooperativamente si hay hilos I/O activos (respaldo si comparten nucleo) */
+        if (io_thread_active || move_thread_active) {
+            svcSleepThread(0);
+        }
     }
 
     /* Asegurar guardado de preferencias (tema + ultima posicion) al cerrar la app */
