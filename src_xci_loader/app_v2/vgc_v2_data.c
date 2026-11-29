@@ -19,6 +19,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #include <sys/iosupport.h>
+#include <zlib.h>
 #endif
 
 /* Cache binaria v2 ('VGCB') identica byte a byte a xci_loader v1 para compartir portadas */
@@ -256,21 +257,129 @@ static bool readStatusPacket(VgcV2StatusPacket *out_status) {
     return (rb == sizeof(VgcV2StatusPacket) && out_status->magic == 0x56474353);
 }
 
-#ifdef __SWITCH__
-static const NacpLanguageEntry *selectBestNacpLanguage(NacpStruct *nacp) {
-    if (!nacp) return NULL;
-    NacpLanguageEntry *lang = NULL;
-    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &lang)) && lang && lang->name[0]) {
-        return lang;
-    }
-    static const int pref_order[] = { 14, 5, 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15 };
-    for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
-        int idx = pref_order[i];
-        if (nacp->lang[idx].name[0] != '\0') {
-            return &nacp->lang[idx];
+/* Detecta cadenas basura producidas por NACP comprimido (HOS 20+) guardado en caches .vgcc previas */
+static bool isLikelyGarbledCachedTitle(const char *s) {
+    if (!s || !s[0]) return false;
+    int noise = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+            case '{': case '}': case '$': case '^': case ';':
+            case '=': case '?': case '@': case '\\': case '|':
+            case '~': case '`':
+                noise++;
+                if (noise >= 4) return true;
+                break;
+            default:
+                break;
         }
     }
-    return NULL;
+    return false;
+}
+
+#ifdef __SWITCH__
+/* Extrae nombre y autor desde control.nacp soportando tanto formato clasico (16 idiomas sin comprimir)
+ * como el formato comprimido raw DEFLATE de Horizon OS 20.0.0+ / Switch 2 Edition (offset 0x3403 == 1). */
+static bool extractBestNacpTitle(NacpStruct *nacp,
+                                 char *out_name, size_t out_name_sz,
+                                 char *out_author, size_t out_author_sz) {
+    if (!nacp || !out_name || out_name_sz == 0) return false;
+    out_name[0] = '\0';
+    if (out_author && out_author_sz > 0) out_author[0] = '\0';
+
+    const uint8_t *raw = (const uint8_t *)nacp;
+    uint8_t titles_data_format = raw[0x3403];
+
+    if (titles_data_format == 1) {
+        /* Bloque de titulos comprimido: uint16_t comp_len en 0x0000 + flujo raw DEFLATE en 0x0002 */
+        uint16_t comp_len = (uint16_t)raw[0] | ((uint16_t)raw[1] << 8);
+        if (comp_len == 0 || comp_len > (0x3000u - 2u)) {
+            return false;
+        }
+
+        NacpLanguageEntry *entries = (NacpLanguageEntry *)calloc(32, sizeof(NacpLanguageEntry));
+        if (!entries) return false;
+
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        zs.next_in   = (Bytef *)(raw + 2);
+        zs.avail_in  = (uInt)comp_len;
+        zs.next_out  = (Bytef *)entries;
+        zs.avail_out = (uInt)(32 * sizeof(NacpLanguageEntry));
+
+        bool decomp_ok = false;
+        if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+            int irc = inflate(&zs, Z_FINISH);
+            if ((irc == Z_STREAM_END || irc == Z_OK) && zs.total_out >= sizeof(NacpLanguageEntry)) {
+                decomp_ok = true;
+            }
+            inflateEnd(&zs);
+        }
+
+        if (!decomp_ok) {
+            free(entries);
+            return false;
+        }
+
+        size_t entry_cnt = zs.total_out / sizeof(NacpLanguageEntry);
+        if (entry_cnt > 32) entry_cnt = 32;
+
+        /* Copiar las primeras 16 entradas al NacpStruct temporal para respetar el idioma del sistema via libnx */
+        size_t copy_cnt = (entry_cnt < 16) ? entry_cnt : 16;
+        memset(nacp->lang, 0, sizeof(nacp->lang));
+        memcpy(nacp->lang, entries, copy_cnt * sizeof(NacpLanguageEntry));
+
+        const NacpLanguageEntry *chosen = NULL;
+        NacpLanguageEntry *sys_lang = NULL;
+        if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &sys_lang)) && sys_lang && sys_lang->name[0]) {
+            chosen = sys_lang;
+        } else {
+            static const int pref_order[] = {
+                5, 6, 0, 1, 3, 4, 7, 8, 9, 10, 15, 2, 11, 12, 13, 14, 16, 17
+            };
+            for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
+                size_t idx = (size_t)pref_order[i];
+                if (idx < entry_cnt && entries[idx].name[0] != '\0') {
+                    chosen = &entries[idx];
+                    break;
+                }
+            }
+        }
+
+        bool ok = false;
+        if (chosen && chosen->name[0]) {
+            cleanUtf8Title(out_name, out_name_sz, chosen->name);
+            if (out_author && out_author_sz > 0 && chosen->author[0]) {
+                cleanUtf8Title(out_author, out_author_sz, chosen->author);
+            }
+            ok = (out_name[0] != '\0');
+        }
+        free(entries);
+        return ok;
+    }
+
+    const NacpLanguageEntry *chosen = NULL;
+    NacpLanguageEntry *lang = NULL;
+    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &lang)) && lang && lang->name[0]) {
+        chosen = lang;
+    } else {
+        static const int pref_order[] = { 5, 6, 0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+        for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
+            int idx = pref_order[i];
+            if (nacp->lang[idx].name[0] != '\0') {
+                chosen = &nacp->lang[idx];
+                break;
+            }
+        }
+    }
+
+    if (chosen && chosen->name[0]) {
+        cleanUtf8Title(out_name, out_name_sz, chosen->name);
+        if (out_author && out_author_sz > 0 && chosen->author[0]) {
+            cleanUtf8Title(out_author, out_author_sz, chosen->author);
+        }
+        return (out_name[0] != '\0');
+    }
+    return false;
 }
 #endif
 
@@ -976,6 +1085,7 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEn
 
                     bool has_meta_v2 = ((cached->reserved & VGC_CACHE_FLAG_META_V2) != 0);
                     bool has_meta_v3 = ((cached->reserved & VGC_CACHE_FLAG_META_V3) != 0);
+                    bool garbled_title = isLikelyGarbledCachedTitle(g->title_name);
                     if (has_meta_v2) {
                         if (cached->reserved & VGC_CACHE_FLAG_EMB_PATCH) {
                             g->has_installed_update = true;
@@ -989,8 +1099,10 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEn
 
                     free(cached);
                     fclose(cf);
-                    /* Si es un Super-XCI (2+ CNMT) cacheado antes de META_V3, re-escanear una sola vez todos los Control NCA para garantizar la version mas alta */
-                    if (!is_multi_content || has_meta_v3) {
+                    /* Si el titulo cacheado corresponde a basura de un NACP comprimido previo o falta META_V3, re-escanear */
+                    if (garbled_title) {
+                        g->has_real_nacp = false;
+                    } else if (!is_multi_content || has_meta_v3) {
                         return;
                     }
                 } else {
@@ -1126,11 +1238,14 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEn
                                 snprintf(g->version, sizeof(g->version), "%s", cand_ver);
                                 have_best_ver = true;
                             }
-                            const NacpLanguageEntry *lang = selectBestNacpLanguage(nacp);
-                            if (lang && lang->name[0] && (!g->has_real_nacp || is_newer_ctrl)) {
-                                cleanUtf8Title(g->title_name, sizeof(g->title_name), lang->name);
-                                if (lang->author[0]) {
-                                    cleanUtf8Title(g->publisher, sizeof(g->publisher), lang->author);
+                            char nacp_name[sizeof(g->title_name)];
+                            char nacp_author[sizeof(g->publisher)];
+                            if (extractBestNacpTitle(nacp, nacp_name, sizeof(nacp_name),
+                                                     nacp_author, sizeof(nacp_author)) &&
+                                (!g->has_real_nacp || is_newer_ctrl)) {
+                                snprintf(g->title_name, sizeof(g->title_name), "%s", nacp_name);
+                                if (nacp_author[0]) {
+                                    snprintf(g->publisher, sizeof(g->publisher), "%s", nacp_author);
                                 }
                                 g->has_real_nacp = true;
                             }

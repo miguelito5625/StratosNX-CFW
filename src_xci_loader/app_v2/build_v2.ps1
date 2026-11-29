@@ -1,4 +1,4 @@
-# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
+﻿# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
 param(
     [switch]$RegenAssets,
     [switch]$RebuildForwarder,
@@ -28,6 +28,7 @@ $CFLAGS = @(
     "-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft", "-fPIE",
     "-O3", "-Wall", "-Wextra", "-D__SWITCH__",
     "-IC:/devkitPro/libnx/include",
+    "-IC:/devkitPro/portlibs/switch/include",
     "-Isrc_xci_loader/common",
     "-Isrc_xci_loader/app_v2"
 )
@@ -35,7 +36,8 @@ $CFLAGS_RENDER = $CFLAGS + @("-ffast-math", "-funroll-loops")
 $LDFLAGS = @(
     "-specs=C:/devkitPro/libnx/switch.specs",
     "-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft", "-fPIE",
-    "-LC:/devkitPro/libnx/lib"
+    "-LC:/devkitPro/libnx/lib",
+    "-LC:/devkitPro/portlibs/switch/lib"
 )
 
 $sources = @(
@@ -66,7 +68,7 @@ Write-Host "[LD] src_xci_loader/build/xci_loader_v2.elf"
     src_xci_loader/build/v2_render.o `
     src_xci_loader/build/v2_vgc_core.o `
     src_xci_loader/build/v2_vgc_debug.o `
-    -lnx -lm -o src_xci_loader/build/xci_loader_v2.elf
+    -lz -lnx -lm -o src_xci_loader/build/xci_loader_v2.elf
 if ($LASTEXITCODE -ne 0) { throw "Linking failed" }
 
 Write-Host "[NACP] src_xci_loader/build/xci_loader_v2.nacp"
