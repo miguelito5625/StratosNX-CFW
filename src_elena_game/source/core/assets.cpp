@@ -78,7 +78,10 @@ SDL_Texture* AssetManager::loadPngTexture(const std::string& fullPath, int& outW
     outH = surf->h;
     SDL_Texture* tex = SDL_CreateTextureFromSurface(m_renderer, surf);
     SDL_FreeSurface(surf);
-    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+    }
     return tex;
 #else
     FILE* fp = std::fopen(fullPath.c_str(), "rb");
@@ -148,6 +151,7 @@ SDL_Texture* AssetManager::loadPngTexture(const std::string& fullPath, int& outW
     SDL_FreeSurface(surf);
     if (tex) {
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
         outW = static_cast<int>(width);
         outH = static_cast<int>(height);
     }
@@ -242,8 +246,13 @@ void AssetManager::drawText(const std::string& text, int x, int y, int ptSize,
         if (!surf) return;
         SDL_Texture* tex = SDL_CreateTextureFromSurface(m_renderer, surf);
         if (tex) {
-            SDL_Rect dst{ x + dx - (centered ? surf->w / 2 : 0), y + dy, surf->w, surf->h };
-            SDL_RenderCopy(m_renderer, tex, nullptr, &dst);
+            SDL_FRect dst{
+                static_cast<float>(x + dx) - (centered ? static_cast<float>(surf->w) * 0.5f : 0.0f),
+                static_cast<float>(y + dy),
+                static_cast<float>(surf->w),
+                static_cast<float>(surf->h)
+            };
+            SDL_RenderCopyExF(m_renderer, tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_NONE);
             SDL_DestroyTexture(tex);
         }
         SDL_FreeSurface(surf);

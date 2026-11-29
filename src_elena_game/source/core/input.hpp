@@ -25,6 +25,9 @@ struct InputState {
 class InputManager {
 public:
     void init();
+    void poll();
+    void updateRumble(float dt);
+    void consumePressed();
     void update(float dt);
     void shutdown();
 

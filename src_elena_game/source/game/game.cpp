@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 bool Game::init(SDL_Renderer* renderer) {
     m_renderer = renderer;
@@ -108,10 +109,51 @@ void Game::loadLevel1(bool useSaveData, const SaveData& save) {
         m_items.push_back(it);
     }
 
-    m_camX = std::clamp(m_player.hitbox().centerX() - SCREEN_W * 0.35f,
+    m_camLookAhead = m_player.isFacingRight() ? 105.0f : -105.0f;
+    m_camX = std::clamp(m_player.hitbox().centerX() + m_camLookAhead - SCREEN_W * 0.45f,
                         0.0f, std::max(0.0f, m_level.pixelWidth() - SCREEN_W));
     m_camY = 0.0f;
+    m_hitstopTimer = 0.0f;
+    m_shakeTimer = 0.0f;
+    m_shakeDuration = 0.0f;
+    m_shakeMagnitude = 0.0f;
+    m_shakeOffsetX = 0.0f;
+    m_shakeOffsetY = 0.0f;
     m_victoryDelay = 0.0f;
+}
+
+void Game::pollInput() {
+    m_input.poll();
+}
+
+void Game::triggerHitstop(float durationSec) {
+    if (durationSec > m_hitstopTimer) {
+        m_hitstopTimer = durationSec;
+    }
+}
+
+void Game::triggerScreenShake(float magnitude, float durationSec) {
+    if (magnitude >= m_shakeMagnitude || m_shakeTimer <= 0.0f) {
+        m_shakeMagnitude = magnitude;
+        m_shakeDuration = durationSec;
+        m_shakeTimer = durationSec;
+    }
+}
+
+void Game::updateCameraEffects(float dt) {
+    if (m_shakeTimer > 0.0f) {
+        m_shakeTimer = std::max(0.0f, m_shakeTimer - dt);
+        float progress = (m_shakeDuration > 0.0f) ? (m_shakeTimer / m_shakeDuration) : 0.0f;
+        float amp = m_shakeMagnitude * progress;
+        float rx = (static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX)) * 2.0f - 1.0f;
+        float ry = (static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX)) * 2.0f - 1.0f;
+        m_shakeOffsetX = rx * amp;
+        m_shakeOffsetY = ry * amp;
+    } else {
+        m_shakeOffsetX = 0.0f;
+        m_shakeOffsetY = 0.0f;
+        m_shakeMagnitude = 0.0f;
+    }
 }
 
 void Game::saveProgress() {
@@ -131,7 +173,7 @@ void Game::saveProgress() {
 
 void Game::update(float dt) {
     m_timeSec += dt;
-    m_input.update(dt);
+    m_input.updateRumble(dt);
 
     switch (m_screen) {
         case GameScreen::Title:         updateTitle(dt); break;
@@ -141,6 +183,8 @@ void Game::update(float dt) {
         case GameScreen::LevelComplete: updateLevelComplete(dt); break;
         case GameScreen::GameOver:      updateGameOver(dt); break;
     }
+
+    m_input.consumePressed();
 }
 
 void Game::updateTitle(float) {
@@ -180,6 +224,15 @@ void Game::updatePlaying(float dt) {
         m_assets.playSfx("sfx_ui_select");
         m_pauseCursor = 0;
         m_screen = GameScreen::Paused;
+        return;
+    }
+
+    updateCameraEffects(dt);
+
+    // Hitstop: congela brevemente las entidades (35-45 ms) al conectar golpes o recibir dano
+    if (m_hitstopTimer > 0.0f) {
+        m_hitstopTimer = std::max(0.0f, m_hitstopTimer - dt);
+        m_particles.update(dt * 0.25f);
         return;
     }
 
@@ -223,12 +276,16 @@ void Game::updatePlaying(float dt) {
                        (pBox.bottom() - e.box.top()) < 26.0f;
 
         if (hitByRattle || stomped) {
-            e.defeat();
+            float knockDir = (e.box.centerX() >= pBox.centerX()) ? 1.0f : -1.0f;
+            e.defeat(knockDir);
             if (stomped) m_player.applyBounce(-430.0f);
             m_score += 150;
             m_assets.playSfx("sfx_enemy_defeat");
             m_input.rumble(0.45f, 0.11f);
-            m_particles.spawnFluffBurst(e.box.centerX(), e.box.centerY(), 16);
+            triggerHitstop(0.040f);
+            triggerScreenShake(6.5f, 0.15f);
+            m_particles.spawnFluffBurst(e.box.centerX(), e.box.centerY(), 20);
+            m_particles.spawnSparkles(e.box.centerX(), e.box.centerY(), 10, SDL_Color{255, 240, 120, 255});
             m_particles.spawnText(e.box.centerX(), e.box.top() - 10.0f, "+150", SDL_Color{255, 240, 120, 255});
 
             // Drop collectible cotton fluff!
@@ -241,6 +298,8 @@ void Game::updatePlaying(float dt) {
         } else if (pBox.intersects(e.box)) {
             float knockDir = (pBox.centerX() < e.box.centerX()) ? -1.0f : 1.0f;
             if (m_player.takeDamage(knockDir, m_assets, m_input, m_particles)) {
+                triggerHitstop(0.045f);
+                triggerScreenShake(9.5f, 0.22f);
                 if (m_player.isDead()) {
                     m_endCursor = 0;
                     m_screen = GameScreen::GameOver;
@@ -257,9 +316,11 @@ void Game::updatePlaying(float dt) {
         if (a.type == AllyType::HoneyBear) {
             if (a.actionTimer <= 0.0f && pBox.intersects(a.box)) {
                 a.actionTimer = 0.65f;
+                a.triggerSquashStretch(0.82f, 1.24f, 0.0f);
                 m_player.applyBounce(-940.0f);
                 m_assets.playSfx("sfx_bounce");
                 m_input.rumble(0.55f, 0.16f);
+                triggerScreenShake(4.0f, 0.12f);
                 m_particles.spawnSparkles(a.box.centerX(), a.box.top(), 14, SDL_Color{255, 215, 100, 255});
                 m_particles.spawnText(a.box.centerX(), a.box.top() - 28.0f, "IMPULSO!", SDL_Color{255, 235, 110, 255});
             }
@@ -268,6 +329,7 @@ void Game::updatePlaying(float dt) {
                 std::fabs(pBox.bottom() - a.box.bottom()) < 90.0f) {
                 a.activated = true;
                 a.actionTimer = 1.2f;
+                a.triggerSquashStretch(1.18f, 0.84f, -3.0f);
                 m_checkpointPos = Vec2{a.box.x, a.box.bottom() - 78.0f};
                 m_hasCheckpoint = true;
                 saveProgress();
@@ -282,6 +344,7 @@ void Game::updatePlaying(float dt) {
         } else if (a.type == AllyType::TinyChick) {
             if (!a.activated && std::fabs(pBox.centerX() - a.box.centerX()) < 130.0f) {
                 a.activated = true;
+                a.triggerSquashStretch(0.86f, 1.18f, 6.0f);
                 CollectibleItem gift;
                 gift.type = (m_player.hearts() < m_player.maxHearts()) ? ItemType::MilkBottle : ItemType::StarCoin;
                 gift.box = RectF{a.box.centerX() - 18.0f, a.box.bottom(), 36.0f, 36.0f};
@@ -335,12 +398,19 @@ void Game::updatePlaying(float dt) {
         m_particles.spawnText(m_level.goalRect().centerX(), m_level.goalRect().top() - 20.0f, "NIVEL COMPLETADO!", SDL_Color{255, 245, 120, 255});
     }
 
-    // Smooth camera follow
-    float targetCamX = pBox.centerX() - SCREEN_W * 0.38f;
-    float maxCamX = std::max(0.0f, m_level.pixelWidth() - SCREEN_W);
-    targetCamX = std::clamp(targetCamX, 0.0f, maxCamX);
-    m_camX += (targetCamX - m_camX) * std::min(1.0f, dt * 7.5f);
-    m_camY = 0.0f;
+    // Camara inteligente con lerp suave y look-ahead horizontal respetando los limites del Nivel 1
+    float desiredLookAhead = m_player.isFacingRight() ? 105.0f : -105.0f;
+    m_camLookAhead = lerpf(m_camLookAhead, desiredLookAhead, dt * 4.5f);
+
+    float maxCamX = std::max(0.0f, m_level.pixelWidth() - static_cast<float>(SCREEN_W));
+    float targetCamX = std::clamp(pBox.centerX() + m_camLookAhead - static_cast<float>(SCREEN_W) * 0.45f,
+                                  0.0f, maxCamX);
+    m_camX = lerpf(m_camX, targetCamX, dt * 6.8f);
+
+    float maxCamY = std::max(0.0f, m_level.pixelHeight() - static_cast<float>(SCREEN_H));
+    float targetCamY = std::clamp(pBox.centerY() - static_cast<float>(SCREEN_H) * 0.55f,
+                                  0.0f, maxCamY);
+    m_camY = lerpf(m_camY, targetCamY, dt * 6.0f);
 }
 
 void Game::updatePaused(float) {
@@ -539,8 +609,8 @@ void Game::render() {
 void Game::renderTitle() {
     TextureEntry bg = m_assets.getTexture("title_bg");
     if (bg.tex) {
-        SDL_Rect full{0, 0, SCREEN_W, SCREEN_H};
-        SDL_RenderCopy(m_renderer, bg.tex, nullptr, &full);
+        SDL_FRect full{0.0f, 0.0f, static_cast<float>(SCREEN_W), static_cast<float>(SCREEN_H)};
+        SDL_RenderCopyExF(m_renderer, bg.tex, nullptr, &full, 0.0, nullptr, SDL_FLIP_NONE);
     }
 
     // Decorative title banner
@@ -580,21 +650,24 @@ void Game::renderTitle() {
 }
 
 void Game::renderWorld() {
-    m_level.renderBackground(m_renderer, m_camX, m_timeSec);
-    m_level.renderTiles(m_renderer, m_assets, m_camX, m_camY, m_timeSec);
+    float renderCamX = m_camX + m_shakeOffsetX;
+    float renderCamY = m_camY + m_shakeOffsetY;
+
+    m_level.renderBackground(m_renderer, renderCamX, m_timeSec);
+    m_level.renderTiles(m_renderer, m_assets, renderCamX, renderCamY, m_timeSec);
 
     for (const auto& a : m_allies) {
-        a.render(m_renderer, m_assets, m_camX, m_camY, m_timeSec);
+        a.render(m_renderer, m_assets, renderCamX, renderCamY, m_timeSec);
     }
     for (const auto& it : m_items) {
-        it.render(m_renderer, m_assets, m_camX, m_camY, m_timeSec);
+        it.render(m_renderer, m_assets, renderCamX, renderCamY, m_timeSec);
     }
     for (const auto& e : m_enemies) {
-        e.render(m_renderer, m_assets, m_camX, m_camY, m_timeSec);
+        e.render(m_renderer, m_assets, renderCamX, renderCamY, m_timeSec);
     }
 
-    m_player.render(m_renderer, m_assets, m_camX, m_camY);
-    m_particles.render(m_renderer, m_assets, m_camX, m_camY);
+    m_player.render(m_renderer, m_assets, renderCamX, renderCamY);
+    m_particles.render(m_renderer, m_assets, renderCamX, renderCamY);
 }
 
 void Game::renderHud() {
@@ -606,16 +679,16 @@ void Game::renderHud() {
     for (int i = 0; i < m_player.maxHearts(); ++i) {
         SDL_Texture* tex = (i < m_player.hearts()) ? hFull.tex : hEmpty.tex;
         if (tex) {
-            SDL_Rect dst{32 + i * 42, 27, 36, 36};
-            SDL_RenderCopy(m_renderer, tex, nullptr, &dst);
+            SDL_FRect dst{32.0f + static_cast<float>(i * 42), 27.0f, 36.0f, 36.0f};
+            SDL_RenderCopyExF(m_renderer, tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_NONE);
         }
     }
 
     // Star coins
     TextureEntry star = m_assets.getTexture("star_coin");
     if (star.tex) {
-        SDL_Rect dst{240, 28, 34, 34};
-        SDL_RenderCopy(m_renderer, star.tex, nullptr, &dst);
+        SDL_FRect dst{240.0f, 28.0f, 34.0f, 34.0f};
+        SDL_RenderCopyExF(m_renderer, star.tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_NONE);
     }
     char buf[64];
     std::snprintf(buf, sizeof(buf), "x %d", m_stars);
@@ -624,8 +697,8 @@ void Game::renderHud() {
     // Cotton fluff
     TextureEntry cotton = m_assets.getTexture("item_cotton");
     if (cotton.tex) {
-        SDL_Rect dst{395, 28, 34, 34};
-        SDL_RenderCopy(m_renderer, cotton.tex, nullptr, &dst);
+        SDL_FRect dst{395.0f, 28.0f, 34.0f, 34.0f};
+        SDL_RenderCopyExF(m_renderer, cotton.tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_NONE);
     }
     std::snprintf(buf, sizeof(buf), "x %d", m_cotton);
     m_assets.drawText(buf, 438, 30, 26, SDL_Color{255, 255, 255, 255}, false, true);
@@ -710,8 +783,8 @@ void Game::renderLevelComplete() {
 
     TextureEntry vic = m_assets.getTexture("elena_victory");
     if (vic.tex) {
-        SDL_Rect dst{590, 290, 100, 100};
-        SDL_RenderCopy(m_renderer, vic.tex, nullptr, &dst);
+        SDL_FRect dst{590.0f, 290.0f, 100.0f, 100.0f};
+        SDL_RenderCopyExF(m_renderer, vic.tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_NONE);
     }
 
     const char* opts[2] = { "Jugar de Nuevo", "Volver al Menú Principal" };

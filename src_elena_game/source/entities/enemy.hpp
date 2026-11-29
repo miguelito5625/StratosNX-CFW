@@ -28,9 +28,15 @@ struct Enemy {
     float aiTimer = 0.0f;
     float actionTimer = 0.0f;
     float defeatTimer = 0.0f;
+    float hitFlashTimer = 0.0f;
+
+    // Animacion procedimental (Squash & Stretch)
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    float rotation = 0.0f;
 
     void init(const EnemySpawn& sp, int tileSize);
     void update(float dt, const RectF& playerBox, const Level& level);
-    void defeat();
+    void defeat(float knockDirX = 0.0f);
     void render(SDL_Renderer* r, AssetManager& assets, float camX, float camY, float timeSec) const;
 };

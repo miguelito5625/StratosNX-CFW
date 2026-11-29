@@ -4,14 +4,19 @@
 #include <cmath>
 
 namespace {
-constexpr float GRAVITY         = 1480.0f;
-constexpr float MAX_FALL_SPEED  = 860.0f;
-constexpr float MOVE_SPEED      = 310.0f;
-constexpr float GROUND_ACCEL    = 2400.0f;
-constexpr float AIR_ACCEL       = 1550.0f;
-constexpr float JUMP_VEL        = -615.0f;
-constexpr float STAND_H         = 74.0f;
-constexpr float CROUCH_H        = 52.0f;
+constexpr float GRAVITY            = 1480.0f;
+constexpr float MAX_FALL_SPEED     = 860.0f;
+constexpr float MOVE_SPEED         = 315.0f;
+constexpr float GROUND_ACCEL       = 1950.0f;
+constexpr float GROUND_TURN_ACCEL  = 3100.0f;
+constexpr float GROUND_FRICTION    = 2100.0f;
+constexpr float AIR_ACCEL          = 1450.0f;
+constexpr float AIR_FRICTION       = 420.0f;
+constexpr float JUMP_VEL           = -615.0f;
+constexpr float COYOTE_TIME        = 0.10f;
+constexpr float JUMP_BUFFER_TIME   = 0.10f;
+constexpr float STAND_H            = 74.0f;
+constexpr float CROUCH_H           = 52.0f;
 }
 
 void Player::reset(float x, float y, int hearts) {
@@ -21,20 +26,28 @@ void Player::reset(float x, float y, int hearts) {
     m_onGround = false;
     m_crouching = false;
     m_victory = false;
+    m_jumpCutApplied = false;
     m_hearts = std::clamp(hearts, 1, 4);
     m_coyoteTimer = 0.0f;
     m_jumpBufferTimer = 0.0f;
     m_dropThroughTimer = 0.0f;
+    m_skidDustTimer = 0.0f;
     m_attackTimer = 0.0f;
     m_attackCooldown = 0.0f;
     m_hurtTimer = 0.0f;
     m_invulnTimer = 0.0f;
     m_animTimer = 0.0f;
+    m_scaleX = 1.0f;
+    m_scaleY = 1.0f;
+    m_rotation = 0.0f;
+    m_runBounceY = 0.0f;
     m_anim = PlayerAnim::Idle;
 }
 
 void Player::heal(int amount) {
     m_hearts = std::min(maxHearts(), m_hearts + amount);
+    m_scaleX = 0.90f;
+    m_scaleY = 1.14f;
 }
 
 void Player::applyBounce(float vy) {
@@ -42,12 +55,18 @@ void Player::applyBounce(float vy) {
     m_onGround = false;
     m_coyoteTimer = 0.0f;
     m_crouching = false;
+    m_jumpCutApplied = false;
+    m_scaleX = 0.82f;
+    m_scaleY = 1.22f;
 }
 
 void Player::setVictory() {
     m_victory = true;
     m_vel.x = 0.0f;
     m_anim = PlayerAnim::Victory;
+    m_scaleX = 0.88f;
+    m_scaleY = 1.16f;
+    m_rotation = 0.0f;
 }
 
 bool Player::takeDamage(float knockDirX, AssetManager& assets, InputManager& inputMgr, ParticleSystem& particles) {
@@ -57,13 +76,19 @@ bool Player::takeDamage(float knockDirX, AssetManager& assets, InputManager& inp
     m_hurtTimer = 0.34f;
     m_invulnTimer = 1.45f;
     m_attackTimer = 0.0f;
-    m_vel.x = knockDirX * 260.0f;
-    m_vel.y = -340.0f;
+    m_jumpCutApplied = true;
+    m_vel.x = knockDirX * 265.0f;
+    m_vel.y = -345.0f;
     m_onGround = false;
+
+    // Impulso de escala e inclinacion al recibir dano
+    m_scaleX = 1.24f;
+    m_scaleY = 0.76f;
+    m_rotation = knockDirX * 14.0f;
 
     assets.playSfx("sfx_hurt");
     inputMgr.rumble(0.75f, 0.22f);
-    particles.spawnSparkles(m_box.centerX(), m_box.centerY(), 12, SDL_Color{255, 110, 145, 255});
+    particles.spawnSparkles(m_box.centerX(), m_box.centerY(), 14, SDL_Color{255, 110, 145, 255});
     return true;
 }
 
@@ -84,86 +109,147 @@ void Player::update(float dt, const InputState& in, const Level& level,
     if (m_attackCooldown > 0.0f) m_attackCooldown -= dt;
     if (m_hurtTimer > 0.0f) m_hurtTimer -= dt;
     if (m_dropThroughTimer > 0.0f) m_dropThroughTimer -= dt;
+    if (m_skidDustTimer > 0.0f) m_skidDustTimer -= dt;
+
+    bool wasOnGround = m_onGround;
+    float prevVy = m_vel.y;
 
     if (m_victory) {
         m_vel.y = std::min(MAX_FALL_SPEED, m_vel.y + GRAVITY * dt);
         level.moveAndCollide(m_box, m_vel, dt, m_onGround, false);
         m_anim = PlayerAnim::Victory;
+        m_scaleX = lerpf(m_scaleX, 1.0f, dt * 10.0f);
+        m_scaleY = lerpf(m_scaleY, 1.0f + std::sin(m_animTimer * 5.0f) * 0.04f, dt * 10.0f);
+        m_rotation = lerpf(m_rotation, 0.0f, dt * 10.0f);
+        m_runBounceY = 0.0f;
         return;
     }
 
-    // Crouch handling
+    // Agacharse
     bool wantCrouch = m_onGround && in.downHeld && m_hurtTimer <= 0.0f;
     if (wantCrouch && !m_crouching) {
         m_box.y += (STAND_H - CROUCH_H);
         m_box.h = CROUCH_H;
         m_crouching = true;
+        m_scaleX = 1.15f;
+        m_scaleY = 0.85f;
     } else if (!wantCrouch && m_crouching) {
         m_box.y -= (STAND_H - CROUCH_H);
         m_box.h = STAND_H;
         m_crouching = false;
+        m_scaleX = 0.92f;
+        m_scaleY = 1.08f;
     }
 
-    // Horizontal movement
+    // Movimiento horizontal con aceleracion, giro rapido y friccion suave
     if (m_hurtTimer <= 0.0f) {
         float targetVx = m_crouching ? 0.0f : (in.moveX * MOVE_SPEED);
-        float accel = m_onGround ? GROUND_ACCEL : AIR_ACCEL;
+        bool hasInput = !m_crouching && (std::fabs(in.moveX) > 0.08f);
+        bool turning = hasInput && ((in.moveX * m_vel.x) < -15.0f);
+
+        float rate = 0.0f;
+        if (m_onGround) {
+            if (turning) rate = GROUND_TURN_ACCEL;
+            else if (hasInput) rate = GROUND_ACCEL;
+            else rate = GROUND_FRICTION;
+        } else {
+            rate = hasInput ? AIR_ACCEL : AIR_FRICTION;
+        }
+
         if (m_vel.x < targetVx) {
-            m_vel.x = std::min(targetVx, m_vel.x + accel * dt);
+            m_vel.x = std::min(targetVx, m_vel.x + rate * dt);
         } else if (m_vel.x > targetVx) {
-            m_vel.x = std::max(targetVx, m_vel.x - accel * dt);
+            m_vel.x = std::max(targetVx, m_vel.x - rate * dt);
+        }
+
+        // Polvo al cambiar de direccion rapido en el suelo
+        if (m_onGround && turning && std::fabs(m_vel.x) > 130.0f && m_skidDustTimer <= 0.0f) {
+            float dustDir = (m_vel.x > 0.0f) ? 1.0f : -1.0f;
+            particles.spawnDust(m_box.centerX(), m_box.bottom(), 5, dustDir);
+            m_scaleX = 1.10f;
+            m_scaleY = 0.92f;
+            m_skidDustTimer = 0.14f;
         }
 
         if (in.moveX > 0.1f) m_facingRight = true;
         else if (in.moveX < -0.1f) m_facingRight = false;
+    } else {
+        // Desaceleracion suave del knockback en el suelo
+        float drag = m_onGround ? (GROUND_FRICTION * 0.65f) : (AIR_FRICTION * 0.5f);
+        if (m_vel.x > 0.0f) m_vel.x = std::max(0.0f, m_vel.x - drag * dt);
+        else if (m_vel.x < 0.0f) m_vel.x = std::min(0.0f, m_vel.x + drag * dt);
     }
 
-    // Coyote time & jump buffer
-    if (m_onGround) m_coyoteTimer = 0.11f;
+    // Coyote Time (0.10 s) y Jump Buffering (0.10 s)
+    if (m_onGround) m_coyoteTimer = COYOTE_TIME;
     else m_coyoteTimer = std::max(0.0f, m_coyoteTimer - dt);
 
     if (in.jumpPressed) {
         if (m_crouching) {
-            // Drop through wooden bridge
+            // Bajar a traves de puente de madera
             m_dropThroughTimer = 0.22f;
             m_onGround = false;
             m_coyoteTimer = 0.0f;
         } else {
-            m_jumpBufferTimer = 0.12f;
+            m_jumpBufferTimer = JUMP_BUFFER_TIME;
         }
     } else {
         m_jumpBufferTimer = std::max(0.0f, m_jumpBufferTimer - dt);
     }
 
+    // Ejecutar salto (normal, coyote o buffered)
     if (m_jumpBufferTimer > 0.0f && m_coyoteTimer > 0.0f && m_hurtTimer <= 0.0f) {
         m_vel.y = JUMP_VEL;
         m_onGround = false;
         m_coyoteTimer = 0.0f;
         m_jumpBufferTimer = 0.0f;
+        m_jumpCutApplied = false;
+
+        // Estiramiento vertical al saltar
+        m_scaleX = 0.85f;
+        m_scaleY = 1.18f;
+
         assets.playSfx("sfx_jump");
-        particles.spawnFluffBurst(m_box.centerX(), m_box.bottom(), 5);
+        particles.spawnDust(m_box.centerX(), m_box.bottom(), 7, 0.0f);
     }
 
-    // Variable jump height
-    if (!in.jumpHeld && m_vel.y < -220.0f) {
-        m_vel.y *= 0.86f;
+    // Salto variable: al soltar A/B mientras sube, reduce vy a la mitad
+    if (!in.jumpHeld && m_vel.y < 0.0f && !m_jumpCutApplied && m_hurtTimer <= 0.0f) {
+        m_vel.y *= 0.5f;
+        m_jumpCutApplied = true;
     }
 
-    // Star Rattle attack
+    // Ataque con Sonaja Magica
     if (in.attackPressed && m_attackCooldown <= 0.0f && m_hurtTimer <= 0.0f) {
         m_attackTimer = 0.26f;
         m_attackCooldown = 0.34f;
+
+        // Pequeno impulso de escala e inclinacion al atacar
+        m_scaleX = 1.16f;
+        m_scaleY = 0.90f;
+        m_rotation = m_facingRight ? 6.0f : -6.0f;
+
         assets.playSfx("sfx_attack");
         inputMgr.rumble(0.25f, 0.07f);
         RectF ab = attackBox();
-        particles.spawnSparkles(ab.centerX(), ab.centerY(), 8, SDL_Color{255, 232, 95, 255});
+        particles.spawnSparkles(ab.centerX(), ab.centerY(), 10, SDL_Color{255, 232, 95, 255});
     }
 
-    // Gravity + tile collision
+    // Gravedad + colision con tiles
     m_vel.y = std::min(MAX_FALL_SPEED, m_vel.y + GRAVITY * dt);
     level.moveAndCollide(m_box, m_vel, dt, m_onGround, m_dropThroughTimer > 0.0f);
 
-    // Choose animation state
+    // Detectar aterrizaje para Squash & Stretch + polvo
+    if (!wasOnGround && m_onGround) {
+        m_jumpCutApplied = false;
+        if (prevVy > 110.0f) {
+            m_scaleX = 1.22f;
+            m_scaleY = 0.78f;
+            particles.spawnDust(m_box.centerX(), m_box.bottom(), 8, 0.0f);
+        }
+    }
+
+    // Seleccionar estado de animacion
     if (m_hurtTimer > 0.0f) {
         m_anim = PlayerAnim::Hurt;
     } else if (m_attackTimer > 0.0f) {
@@ -177,10 +263,37 @@ void Player::update(float dt, const InputState& in, const Level& level,
     } else {
         m_anim = PlayerAnim::Idle;
     }
+
+    // Interpolacion procedimental (Squash & Stretch, inclinacion al correr y respiracion en Idle)
+    float targetScaleX = 1.0f;
+    float targetScaleY = 1.0f;
+    float targetRot = 0.0f;
+    float targetBounceY = 0.0f;
+
+    if (m_anim == PlayerAnim::Idle) {
+        float breath = std::sin(m_animTimer * 3.2f);
+        targetScaleY = 1.0f + breath * 0.035f;
+        targetScaleX = 1.0f - breath * 0.020f;
+    } else if (m_anim == PlayerAnim::Run) {
+        float speedRatio = std::clamp(m_vel.x / MOVE_SPEED, -1.0f, 1.0f);
+        targetRot = speedRatio * 4.2f; // Inclinacion leve de ~3 a 5 grados
+        float stepWave = std::fabs(std::sin(m_animTimer * 12.5f));
+        targetBounceY = -stepWave * 3.5f;
+        targetScaleY = 1.0f + stepWave * 0.03f;
+        targetScaleX = 1.0f - stepWave * 0.02f;
+    } else if (m_anim == PlayerAnim::Jump || m_anim == PlayerAnim::Fall) {
+        float airTilt = std::clamp(m_vel.x / MOVE_SPEED, -1.0f, 1.0f) * 3.5f;
+        targetRot = airTilt;
+    }
+
+    m_scaleX = lerpf(m_scaleX, targetScaleX, dt * 13.0f);
+    m_scaleY = lerpf(m_scaleY, targetScaleY, dt * 13.0f);
+    m_rotation = lerpf(m_rotation, targetRot, dt * 14.0f);
+    m_runBounceY = lerpf(m_runBounceY, targetBounceY, dt * 18.0f);
 }
 
 void Player::render(SDL_Renderer* r, AssetManager& assets, float camX, float camY) const {
-    // Blink when invulnerable
+    // Parpadeo durante invulnerabilidad
     if (m_invulnTimer > 0.0f && static_cast<int>(m_invulnTimer * 16.0f) % 2 == 0) {
         return;
     }
@@ -200,28 +313,43 @@ void Player::render(SDL_Renderer* r, AssetManager& assets, float camX, float cam
     TextureEntry tex = assets.getTexture(spriteName);
     if (!tex.tex) return;
 
-    int drawH = (m_anim == PlayerAnim::Crouch) ? 72 : 94;
-    int drawW = (tex.h > 0) ? (tex.w * drawH / tex.h) : 76;
+    float baseH = (m_anim == PlayerAnim::Crouch) ? 72.0f : 94.0f;
+    float baseW = (tex.h > 0) ? (static_cast<float>(tex.w) * baseH / static_cast<float>(tex.h)) : 76.0f;
 
-    int dx = static_cast<int>(m_box.centerX() - camX - drawW * 0.5f);
-    int dy = static_cast<int>(m_box.bottom() - camY - drawH + 4);
+    float drawW = baseW * m_scaleX;
+    float drawH = baseH * m_scaleY;
 
-    SDL_Rect dst{dx, dy, drawW, drawH};
+    // Anclar siempre los pies al suelo (pivote inferior central)
+    float footX = m_box.centerX() - camX;
+    float footY = m_box.bottom() - camY + 4.0f + m_runBounceY;
+
+    SDL_FRect dst{
+        footX - drawW * 0.5f,
+        footY - drawH,
+        drawW,
+        drawH
+    };
+    SDL_FPoint pivot{ drawW * 0.5f, drawH };
     SDL_RendererFlip flip = m_facingRight ? SDL_FLIP_NONE : SDL_FLIP_HORIZONTAL;
-    SDL_RenderCopyEx(r, tex.tex, nullptr, &dst, 0.0, nullptr, flip);
+    SDL_RenderCopyExF(r, tex.tex, nullptr, &dst, static_cast<double>(m_rotation), &pivot, flip);
 
-    // Subtle golden rattle swing arc while attacking
+    // Arco brillante de la Sonaja Magica al atacar
     if (m_attackTimer > 0.0f) {
         RectF ab = attackBox();
         TextureEntry rattle = assets.getTexture("item_rattle");
         if (rattle.tex) {
-            SDL_Rect rdst{
-                static_cast<int>(ab.centerX() - camX - 20),
-                static_cast<int>(ab.centerY() - camY - 20),
-                40, 40
+            float progress = 1.0f - (m_attackTimer / 0.26f);
+            float pulse = 1.0f + std::sin(progress * 3.14159f) * 0.18f;
+            float rw = 40.0f * pulse;
+            float rh = 40.0f * pulse;
+            SDL_FRect rdst{
+                ab.centerX() - camX - rw * 0.5f,
+                ab.centerY() - camY - rh * 0.5f,
+                rw, rh
             };
-            double angle = m_facingRight ? (m_attackTimer * 280.0 - 40.0) : (-m_attackTimer * 280.0 + 40.0);
-            SDL_RenderCopyEx(r, rattle.tex, nullptr, &rdst, angle, nullptr, flip);
+            SDL_FPoint rPivot{ rw * 0.5f, rh * 0.5f };
+            double angle = m_facingRight ? (m_attackTimer * 320.0 - 45.0) : (-m_attackTimer * 320.0 + 45.0);
+            SDL_RenderCopyExF(r, rattle.tex, nullptr, &rdst, angle, &rPivot, flip);
         }
     }
 }

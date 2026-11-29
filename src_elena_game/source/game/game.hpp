@@ -17,6 +17,7 @@ public:
     bool init(SDL_Renderer* renderer);
     void shutdown();
 
+    void pollInput();
     void update(float dt);
     void render();
 
@@ -44,6 +45,9 @@ private:
     void renderGameOver();
 
     void drawPanel(int x, int y, int w, int h, SDL_Color fill, SDL_Color border);
+    void triggerHitstop(float durationSec);
+    void triggerScreenShake(float magnitude, float durationSec);
+    void updateCameraEffects(float dt);
 
     SDL_Renderer* m_renderer = nullptr;
     AssetManager m_assets;
@@ -76,6 +80,15 @@ private:
 
     float m_camX = 0.0f;
     float m_camY = 0.0f;
+    float m_camLookAhead = 105.0f;
+
+    float m_hitstopTimer = 0.0f;
+    float m_shakeTimer = 0.0f;
+    float m_shakeDuration = 0.0f;
+    float m_shakeMagnitude = 0.0f;
+    float m_shakeOffsetX = 0.0f;
+    float m_shakeOffsetY = 0.0f;
+
     float m_timeSec = 0.0f;
     float m_victoryDelay = 0.0f;
 };

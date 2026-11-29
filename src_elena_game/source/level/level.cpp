@@ -321,11 +321,11 @@ void Level::renderTiles(SDL_Renderer* r, AssetManager& assets, float camX, float
         for (int tx = startCol; tx <= endCol; ++tx) {
             char c = tileAt(tx, ty);
             if (c == '.') continue;
-            SDL_Rect dst{
-                static_cast<int>(tx * m_tileSize - camX),
-                static_cast<int>(ty * m_tileSize - camY),
-                m_tileSize,
-                m_tileSize
+            SDL_FRect dst{
+                static_cast<float>(tx * m_tileSize) - camX,
+                static_cast<float>(ty * m_tileSize) - camY,
+                static_cast<float>(m_tileSize) + 0.5f,
+                static_cast<float>(m_tileSize) + 0.5f
             };
             SDL_Texture* tex = nullptr;
             if (c == 'G') tex = tGrass.tex;
@@ -334,24 +334,26 @@ void Level::renderTiles(SDL_Renderer* r, AssetManager& assets, float camX, float
             else if (c == 'P') tex = tBlock.tex;
 
             if (tex) {
-                SDL_RenderCopy(r, tex, nullptr, &dst);
+                SDL_RenderCopyExF(r, tex, nullptr, &dst, 0.0, nullptr, SDL_FLIP_NONE);
             } else {
                 SDL_SetRenderDrawColor(r, 180, 140, 100, 255);
-                SDL_RenderFillRect(r, &dst);
+                SDL_RenderFillRectF(r, &dst);
             }
         }
     }
 
-    // Goal Flag
+    // Goal Flag (con ondeo suave subpixel)
     TextureEntry flag = assets.getTexture("flag_goal");
     if (flag.tex) {
-        int wave = static_cast<int>(std::sin(timeSec * 4.5f) * 3.0f);
-        SDL_Rect dst{
-            static_cast<int>(m_goalRect.x - camX),
-            static_cast<int>(m_goalRect.y - camY + wave),
-            static_cast<int>(m_goalRect.w),
-            static_cast<int>(m_goalRect.h)
+        float wave = std::sin(timeSec * 4.5f) * 3.0f;
+        double swayAngle = std::sin(timeSec * 3.2f) * 2.5;
+        SDL_FRect dst{
+            m_goalRect.x - camX,
+            m_goalRect.y - camY + wave,
+            m_goalRect.w,
+            m_goalRect.h
         };
-        SDL_RenderCopy(r, flag.tex, nullptr, &dst);
+        SDL_FPoint pivot{ dst.w * 0.5f, dst.h };
+        SDL_RenderCopyExF(r, flag.tex, nullptr, &dst, swayAngle, &pivot, SDL_FLIP_NONE);
     }
 }

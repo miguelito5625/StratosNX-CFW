@@ -6,6 +6,13 @@
 constexpr int SCREEN_W = 1280;
 constexpr int SCREEN_H = 720;
 constexpr float FIXED_DT = 1.0f / 60.0f;
+constexpr float MAX_FRAME_DT = 0.05f;
+
+inline float lerpf(float a, float b, float t) {
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return a + (b - a) * t;
+}
 
 struct Vec2 {
     float x = 0.0f;

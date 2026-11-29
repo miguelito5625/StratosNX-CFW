@@ -37,6 +37,7 @@ public:
     bool isDead() const { return m_hearts <= 0; }
     bool isVictory() const { return m_victory; }
     bool isOnGround() const { return m_onGround; }
+    bool isFacingRight() const { return m_facingRight; }
 
     Vec2 velocity() const { return m_vel; }
     int hearts() const { return m_hearts; }
@@ -50,18 +51,26 @@ private:
     bool m_onGround = false;
     bool m_crouching = false;
     bool m_victory = false;
+    bool m_jumpCutApplied = false;
 
     int m_hearts = 4;
 
     float m_coyoteTimer = 0.0f;
     float m_jumpBufferTimer = 0.0f;
     float m_dropThroughTimer = 0.0f;
+    float m_skidDustTimer = 0.0f;
 
     float m_attackTimer = 0.0f;
     float m_attackCooldown = 0.0f;
     float m_hurtTimer = 0.0f;
     float m_invulnTimer = 0.0f;
     float m_animTimer = 0.0f;
+
+    // Propiedades de animacion procedimental (Squash & Stretch)
+    float m_scaleX = 1.0f;
+    float m_scaleY = 1.0f;
+    float m_rotation = 0.0f;
+    float m_runBounceY = 0.0f;
 
     PlayerAnim m_anim = PlayerAnim::Idle;
 };
