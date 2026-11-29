@@ -1065,3 +1065,8 @@ Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620
 [2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm][NCA] Reader OK '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca' pid=0x01003DD022640000 ct=0 dist=1 kgen=20 kidx=0
 [2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm][NCA] OpenDataStorage OK '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca' (proxy_type=1, idx=1)
 [2026-11-24 10:34:31.765][UDP][192.168.1.24:11695] [mitm] fsp-srv 200 OpenDataStorageByCurrentProcess(cli=0x01003DD022640000, '@GcS56474301:/51dd9f512ecf0daaba0828a742119e93.nca') -> rc=0x0 (VGC-NATIVE)
+========================================================================
+[2026-11-29 10:59:14] VGC LIVE LOG SERVER INICIADO en 0.0.0.0:5620 (UDP + TCP)
+Archivo destino: c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\logs_live\switch_vgc_live.log
+Esperando conexion Wi-Fi de Nintendo Switch (192.168.1.0/24 -> 192.168.1.18:5620)...
+========================================================================
