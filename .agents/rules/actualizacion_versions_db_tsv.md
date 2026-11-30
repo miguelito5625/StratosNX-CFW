@@ -33,4 +33,4 @@ Cuando el usuario solicite actualizar `versions_db.tsv` (la base de versiones co
    - Si la microSD **no** está conectada, indicarlo explícitamente al usuario y señalar que `SD_card_root\switch\XCI Loader NX\versions_db.tsv` ya quedó actualizado y listo para copiar.
    - **No hace falta recompilar `XCI Loader NX.nro`** cuando solo cambia `versions_db.tsv`, ya que la app lo lee dinámicamente desde la SD al iniciar o al re-escanear con `[X]`.
 4. **Control de versiones (Git + Push a GitHub):**
-   - Guardar los cambios en un commit local y subirlos con barra de progreso en tiempo real a `https://github.com/miguelito5625/Stardust-XCI-LOADER` siguiendo `control_versiones_git.md`.
+   - Guardar los cambios en un commit local y subirlos mediante un `git push` normal a `https://github.com/miguelito5625/Stardust-XCI-LOADER` siguiendo `control_versiones_git.md`.
