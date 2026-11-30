@@ -243,6 +243,31 @@ Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid, bool ta
     m_titleId = titleId;
     m_lastResult = 0;
     m_lastExitReason = AppletApplicationExitReason_Normal;
+
+    // Safety fallback: titles with needs_user=1 (e.g. Mario Kart 8 Deluxe) abort in
+    // nn::account with 2168-0006 if launched without a valid PreselectedUser UID.
+    if (!accountUidIsValid(&uid)) {
+        AccountUid fallback{};
+        if (R_SUCCEEDED(accountGetLastOpenedUser(&fallback)) && accountUidIsValid(&fallback)) {
+            uid = fallback;
+        } else {
+            AccountUid uids[8]{};
+            s32 count = 0;
+            if (R_SUCCEEDED(accountListAllUsers(uids, 8, &count))) {
+                for (s32 i = 0; i < count; ++i) {
+                    if (accountUidIsValid(&uids[i])) {
+                        uid = uids[i];
+                        break;
+                    }
+                }
+            }
+        }
+        if (accountUidIsValid(&uid)) {
+            switchu::FileLog::log("[app] session=%lu resolved fallback user uid_valid=1",
+                                  static_cast<unsigned long>(m_sessionId));
+        }
+    }
+
     switchu::FileLog::log(
         "[app] session=%lu launch title=0x%016lX uid_valid=%d",
         static_cast<unsigned long>(m_sessionId), titleId,

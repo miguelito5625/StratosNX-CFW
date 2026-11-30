@@ -100,6 +100,7 @@ private:
 
     // Quick menu (+) & confirmation overlay
     void openQuickMenu();
+    void openUserPicker();
     void openConfirmClose(std::uint64_t runningTid, const std::string& nextName,
                           std::function<void()> onClosed);
     void closeOverlay();
@@ -113,6 +114,7 @@ private:
     // Daemon & platform helpers
     void pumpDaemon();
     void handleHomeButton();
+    void initDefaultUser();
     std::uint64_t runningTitleId() const;
     bool isTitleRunning(std::uint64_t tid) const;
     AccountUid defaultUserUid() const;
@@ -198,6 +200,10 @@ private:
     std::string m_toastMsg;
     bool m_toastError = false;
     float m_toastTimer = 0.f;
+
+    // Active Nintendo Switch user profile (required for games with needs_user=1 like MK8D)
+    AccountUid m_selectedUid{};
+    std::string m_selectedUserName;
 };
 
 } // namespace xciflow

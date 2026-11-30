@@ -20,9 +20,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <strings.h>
 
 namespace xciflow {
@@ -84,6 +87,7 @@ bool XciFlowActivity::onCreate() {
     m_menuFont.load(app().gpu(), app().renderer(), fontSemi, 21);
 
     // Initialize XCI Loader NX bridge and load instant quick list
+    initDefaultUser();
     m_xci.init();
     m_lists[0] = m_xci.loadQuickList(cards::XciFilter::All);
 
@@ -439,16 +443,113 @@ bool XciFlowActivity::isTitleRunning(std::uint64_t tid) const {
     return open != 0 && tid != 0 && (open & ~0xFFFULL) == (tid & ~0xFFFULL);
 }
 
-AccountUid XciFlowActivity::defaultUserUid() const {
-    AccountUid uid{};
+void XciFlowActivity::initDefaultUser() {
+    m_selectedUid = {};
+    m_selectedUserName.clear();
 #ifdef __SWITCH__
-    if (R_FAILED(accountGetPreselectedUser(&uid)) || !accountUidIsValid(&uid)) {
-        if (R_FAILED(accountTrySelectUserWithoutInteraction(&uid, false)) || !accountUidIsValid(&uid)) {
-            accountGetLastOpenedUser(&uid);
+    AccountUid uids[8]{};
+    s32 count = 0;
+    const bool listed = R_SUCCEEDED(accountListAllUsers(uids, 8, &count)) && count > 0;
+
+    // 1. Honor saved user preference from CardsNX settings.json if present and valid on console.
+    try {
+        std::ifstream in("sdmc:/config/CardsNX/settings.json");
+        if (in) {
+            const auto j = nlohmann::json::parse(in, nullptr, false);
+            if (j.is_object() && j.contains("user") && j["user"].is_string()) {
+                const std::string s = j["user"].get<std::string>();
+                if (s.size() == 32) {
+                    AccountUid parsed{};
+                    parsed.uid[0] = std::strtoull(s.substr(0, 16).c_str(), nullptr, 16);
+                    parsed.uid[1] = std::strtoull(s.substr(16, 16).c_str(), nullptr, 16);
+                    if (listed) {
+                        for (s32 i = 0; i < count; ++i) {
+                            if (uids[i].uid[0] == parsed.uid[0] && uids[i].uid[1] == parsed.uid[1]) {
+                                m_selectedUid = parsed;
+                                break;
+                            }
+                        }
+                    } else if (accountUidIsValid(&parsed)) {
+                        m_selectedUid = parsed;
+                    }
+                }
+            }
+        }
+    } catch (...) {}
+
+    // 2. Fall back to the last opened user.
+    if (!accountUidIsValid(&m_selectedUid)) {
+        AccountUid last{};
+        if (R_SUCCEEDED(accountGetLastOpenedUser(&last)) && accountUidIsValid(&last)) {
+            m_selectedUid = last;
+        }
+    }
+
+    // 3. Always fall back to the first valid user on the console (critical for LibraryApplet/qlaunch).
+    if (!accountUidIsValid(&m_selectedUid) && listed) {
+        for (s32 i = 0; i < count; ++i) {
+            if (accountUidIsValid(&uids[i])) {
+                m_selectedUid = uids[i];
+                break;
+            }
+        }
+    }
+
+    // Resolve human-readable profile name for the quick menu.
+    if (accountUidIsValid(&m_selectedUid)) {
+        const auto users = cards::listUsers();
+        for (const auto& u : users) {
+            if (u.uid.uid[0] == m_selectedUid.uid[0] && u.uid.uid[1] == m_selectedUid.uid[1]) {
+                m_selectedUserName = u.name;
+                break;
+            }
         }
     }
 #endif
+}
+
+AccountUid XciFlowActivity::defaultUserUid() const {
+#ifdef __SWITCH__
+    if (accountUidIsValid(&m_selectedUid)) return m_selectedUid;
+    AccountUid uid{};
+    if (R_SUCCEEDED(accountGetLastOpenedUser(&uid)) && accountUidIsValid(&uid)) return uid;
+    AccountUid uids[8]{};
+    s32 count = 0;
+    if (R_SUCCEEDED(accountListAllUsers(uids, 8, &count))) {
+        for (s32 i = 0; i < count; ++i) {
+            if (accountUidIsValid(&uids[i])) return uids[i];
+        }
+    }
     return uid;
+#else
+    return m_selectedUid;
+#endif
+}
+
+void XciFlowActivity::openUserPicker() {
+    const auto users = cards::listUsers();
+    if (users.empty()) {
+        showToast("No se encontraron perfiles de usuario", true);
+        return;
+    }
+    m_overlayTitle = "Seleccionar perfil";
+    m_overlayItems.clear();
+    m_overlaySel = 0;
+    for (std::size_t i = 0; i < users.size(); ++i) {
+        const auto u = users[i];
+        const bool isCurrent = (u.uid.uid[0] == m_selectedUid.uid[0] && u.uid.uid[1] == m_selectedUid.uid[1]);
+        if (isCurrent) m_overlaySel = static_cast<int>(i);
+        const std::string label = isCurrent ? (u.name + "  (activo)") : u.name;
+        m_overlayItems.push_back({label, [this, u]() {
+            m_selectedUid.uid[0] = u.uid.uid[0];
+            m_selectedUid.uid[1] = u.uid.uid[1];
+            m_selectedUserName = u.name;
+            closeOverlay();
+            showToast("Perfil activo: " + u.name);
+        }, false});
+    }
+    m_overlayOpen = true;
+    app().requestRedraw();
 }
 
 void XciFlowActivity::showToast(const std::string& msg, bool isError, float durationSec) {
@@ -484,6 +585,11 @@ void XciFlowActivity::saveFrontendAndPromptReboot(const char* styleId, const cha
 void XciFlowActivity::openQuickMenu() {
     m_overlayTitle = "XCIFlow";
     m_overlayItems.clear();
+    if (!m_selectedUserName.empty()) {
+        m_overlayItems.push_back({"Perfil: " + m_selectedUserName, [this]() {
+            openUserPicker();
+        }, false});
+    }
     m_overlayItems.push_back({"Re-escanear XCI (microSD y USB)", [this]() {
         closeOverlay();
         startXciScan(true);
