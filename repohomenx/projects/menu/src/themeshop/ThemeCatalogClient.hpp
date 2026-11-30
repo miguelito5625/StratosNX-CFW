@@ -1,0 +1,59 @@
+#pragma once
+
+#include "ThemeTransferState.hpp"
+
+#include <cstdint>
+#include <future>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace nxui {
+class ThreadPool;
+}
+
+class ThemeCatalogClient {
+public:
+    struct Entry {
+        std::string id;
+        std::string name;
+        std::string author;
+        std::string version;
+        std::string path;
+        std::string manifest;
+        std::string cover;
+        std::vector<std::string> screenshots;
+        std::string catalogUrl; // the catalogue it's listed in (path and manifest are relative to it)
+    };
+
+    struct Snapshot {
+        ThemeTransferState loading;
+        std::vector<Entry> entries;
+        std::uint64_t revision = 0;
+    };
+
+    static constexpr const char* kDefaultCatalogUrl = "https://raw.githubusercontent.com/PoloNX/SwitchU-Themes/main/index.json";
+    // HomeNX's wallpapers (tools/make_wallpapers.py), listed before the community's.
+    static constexpr const char* kHomeNXCatalogUrl = "https://raw.githubusercontent.com/ad3333m/homenx/master/themes.json";
+
+    explicit ThemeCatalogClient(std::string catalogUrl = kDefaultCatalogUrl);
+
+    void setCatalogUrl(std::string catalogUrl);
+    const std::string& catalogUrl() const {
+        return m_catalogUrl;
+    }
+
+    void refresh(nxui::ThreadPool& pool);
+    bool poll();
+    Snapshot snapshot() const;
+
+private:
+    static Snapshot loadCatalog(const std::string& url);
+
+    std::string m_catalogUrl;
+    mutable std::mutex m_mutex;
+    ThemeTransferState m_loading;
+    std::vector<Entry> m_entries;
+    std::future<void> m_future;
+    std::uint64_t m_revision = 0;
+};

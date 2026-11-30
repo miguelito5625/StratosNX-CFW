@@ -1,0 +1,559 @@
+{
+  "common": {
+    "auto": "Auto",
+    "na": "N/A",
+    "active": "Attivo",
+    "disabled": "Disattivato"
+  },
+  "sidebar": {
+    "album": "Album",
+    "mii_editor": "Editor Mii",
+    "settings": "Impostazioni",
+    "controllers": "Controller",
+    "sleep": "Sospensione",
+    "music": "Musica",
+    "theme_shop": "Negozio temi"
+  },
+  "settings": {
+    "tabs": {
+      "system": "Sistema",
+      "audio": "Audio",
+      "display": "Schermo",
+      "internet": "Internet",
+      "controllers": "Controller",
+      "bluetooth": "Bluetooth",
+      "sleep": "Sospensione",
+      "music": "Musica",
+      "theme": "Tema",
+      "storage": "Archiviazione",
+      "about": "Info",
+      "accessibility": "Accessibilità"
+    },
+    "system": {
+      "firmware": "Versione firmware",
+      "custom_firmware": "Custom Firmware",
+      "not_detected": "Non rilevato",
+      "emunand": "EmuNAND",
+      "inactive_sysnand": "Inattivo / SysNAND",
+      "console_nickname": "Nickname console",
+      "serial_number": "Numero di serie",
+      "timezone": "Fuso orario",
+      "usb30": "USB 3.0",
+      "usb30_desc": "Abilita USB 3.0 per trasferimenti più veloci.",
+      "battery_lot": "Lotto batteria",
+      "ui_language": "Lingua interfaccia",
+      "console_language": "Lingua console",
+      "region": "Regione",
+      "region_japan": "Giappone",
+      "region_usa": "USA",
+      "region_europe": "Europa",
+      "region_australia": "Australia",
+      "region_hong_kong": "Hong Kong",
+      "region_taiwan": "Taiwan",
+      "region_south_korea": "Corea del Sud",
+      "auto_update": "Aggiornamento automatico",
+      "error_reporting": "Segnalazione errori",
+      "clock_12h": "Orologio 12 ore",
+      "clock_12h_desc": "Mostra l’ora in formato 12 ore."
+    },
+    "audio": {
+      "speaker_auto_mute": "Auto-mute altoparlanti",
+      "speaker_auto_mute_desc": "Disattiva automaticamente gli altoparlanti quando sono collegati gli auricolari.",
+      "headphone_warning": "Avviso volume auricolari",
+      "acknowledged": "Confermato",
+      "tv_audio_output": "Uscita audio TV",
+      "tv_audio_output_desc": "Seleziona il formato audio inviato alla TV tramite HDMI.",
+      "mono": "Mono",
+      "stereo": "Stereo",
+      "surround": "Surround",
+      "tv_resolution": "Risoluzione TV",
+      "tv_resolution_desc": "Regola la risoluzione HDMI. Auto usa il valore consigliato.",
+      "res_720p": "720p",
+      "res_1080p": "1080p",
+      "hdmi_rgb_range": "Gamma RGB HDMI",
+      "hdmi_rgb_range_desc": "Completa per monitor PC, Limitata per la maggior parte delle TV.",
+      "full": "Completa",
+      "limited": "Limitata"
+    },
+    "display": {
+      "brightness": "Luminosità",
+      "auto_brightness": "Luminosità automatica",
+      "auto_brightness_desc": "Regola automaticamente la luminosità in base alla luce ambientale.",
+      "burn_in": "Riduzione burn-in",
+      "burn_in_desc": "Riduce il burn-in dello schermo durante l'uso prolungato.",
+      "tv_screen_size": "Dimensione schermo TV",
+      "tv_screen_size_desc": "Regola l'overscan per visualizzare l'intera immagine.",
+      "album_storage": "Archivio album",
+      "album_storage_desc": "Dove vengono salvati screenshot e video.",
+      "album_sd": "Scheda SD",
+      "album_nand": "NAND",
+      "cursor_motion": "Movimento del cursore",
+      "cursor_motion_desc": "Scegli se il cursore di selezione scorre o si sposta istantaneamente.",
+      "cursor_translate": "Scorrimento",
+      "cursor_teleport": "Teletrasporto",
+      "page_transition": "Transizione pagina",
+      "page_transition_desc": "Scegli se il cambio pagina scorre la griglia o la sostituisce istantaneamente.",
+      "page_translate": "Scorrimento",
+      "page_teleport": "Teletrasporto",
+      "ui_wireframe": "Wireframe UI",
+      "ui_wireframe_desc": "Mostra i contorni di tutti i widget Box per il debug del layout."
+    },
+    "internet": {
+      "wifi_ssid": "Rete WiFi",
+      "ip_address": "Indirizzo IP",
+      "not_connected": "Non connesso",
+      "wifi": "WiFi",
+      "wifi_desc": "Attiva o disattiva il WiFi.",
+      "auto_app_download": "Download automatico app",
+      "auto_app_download_desc": "Scarica automaticamente gli aggiornamenti per i giochi installati.",
+      "mac_address": "Indirizzo MAC",
+      "dns": "DNS",
+      "dns_auto": "Auto (DHCP)"
+    },
+    "controllers": {
+      "vibration": "Vibrazione",
+      "usb_wired": "Comunicazione USB cablata",
+      "usb_wired_desc": "Usa la modalità cablata USB per ridurre la latenza sui controller compatibili.",
+      "nfc": "NFC (amiibo)"
+    },
+    "bluetooth": {
+      "bluetooth": "Bluetooth",
+      "afh": "Bluetooth AFH",
+      "general": "Generale",
+      "connected_device": "Dispositivo connesso",
+      "no_device_connected": "Nessun dispositivo connesso",
+      "disconnect": "Disconnetti",
+      "paired_devices": "Dispositivi associati",
+      "no_paired_devices": "Nessun dispositivo associato",
+      "discover_devices": "Scopri dispositivi",
+      "start_search": "Ricerca dispositivi...",
+      "stop_search": "Ferma ricerca",
+      "connect": "Connetti",
+      "unpair": "Dissocia",
+      "pair_connect": "Associa e connetti",
+      "device_actions": "Azioni dispositivo",
+      "connected": "Connected",
+      "not_connected": "Not connected"
+    },
+    "sleep": {
+      "1min": "1 min",
+      "3min": "3 min",
+      "5min": "5 min",
+      "10min": "10 min",
+      "30min": "30 min",
+      "1h": "1 ora",
+      "2h": "2 ore",
+      "3h": "3 ore",
+      "6h": "6 ore",
+      "12h": "12 ore",
+      "never": "Mai",
+      "handheld": "Sospensione automatica portatile",
+      "handheld_desc": "Tempo di inattività prima della sospensione in modalità portatile.",
+      "docked": "Sospensione automatica dock",
+      "docked_desc": "Tempo di inattività prima della sospensione nel dock.",
+      "media_sleep": "Sospensione durante i media",
+      "media_sleep_desc": "Consente la sospensione automatica durante la riproduzione di media.",
+      "wake_power": "Riattiva al cambio alimentazione",
+      "wake_power_desc": "Riattiva la console quando l'adattatore AC viene collegato o scollegato."
+    },
+    "theme": {
+      "preset": "Preset",
+      "menu_mode": "Modalità menu",
+      "mode_dark": "Scuro",
+      "mode_light": "Chiaro",
+      "accent": "Accento",
+      "background": "Sfondo",
+      "bg_accent": "Accento sfondo",
+      "shapes": "Forme fluttuanti",
+      "delete_preset": "Elimina preset",
+      "save_preset": "Salva come preset",
+      "reset_defaults": "Ripristina predefiniti",
+      "builtin_readonly": "I preset integrati non possono essere eliminati."
+    },
+    "music": {
+      "sound_preset": "Preset audio",
+      "menu_music": "Musica menu",
+      "music_volume": "Volume musica",
+      "sfx_volume": "Volume effetti",
+      "next_track": "Traccia successiva",
+      "track_changed": "Traccia cambiata"
+    },
+    "storage": {
+      "internal": "Memoria di sistema",
+      "internal_desc": "Mostra la memoria di sistema utilizzata e lo spazio disponibile.",
+      "internal_unavailable": "Impossibile interrogare lo spazio di archiviazione interno.",
+      "sd": "Scheda microSD",
+      "sd_desc": "Mostra lo spazio utilizzato sulla microSD e lo spazio disponibile.",
+      "sd_unavailable": "Nessuna scheda microSD rilevata o accesso negato.",
+      "available": "Disponibile",
+      "state_installed": "Installato",
+      "state_corrupt": "Corrotto",
+      "state_unknown": "Sconosciuto",
+      "installed_section": "Software installato",
+      "empty_library": "Nessun gioco installato trovato",
+      "select_game": "Gioco installato",
+      "select_game_desc": "Seleziona un titolo per visualizzare i dettagli o disinstallarlo.",
+      "uninstall_game": "Disinstalla il gioco selezionato",
+      "uninstall_game_desc": "Elimina definitivamente il titolo selezionato dal sistema.",
+      "uninstall_confirm_title": "Disinstalla gioco",
+      "uninstall_confirm_msg": "Eliminare %s dal sistema?",
+      "uninstall_success_title": "Disinstallazione completata",
+      "uninstall_success": "Disinstallazione completata con successo.",
+      "uninstall_failed_title": "Disinstallazione fallita",
+      "uninstall_failed": "Impossibile disinstallare il titolo selezionato.",
+      "location_internal": "Interno",
+      "location_sd": "microSD",
+      "location_system": "Sistema",
+      "size_unknown": "Dimensione sconosciuta",
+      "capacity": "Capacità",
+      "used": "Usato",
+      "summary": "Riepilogo",
+      "details": "Dettagli",
+      "delete": "Elimina"
+    },
+    "about": {
+      "version": "Versione",
+      "author": "Autore",
+      "license": "Licenza",
+      "license_value": "GPL-3.0",
+      "acknowledgements": "Ringraziamenti",
+      "acknowledgements_desc": "Grazie a xortroll per l'aiuto con il progetto uLaunch e per il supporto e i consigli durante lo sviluppo.",
+      "source_code": "Codice sorgente",
+      "source_code_value": "github.com/PoloNX/SwitchU"
+    },
+    "accessibility": {
+      "voice": "Lettura vocale",
+      "voice_desc": "Legge l’elemento selezionato e le azioni disponibili.",
+      "voice_language": "Lingua della voce",
+      "voice_language_desc": "Segue la lingua di sistema o dell’interfaccia.",
+      "speech_rate": "Velocità voce",
+      "speech_rate_desc": "Regola la velocità della lettura.",
+      "words_per_minute": "parole/min",
+      "speak_hints": "Leggi aiuti azione",
+      "speak_hints_desc": "Legge le azioni disponibili dopo l’elemento selezionato.",
+      "repeat_context": "Ripeti sempre posizione",
+      "repeat_context_desc": "Ripete l’area corrente a ogni cambio focus.",
+      "speak_position": "Leggi posizione",
+      "speak_position_desc": "Legge riga, colonna e posizione quando disponibili."
+    }
+  },
+  "userselect": {
+    "title": "Chi sta giocando?"
+  },
+  "game": {
+    "move": "Sposta",
+    "move_prefix": "Sposta: ",
+    "close_title": "Chiudi gioco",
+    "close_prefix": "Chiudi",
+    "close_suffix": "?\nI progressi non salvati andranno persi."
+  },
+  "power": {
+    "title": "Alimentazione",
+    "choose_action": "Scegli un'azione di alimentazione.",
+    "sleep": "Sospendi",
+    "shutdown": "Spegni",
+    "reboot": "Riavvia"
+  },
+  "languages": {
+    "ja-JP": "Giapponese",
+    "en-US": "Inglese (USA)",
+    "fr-FR": "Francese",
+    "de-DE": "Tedesco",
+    "it-IT": "Italiano",
+    "es-ES": "Spagnolo",
+    "zh-CN": "Cinese",
+    "ko-KR": "Coreano",
+    "nl-NL": "Olandese",
+    "pt-PT": "Portoghese",
+    "ru-RU": "Russo",
+    "zh-TW": "Cinese tradizionale",
+    "en-GB": "Inglese (Regno Unito)",
+    "fr-CA": "Francese (Canada)",
+    "es-419": "Spagnolo (America Latina)",
+    "pt-BR": "Portoghese (Brasile)"
+  },
+  "error": {
+    "title": "Impossibile avviare",
+    "gamecard_not_inserted": "La scheda di gioco non è inserita.",
+    "needs_verify": "I dati di gioco devono essere verificati.",
+    "needs_update": "È disponibile un aggiornamento obbligatorio.",
+    "no_contents": "I dati di gioco sono mancanti.",
+    "cannot_launch": "Questo gioco non può essere avviato."
+  },
+  "button": {
+    "ok": "OK",
+    "cancel": "Annulla",
+    "delete": "Elimina",
+    "close": "Close",
+    "replace": "Replace"
+  },
+  "themeshop": {
+    "source": {
+      "builtin": "Integrato",
+      "custom": "Personalizzato",
+      "community": "Community",
+      "options": "Opzioni",
+      "unknown": "Sconosciuto"
+    },
+    "tabs": {
+      "installed": "Installati",
+      "community": "Community",
+      "options": "Opzioni"
+    },
+    "search": {
+      "button": "Cerca",
+      "guide": "Cerca temi",
+      "unavailable": "Tastiera di ricerca non disponibile.",
+      "no_results": "Nessun tema trovato.",
+      "no_results_hint": "Premi X o usa Cerca per cambiare o svuotare il filtro."
+    },
+    "installed": {
+      "title": "Temi installati",
+      "subtitle": "I tuoi temi locali in galleria.",
+      "empty": "Nessun tema installato.",
+      "status": "Stato",
+      "status_active": "Attivo",
+      "status_available": "Disponibile",
+      "sound": "Pacchetto suoni incluso",
+      "sound_none": "Nessuno",
+      "remove_hint": "Questo tema può essere rimosso dalla console.",
+      "builtin_hint": "Questo tema fa parte dell’app.",
+      "apply": "Applica tema",
+      "remove": "Rimuovi tema"
+    },
+    "community": {
+      "title": "Temi della community",
+      "subtitle": "Un catalogo visivo, non una pagina impostazioni.",
+      "counter_loading": "Caricamento",
+      "refresh": "Aggiorna",
+      "refreshing": "Aggiornamento",
+      "loading": "Caricamento catalogo temi...",
+      "catalog_empty": "Nessun tema pubblicato nel catalogo.",
+      "catalog_failed": "Catalogo non caricato. Usa Aggiorna.",
+      "empty_hint": "Aggiungi temi al repository e appariranno qui.",
+      "author_unknown": "Sconosciuto",
+      "version": "Versione",
+      "version_unknown": "Sconosciuta",
+      "manifest": "Manifest",
+      "manifest_missing": "Non indicato",
+      "cover_missing": "Nessuno screenshot indicato per questo tema.",
+      "cover_present": "Sinistra/Destra per gli screenshot, A per schermo intero.",
+      "cover_single": "A apre questo screenshot a schermo intero.",
+      "cover_loading": "Caricamento screenshot del tema...",
+      "cover_unavailable": "Screenshot non caricato. Mostro un segnaposto.",
+      "install": "Installa",
+      "download_apply": "Scarica + applica",
+      "transfer_busy": "Un trasferimento tema è già in corso.",
+      "install_pending": "Installazione non ancora collegata.",
+      "download_apply_pending": "Scarica + applica non ancora collegato.",
+      "selected_missing": "Il tema scelto non è più nel catalogo.",
+      "overwrite_apply_title": "Sostituisci e applica tema",
+      "overwrite_apply_message": "Esiste già un pacchetto con questo ID tema. Sostituirlo con la versione GitHub e applicarlo?",
+      "overwrite_install_title": "Sostituisci tema installato",
+      "overwrite_install_message": "Esiste già un pacchetto con questo ID tema. Sostituirlo con la versione GitHub?"
+    },
+    "transfer": {
+      "prepare_apply": "Preparazione scarica + applica...",
+      "prepare_install": "Preparazione scarica + installa...",
+      "unknown_error": "Errore di trasferimento sconosciuto",
+      "dialog_title": "Download tema",
+      "downloading": "Download tema...",
+      "downloading_file": "Download",
+      "finalize_apply": "Completamento installazione prima dell’applicazione...",
+      "finalize_install": "Completamento installazione...",
+      "installed_applying": "Tema installato. Applicazione...",
+      "installed": "Tema installato.",
+      "installed_applied": "Tema installato e applicato.",
+      "installed_apply_failed": "Tema installato, ma non applicato automaticamente."
+    },
+    "preview": {
+      "loading": "Caricamento screenshot...",
+      "unavailable": "Screenshot non disponibile",
+      "missing": "Nessuno screenshot",
+      "prev": "Prec.",
+      "next": "Succ."
+    },
+    "accessibility": {
+      "fullscreen_preview": "Anteprima a schermo intero",
+      "fullscreen_actions": "B chiude l’anteprima.",
+      "preview_area": "Anteprima",
+      "actions_area": "Azioni",
+      "detail": "Dettaglio",
+      "author": "Autore",
+      "detail_actions": "Sinistra e destra cambiano controllo. A conferma. B torna indietro.",
+      "search_refresh": "Cerca e aggiorna",
+      "search_bar": "Cerca",
+      "header_actions": "Sinistra e destra per scegliere. A conferma. Giù alla griglia.",
+      "search_actions": "A per cercare. Giù alla griglia.",
+      "pagination": "Pagine",
+      "pagination_actions": "Sinistra e destra cambiano pulsante. A cambia pagina. Su alla griglia.",
+      "no_theme": "Nessun tema",
+      "grid_actions": "Croce direzionale per navigare. A apre dettagli. B torna alle schede."
+    }
+  },
+  "hint": {
+    "repeat": "Ripeti",
+    "voice": "Voce",
+    "sort_custom": "Il mio ordine",
+    "sort_alpha": "A-Z",
+    "sort_recent": "Recenti"
+  },
+  "accessibility": {
+    "speech": {
+      "enabled": "Lettura vocale attivata.",
+      "disabled": "Lettura vocale disattivata. Aiuto vocale terminato."
+    },
+    "context": {
+      "dialog": "Dialogo",
+      "profile_selection": "Selezione profilo",
+      "settings": "Impostazioni",
+      "themes": "Temi",
+      "main_menu": "Menu principale",
+      "page": "pagina",
+      "of": "di",
+      "left_sidebar": "Barra laterale sinistra",
+      "right_sidebar": "Barra laterale destra",
+      "user_profiles": "Profili utente"
+    },
+    "roles": {
+      "button": "pulsante",
+      "game": "gioco",
+      "game_card": "scheda di gioco",
+      "slot": "casella",
+      "profile": "profilo",
+      "toggle": "interruttore",
+      "slider": "cursore",
+      "selector": "selettore",
+      "progress": "avanzamento",
+      "info": "informazione",
+      "section": "sezione"
+    },
+    "hints": {
+      "open": "A per aprire.",
+      "open_user_page": "A per aprire la pagina utente.",
+      "grid_empty": "Usa la croce direzionale per passare a un’altra casella.",
+      "game_launchable": "A per avviare. Plus per opzioni. Y per spostare. ZL o ZR per cambiare pagina.",
+      "game_blocked": "A per mostrare il motivo del blocco."
+    },
+    "actions": {
+      "edit_mode": "Croce direzionale per scegliere la nuova posizione. Y per piazzare. B per annullare.",
+      "empty_slot": "Croce direzionale per navigare. ZL o ZR per cambiare pagina.",
+      "game_blocked": "A per mostrare il motivo. Y per spostare. ZL o ZR per cambiare pagina.",
+      "game_launchable": "A per avviare. Plus per opzioni. Y per spostare. ZL o ZR per cambiare pagina.",
+      "settings": "Su e giù per scegliere categoria. A o destra per entrare. B per chiudere.",
+      "themes": "Su e giù per navigare. A per scegliere. B per chiudere.",
+      "dialog": "Sinistra e destra per cambiare scelta. A conferma. B annulla."
+    },
+    "settings": {
+      "tab_prefix": "Scheda",
+      "tab_actions": "A o destra per entrare. Su e giù cambiano scheda. B chiude.",
+      "list_prefix": "Lista",
+      "list_actions": "Su e giù per scegliere. A conferma. B chiude la lista.",
+      "toggle_actions": "A per cambiare. Sinistra torna alle schede.",
+      "slider_actions": "Sinistra o destra per regolare. B torna alle schede.",
+      "selector_actions": "A o destra apre la lista. B torna alle schede.",
+      "action_actions": "A esegue l’azione. B torna alle schede."
+    },
+    "value": {
+      "label": "Valore",
+      "percent": "per cento"
+    },
+    "position": {
+      "row": "riga",
+      "column": "colonna"
+    },
+    "move_mode": {
+      "enter": "Spostamento gioco: ",
+      "placed": "Gioco spostato: ",
+      "cancelled": "Spostamento annullato: "
+    },
+    "grid": {
+      "empty_slot": "Casella vuota"
+    },
+    "user_profile": "Profilo utente"
+  },
+  "tutorial": {
+    "accessibility": {
+      "title": "Lettura vocale",
+      "body": "La lettura vocale è disponibile in questo menu. Può leggere l’elemento selezionato e le azioni disponibili.",
+      "objective": "Premi X per attivare la lettura vocale per dopo. Premi A per continuare senza.",
+      "enabled_announcement": "Lettura vocale attivata per dopo. Premi A per continuare.",
+      "already_enabled_announcement": "La lettura vocale è già attiva per dopo.",
+      "disabled_announcement": "Lettura vocale disattivata. Suoni animalese attivi.",
+      "text_actions": "A per continuare. B per saltare."
+    },
+    "accessibility_settings": {
+      "title": "Impostazioni accessibilità",
+      "body": "Le opzioni di accessibilità sono in Impostazioni, poi Accessibilità. Puoi regolare velocità, aiuti, posizione e dettagli."
+    },
+    "welcome": {
+      "title": "Benvenuto in SwitchU",
+      "body": "Questo breve tutorial mostra i controlli principali."
+    },
+    "navigation": {
+      "title": "Navigazione",
+      "body": "Usa la croce direzionale o lo stick sinistro per spostare il focus.",
+      "objective": "Sposta il focus su un altro elemento."
+    },
+    "cursor": {
+      "title": "Focus",
+      "body": "Il bordo luminoso mostra l’elemento selezionato."
+    },
+    "themes": {
+      "title": "Temi",
+      "body": "I temi cambiano colori, immagini e suoni. Apri Temi dalla barra laterale per installare o applicare stili."
+    },
+    "support": {
+      "title": "Aiuto",
+      "body": "In basso a sinistra trovi i tasti utili per la schermata attuale."
+    },
+    "confirm": {
+      "title": "Fatto",
+      "body": "Sei pronto.",
+      "objective": "Premi A per confermare questo passo."
+    },
+    "hints": {
+      "enable_voice": "Attiva voce",
+      "disable_voice": "Disattiva voce",
+      "voice_enabled": "Voce attiva",
+      "continue": "Continua",
+      "reveal": "Mostra",
+      "skip_step": "Salta passo",
+      "skip_all": "Salta tutto",
+      "test": "Test"
+    }
+  },
+  "text_entry": {
+    "erase": "Cancella",
+    "full": "Lunghezza massima raggiunta",
+    "hint": "A: digita   X: cancella   Y: maiuscole   L/R: simboli   Plus: conferma   B: annulla",
+    "letters": "ABC",
+    "opened": "Tastiera a schermo. Croce direzionale per scegliere un tasto, A per digitare, X per cancellare, Plus per confermare, B per annullare.",
+    "shift": "Maiuscole",
+    "space": "Spazio",
+    "symbols": "?12#"
+  },
+  "quicksettings": {
+    "title": "Impostazioni rapide",
+    "close_hint": "[B] Chiudi",
+    "battery": "BATTERIA",
+    "charging": "⚡ In carica",
+    "discharging": "Scaricamento",
+    "hardware_temp": "TEMPERATURA",
+    "temp_optimal": "Ottimale",
+    "temp_warm": "Caldo",
+    "brightness": "☀ Luminosità",
+    "bgm_volume": "♫ Volume musica",
+    "sfx_volume": "♪ Effetti sonori",
+    "airplane_mode": "✈ Modalità aereo",
+    "wifi": "Wi-Fi",
+    "on": "ON",
+    "off": "OFF",
+    "power_options": "OPZIONI DI ENERGIA",
+    "sleep": "Sospendi",
+    "reboot": "Riavvia",
+    "power_off": "Spegni",
+    "hint_adjust": "Regola",
+    "hint_shortcut": "Impostazioni rapide"
+  }
+}

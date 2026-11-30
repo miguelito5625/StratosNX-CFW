@@ -1,0 +1,107 @@
+#pragma once
+
+#include "core/AppLayoutMode.hpp"
+
+#include <nxui/core/Animation.hpp>
+#include <nxui/core/ThreadPool.hpp>
+#include <nxui/core/Texture.hpp>
+#include <nxui/widgets/Widget.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <optional>
+#include <vector>
+
+class SteamGridDbBackdrop final : public nxui::Widget {
+public:
+    SteamGridDbBackdrop(nxui::GpuDevice& gpu, nxui::Renderer& renderer,
+                        nxui::ThreadPool* threadPool);
+
+    void setEnabled(bool enabled);
+    // Drops every artwork cache (uploaded sets, decoded images and the list of
+    // titles known to have none) so the next showTitle() re-reads the card.
+    // Needed whenever SteamGridDB settings change what is available.
+    void invalidateArtworkCaches();
+    void setLayoutMode(AppLayoutMode mode) { m_layoutMode = mode; }
+    // Screen-space band the logo is centred in (single-row mode only).
+    void setLogoArea(const nxui::Rect& area) { m_logoArea = area; }
+    void setPreloadTitles(std::vector<std::uint64_t> titleIds);
+    void showTitle(std::uint64_t titleId, bool forceReload = false);
+
+protected:
+    void onUpdate(float dt) override;
+    void onRender(nxui::Renderer& renderer) override;
+
+private:
+    struct ArtworkSet {
+        nxui::Texture hero;
+        nxui::Texture logo;
+        std::uint64_t titleId = 0;
+        bool hasHero = false;
+        bool hasLogo = false;
+    };
+
+    struct DecodedImage {
+        std::vector<std::uint8_t> rgba;
+        int width = 0;
+        int height = 0;
+    };
+
+    struct DecodedArtwork {
+        DecodedImage hero;
+        DecodedImage logo;
+        std::uint64_t titleId = 0;
+        std::uint64_t generation = 0;
+        long decodeMilliseconds = 0;
+    };
+
+    struct DecodeState {
+        DecodedArtwork artwork;
+        std::atomic<bool> cancelled{false};
+    };
+
+    struct PendingDecode {
+        std::shared_ptr<DecodeState> state;
+        std::future<void> future;
+    };
+
+    static DecodedImage decodeImage(const std::string& path, int outputWidth,
+                                    int outputHeight, bool fill);
+    static nxui::Rect fillRect(const nxui::Texture& texture, const nxui::Rect& area);
+    static nxui::Rect containRect(const nxui::Texture& texture, const nxui::Rect& area);
+    void drawSet(nxui::Renderer& renderer, const ArtworkSet& set, float alpha) const;
+    void startPendingDecode(std::uint64_t titleId);
+    void beginCrossfade(int nextSet, std::uint64_t titleId);
+    bool hasGpuArtwork(std::uint64_t titleId) const;
+    void releaseArtwork();
+
+    nxui::GpuDevice& m_gpu;
+    nxui::Renderer& m_renderer;
+    nxui::ThreadPool* m_threadPool = nullptr;
+    std::array<ArtworkSet, 2> m_sets;
+    int m_current = 0;
+    bool m_enabled = true;
+    std::uint64_t m_requestedTitleId = 0;
+    std::uint64_t m_requestGeneration = 0;
+    std::uint64_t m_appliedGeneration = 0;
+    float m_decodeDebounce = 0.f;
+    std::optional<PendingDecode> m_pendingDecode;
+    std::optional<DecodedArtwork> m_readyArtwork;
+    std::vector<std::uint64_t> m_preloadTitleIds;
+    std::vector<std::uint64_t> m_missingArtworkTitleIds;
+    std::vector<DecodedArtwork> m_decodedCache;
+    int m_uploadStage = 0;
+    bool m_waitForGpuBeforeUpload = false;
+    AppLayoutMode m_layoutMode = AppLayoutMode::Grid;
+    // Band the logo is centred in while single-row mode is active. The app
+    // raises it above the folder title bubble when a folder is open.
+    nxui::Rect m_logoArea{370.f, 149.f, 540.f, 150.f};
+    bool m_showPreviousDuringCrossfade = false;
+    nxui::AnimatedFloat m_fade{1.f};
+    nxui::AnimatedFloat m_artworkOpacity{1.f};
+    static constexpr std::size_t kDecodedCacheLimit = 2;
+    static constexpr std::size_t kMissingCacheLimit = 64;
+};

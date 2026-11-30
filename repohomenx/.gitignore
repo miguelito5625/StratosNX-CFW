@@ -1,0 +1,25 @@
+# Build outputs
+build_switch/
+*.elf
+*.nro
+*.nacp
+*.nsp
+*.zip
+*.log
+sd_out/
+dist/
+build/
+build_nro/
+.vscode/
+.xmake/
+.DS_Store
+Thumbs.db
+compile_commands.json
+
+# Keep the local ulaunch checkout out of this repository.
+/ulaunch/
+
+# downloaded by CI (Sphaira release)
+romfs/bin/sphaira.nro
+projects/menu/src/generated/
+*.ovl

@@ -1,0 +1,76 @@
+#pragma once
+#include "core/GridModel.hpp"
+#include "launcher/IconStreamer.hpp"
+#include <nxui/core/Texture.hpp>
+#include <nxui/core/GpuDevice.hpp>
+#include <nxui/core/Renderer.hpp>
+#include <nxui/core/ThreadPool.hpp>
+#include <vector>
+#include <string>
+#include <future>
+#include <cstdint>
+#include <functional>
+#include <exception>
+#include <memory>
+
+struct PendingApp {
+    std::string         id;
+    std::string         title;
+    std::string         englishTitle;
+    uint64_t            titleId = 0;
+    uint32_t            viewFlags = 0;
+    bool                userRequired = true;
+    bool                startupUserKnown = true;
+    uint8_t             startupUserAccount = 1;
+    uint8_t             startupUserAccountOption = 0;
+    std::vector<uint8_t> iconData;
+    GridEntryKind        kind = GridEntryKind::Application;
+    std::uint32_t        folderId = 0;
+    int                  folderPreviewCount = 0;
+    int                  folderColorIndex = 0;
+    std::uint64_t        folderCoverTitleId = 0;
+    std::uint32_t        widgetId = 0;
+    switchu::widgets::WidgetType widgetType = switchu::widgets::WidgetType::Clock;
+    int                  widgetColumns = 1;
+    int                  widgetRows = 1;
+    std::string          widgetAssetRef;
+};
+
+class AppListLoader {
+public:
+    using PendingTransform = std::function<void(std::vector<PendingApp>&)>;
+    static std::vector<uint8_t> loadIconData(uint64_t titleId);
+
+    // Streaming path: fetch apps and hand compressed icon data to the streamer.
+    void load(GridModel& model, IconStreamer& streamer);
+
+    void startAsync(nxui::ThreadPool& pool);
+
+    bool isReady() const;
+
+    bool finalize(GridModel& model, IconStreamer& streamer);
+
+    void setPendingTransform(PendingTransform transform) {
+        m_pendingTransform = std::move(transform);
+    }
+    void setPrefetchIcons(bool enabled) { m_prefetchIcons = enabled; }
+    // Prefetched JPEGs kept for the first `count` apps only (< 0: all). The
+    // others are read again when their page comes into view, as without
+    // prefetch: a few hundred games' icons otherwise stayed in the heap.
+    void setPrefetchIconLimit(int count) { m_prefetchIconLimit = count; }
+
+private:
+    static void fetchApps(std::vector<PendingApp>& output, bool prefetchIcons);
+
+    struct AsyncLoadState {
+        std::vector<PendingApp> pending;
+        std::exception_ptr error;
+    };
+
+    std::future<void>       m_future;
+    std::vector<PendingApp> m_pending;
+    std::shared_ptr<AsyncLoadState> m_asyncState;
+    PendingTransform        m_pendingTransform;
+    bool                    m_prefetchIcons = true;
+    int                     m_prefetchIconLimit = -1;
+};

@@ -1,0 +1,3635 @@
+#include <switchu/lock_password.hpp>
+#include <switchu/lock_picture.hpp>
+#include "WiiUMenuApp.hpp"
+#include "FontChoice.hpp"
+#include "themeshop/ThemePackageInstaller.hpp"
+#include "themeshop/ThemeHttp.hpp"
+#include "widgets/GlossyIcon.hpp"
+#include "DebugLog.hpp"
+#include "news/NewsStore.hpp"
+#include "friends/FriendStore.hpp"
+#include "homebrew/HomebrewStore.hpp"
+#include <cstdio>
+#include <cstring>
+#include <thread>
+#include <ctime>
+
+#include <nxui/core/I18n.hpp>
+#include <nxui/widgets/GlassPanel.hpp>
+#include <switchu/control_cache.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fmt/format.h>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <system_error>
+#include <utility>
+
+namespace {
+
+bool removeDirectoryRecursive(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    return !ec;
+}
+
+bool pathExists(const std::string& path) {
+    if (path.empty())
+        return false;
+
+    std::error_code ec;
+    return std::filesystem::exists(path, ec);
+}
+
+std::string joinPath(const std::string& base, const std::string& name) {
+    if (base.empty())
+        return name;
+    if (name.empty())
+        return base;
+    if (base.back() == '/')
+        return base + name;
+    return base + "/" + name;
+}
+
+bool isAbsoluteThemePath(const std::string& path) {
+    return (!path.empty() && path.front() == '/') || (path.find(":/") != std::string::npos);
+}
+
+std::string trimSlashes(std::string path) {
+    while (!path.empty() && path.front() == '/')
+        path.erase(path.begin());
+    while (!path.empty() && path.back() == '/')
+        path.pop_back();
+    return path;
+}
+
+bool readJsonString(const nlohmann::json& obj, const char* key, std::string& out) {
+    auto it = obj.find(key);
+    if (it == obj.end() || !it->is_string())
+        return false;
+    out = it->get<std::string>();
+    return !out.empty();
+}
+
+std::string installedThemePreviewPath(const ThemePreset& preset) {
+    if (preset.installPath.empty())
+        return {};
+
+    auto resolveLocal = [&](const std::string& raw) -> std::string {
+        if (raw.empty() || raw.rfind("http://", 0) == 0 || raw.rfind("https://", 0) == 0)
+            return {};
+        std::string path = isAbsoluteThemePath(raw) ? raw : joinPath(preset.installPath, trimSlashes(raw));
+        return pathExists(path) ? path : std::string();
+    };
+
+    nlohmann::json manifest;
+    std::ifstream input(joinPath(preset.installPath, "theme.json"));
+    if (input) {
+        try {
+            input >> manifest;
+        } catch (...) {
+            manifest = nlohmann::json{};
+        }
+    }
+
+    if (manifest.is_object()) {
+        std::string raw;
+        if ((readJsonString(manifest, "cover", raw)
+             || readJsonString(manifest, "screenshot", raw)
+             || readJsonString(manifest, "thumbnail", raw))) {
+            std::string path = resolveLocal(raw);
+            if (!path.empty())
+                return path;
+        }
+
+        auto previewIt = manifest.find("preview");
+        if (previewIt != manifest.end() && previewIt->is_object()) {
+            raw.clear();
+            if ((readJsonString(*previewIt, "cover", raw)
+                 || readJsonString(*previewIt, "screenshot", raw)
+                 || readJsonString(*previewIt, "thumbnail", raw))) {
+                std::string path = resolveLocal(raw);
+                if (!path.empty())
+                    return path;
+            }
+
+            auto screenshotsIt = previewIt->find("screenshots");
+            if (screenshotsIt != previewIt->end() && screenshotsIt->is_array()) {
+                for (const auto& value : *screenshotsIt) {
+                    if (!value.is_string())
+                        continue;
+                    std::string path = resolveLocal(value.get<std::string>());
+                    if (!path.empty())
+                        return path;
+                }
+            }
+        }
+
+        auto screenshotsIt = manifest.find("screenshots");
+        if (screenshotsIt != manifest.end() && screenshotsIt->is_array()) {
+            for (const auto& value : *screenshotsIt) {
+                if (!value.is_string())
+                    continue;
+                std::string path = resolveLocal(value.get<std::string>());
+                if (!path.empty())
+                    return path;
+            }
+        }
+    }
+
+    static constexpr const char* kFallbacks[] = {
+        "preview/cover.png",
+        "preview/screenshot.png",
+        "preview/cover.jpg",
+        "preview/screenshot.jpg",
+        "screenshots/cover.png",
+        "screenshots/screenshot.png",
+        "cover.png",
+        "screenshot.png",
+    };
+    for (const char* fallback : kFallbacks) {
+        std::string path = joinPath(preset.installPath, fallback);
+        if (pathExists(path))
+            return path;
+    }
+
+    return {};
+}
+
+const char* safeLogPath(const std::string& path) {
+    return path.empty() ? "<empty>" : path.c_str();
+}
+
+const char* themeSourceName(ThemePresetSource source) {
+    switch (source) {
+        case ThemePresetSource::BuiltIn: return "builtin";
+        case ThemePresetSource::UserPreset: return "user";
+        case ThemePresetSource::InstalledPackage: return "package";
+        default: return "unknown";
+    }
+}
+
+WaraWaraBackground::Layout toBackgroundLayout(ThemeBackgroundLayout layout) {
+    switch (layout) {
+        case ThemeBackgroundLayout::Grid:
+            return WaraWaraBackground::Layout::Grid;
+        case ThemeBackgroundLayout::Floating:
+        default:
+            return WaraWaraBackground::Layout::Floating;
+    }
+}
+
+WaraWaraBackground::ShapeSet toBackgroundShapeSet(ThemeBackgroundShapeSet shapeSet) {
+    switch (shapeSet) {
+        case ThemeBackgroundShapeSet::Circle:
+            return WaraWaraBackground::ShapeSet::Circle;
+        case ThemeBackgroundShapeSet::Triangle:
+            return WaraWaraBackground::ShapeSet::Triangle;
+        case ThemeBackgroundShapeSet::Square:
+            return WaraWaraBackground::ShapeSet::Square;
+        case ThemeBackgroundShapeSet::Diamond:
+            return WaraWaraBackground::ShapeSet::Diamond;
+        case ThemeBackgroundShapeSet::Hexagon:
+            return WaraWaraBackground::ShapeSet::Hexagon;
+        case ThemeBackgroundShapeSet::Mixed:
+        default:
+            return WaraWaraBackground::ShapeSet::Mixed;
+    }
+}
+
+WaraWaraBackground::Symmetry toBackgroundSymmetry(ThemeBackgroundSymmetry symmetry) {
+    switch (symmetry) {
+        case ThemeBackgroundSymmetry::MirrorX:
+            return WaraWaraBackground::Symmetry::MirrorHorizontal;
+        case ThemeBackgroundSymmetry::MirrorY:
+            return WaraWaraBackground::Symmetry::MirrorVertical;
+        case ThemeBackgroundSymmetry::Quad:
+            return WaraWaraBackground::Symmetry::Quad;
+        case ThemeBackgroundSymmetry::None:
+        default:
+            return WaraWaraBackground::Symmetry::None;
+    }
+}
+
+std::string sourceLabel(ThemePresetSource source) {
+    auto& i18n = nxui::I18n::instance();
+    switch (source) {
+        case ThemePresetSource::BuiltIn:
+            return i18n.tr("themeshop.source.builtin", "Built-in");
+        case ThemePresetSource::UserPreset:
+            return i18n.tr("themeshop.source.custom", "Custom");
+        case ThemePresetSource::InstalledPackage:
+            return i18n.tr("themeshop.source.community", "Community");
+    }
+
+    return i18n.tr("themeshop.source.unknown", "Unknown");
+}
+
+std::string defaultThemeRef() {
+    return "builtin:Default Light";
+}
+
+} // namespace
+
+void WiiUMenuApp::createSettings() {
+    if (m_settings) return;
+
+    m_settings = std::make_shared<SettingsScreen>();
+    if (m_overlayLayer) {
+        m_overlayLayer->addChild(m_settings);
+    }
+    m_settings->setFont(&m_fontNormal);
+    m_settings->setSmallFont(&m_fontSmall);
+    m_settings->setTheme(&m_theme);
+    m_settings->setInstantCursorMotion(m_config.cursorMotionMode == 1);
+    m_settings->setWireframeState(m_showWireframe);
+    m_settings->setGridLayoutState(m_config.gridColumns, m_config.gridRows);
+    m_settings->setUiLanguageOverride(m_config.uiLanguageOverride);
+    m_settings->setClockUse12HourState(m_config.clockUse12Hour);
+    m_settings->setAccessibilityEnabledState(m_config.accessibilityEnabled);
+    m_settings->setAccessibilitySpeechState(m_config.accessibilitySpeakHints,
+                                            m_config.accessibilitySpeakContextEveryFocus,
+                                            m_config.accessibilitySpeakPosition,
+                                            m_config.accessibilitySpeechRate);
+    m_settings->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                  m_config.accessibilitySpeakPosition);
+    m_settings->setSteamGridDbState(m_config.steamGridDbEnabled,
+                                    !m_config.steamGridDbApiKey.empty(),
+                                    m_config.steamGridDbShowInGrid,
+                                    m_config.steamGridDbShowInDynamicLine,
+                                    m_config.steamGridDbShowInFolders);
+
+    m_settings->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+    m_settings->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+    m_settings->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_settings->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_settings->onAccessibilityStructuredAnnouncement([this](const std::string& context,
+                                                             const std::string& position,
+                                                             const std::string& summary,
+                                                             bool forceRepeat,
+                                                             bool forceContext) {
+        m_accessibility.announceStructuredFocus(context, position, summary, forceRepeat, forceContext);
+    });
+    m_settings->onToggleSfx([this](bool on) {
+        m_audio.playSfx(on ? Sfx::ThemeToggle : Sfx::ToggleOff);
+    });
+    m_settings->onSliderSfx([this](bool up) {
+        m_audio.playSfx(up ? Sfx::SliderUp : Sfx::SliderDown);
+    });
+    m_settings->onWireframeChange([this](bool enabled) {
+        m_showWireframe = enabled;
+        app().renderer().setBoxWireframeEnabled(enabled);
+    });
+    m_settings->onGridColumnsChange([this](int cols) {
+        cols = std::clamp(cols, 1, 8);
+        if (m_config.gridColumns == cols)
+            return;
+        m_config.gridColumns = cols;
+        reflowHomeGrid();
+    });
+    m_settings->onGridRowsChange([this](int rows) {
+        rows = std::clamp(rows, 1, 5);
+        if (m_config.gridRows == rows)
+            return;
+        m_config.gridRows = rows;
+        reflowHomeGrid();
+    });
+    m_settings->onUiLanguageChange([this](const std::string& tag) {
+        m_config.uiLanguageOverride = tag;
+        if (m_settings) m_settings->setUiLanguageOverride(tag);
+        applyUiLanguage();
+        app().gpu().waitIdle();
+        m_fontNormal.clearCache();
+        m_fontSmall.clearCache();
+#ifdef NXUI_BACKEND_DEKO3D
+        app().renderer().reclaimReleasedTextureSlotsAfterIdle();
+#endif
+        m_settingsNeedRefresh = true;
+    });
+    m_settings->onClockUse12HourChange([this](bool enabled) {
+        if (m_config.clockUse12Hour == enabled)
+            return;
+        m_config.clockUse12Hour = enabled;
+        if (m_clock)
+            m_clock->setUse12HourClock(enabled);
+    });
+    m_settings->onAccessibilityEnabledChange([this](bool enabled) {
+        if (m_config.accessibilityEnabled == enabled)
+            return;
+        m_config.accessibilityEnabled = enabled;
+        if (m_settings)
+            m_settings->setAccessibilityVoiceEnabled(enabled);
+        if (m_themeShop)
+            m_themeShop->setAccessibilityVoiceEnabled(enabled);
+        if (m_gameOptions)
+            m_gameOptions->setAccessibilityVoiceEnabled(enabled);
+        if (m_folderOptions)
+            m_folderOptions->setAccessibilityVoiceEnabled(enabled);
+        if (enabled) {
+            m_accessibility.setEnabled(true);
+            // Startup skips espeak init when voice guidance is off, so bring it
+            // up on first enable.
+            if (!m_accessibilityReady)
+                m_accessibilityReady = m_accessibility.initializeConfigured(
+                    SD_ASSETS, nxui::I18n::instance().activeLanguageTag(),
+                    m_config.accessibilitySpeechRate);
+            m_accessibility.announce(nxui::I18n::instance().tr(
+                "accessibility.speech.enabled",
+                "Voice guidance enabled."));
+        } else {
+            m_accessibility.announceAndDisable(nxui::I18n::instance().tr(
+                "accessibility.speech.disabled",
+                "Voice guidance disabled."));
+        }
+    });
+    m_settings->onAccessibilitySpeakHintsChange([this](bool enabled) {
+        m_config.accessibilitySpeakHints = enabled;
+        m_accessibility.setSpeakHints(enabled);
+        if (m_settings)
+            m_settings->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                          m_config.accessibilitySpeakPosition);
+        if (m_themeShop)
+            m_themeShop->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                           m_config.accessibilitySpeakPosition);
+        if (m_gameOptions)
+            m_gameOptions->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                              m_config.accessibilitySpeakPosition);
+        if (m_folderOptions)
+            m_folderOptions->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                                m_config.accessibilitySpeakPosition);
+        if (m_dialog)
+            m_dialog->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                        m_config.accessibilitySpeakPosition);
+        if (m_userSelect)
+            m_userSelect->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                            m_config.accessibilitySpeakPosition);
+    });
+    m_settings->onAccessibilitySpeakContextEveryFocusChange([this](bool enabled) {
+        m_config.accessibilitySpeakContextEveryFocus = enabled;
+        m_accessibility.setSpeakContextEveryFocus(enabled);
+    });
+    m_settings->onAccessibilitySpeakPositionChange([this](bool enabled) {
+        m_config.accessibilitySpeakPosition = enabled;
+        if (m_settings)
+            m_settings->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                          m_config.accessibilitySpeakPosition);
+        if (m_themeShop)
+            m_themeShop->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                           m_config.accessibilitySpeakPosition);
+        if (m_gameOptions)
+            m_gameOptions->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                              m_config.accessibilitySpeakPosition);
+        if (m_folderOptions)
+            m_folderOptions->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                                m_config.accessibilitySpeakPosition);
+        if (m_dialog)
+            m_dialog->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                        m_config.accessibilitySpeakPosition);
+        if (m_userSelect)
+            m_userSelect->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                            m_config.accessibilitySpeakPosition);
+    });
+    m_settings->onAccessibilitySpeechRateChange([this](int rate) {
+        m_config.accessibilitySpeechRate = std::clamp(rate, 120, 320);
+        m_accessibility.setSpeechRate(m_config.accessibilitySpeechRate);
+    });
+    m_settings->onNetConnect([this]() {
+        m_pendingNetConnect = true;
+        m_settings->hide();
+        m_navigator.resetToHome();
+    });
+    m_settings->onSteamGridDbEnabledChange([this](bool enabled) {
+        m_config.steamGridDbEnabled = enabled;
+        if (m_steamGridDbBackdrop) {
+            m_steamGridDbBackdrop->invalidateArtworkCaches();
+            m_steamGridDbBackdrop->setEnabled(enabled && steamGridDbArtworkAllowedHere());
+            if (enabled) showFocusedSteamGridDbArtwork(true);
+            else m_steamGridDbBackdrop->showTitle(0, true);
+        }
+    });
+    m_settings->onSteamGridDbViewFlagsChange([this](bool grid, bool line, bool folders) {
+        m_config.steamGridDbShowInGrid = grid;
+        m_config.steamGridDbShowInDynamicLine = line;
+        m_config.steamGridDbShowInFolders = folders;
+        m_config.save();
+        if (m_steamGridDbBackdrop) {
+            // The focused title may already have been classified as "no
+            // artwork" or kept a stale set from before the toggle; drop both so
+            // the hero comes back instead of staying blank.
+            m_steamGridDbBackdrop->invalidateArtworkCaches();
+            m_steamGridDbBackdrop->setEnabled(m_config.steamGridDbEnabled
+                                              && steamGridDbArtworkAllowedHere());
+        }
+        showFocusedSteamGridDbArtwork(true);
+    });
+    m_settings->onSteamGridDbApiKeyRequest([this]() {
+        editSteamGridDbApiKey();
+    });
+    m_settings->onSteamGridDbScrapeRequest([this]() {
+        startSteamGridDbScrape();
+    });
+#ifdef SWITCHU_MENU
+    // HomeNX's own pairing instead of Nintendo's Change Grip/Order screen.
+    m_settings->onControllerPairing([this]() { pairController(); });
+    m_settings->onControllerRemapping([this]() {
+        if (m_settings) m_settings->hide();
+        m_navigator.resetToHome();
+        leaveThen([this]() { m_launcher.launchControllerRemapping(); });
+    });
+#else
+    // HomeNX .nro: the system screens open on top and return to this menu.
+    auto blocking = [this](void (AppletLauncher::*open)()) {
+        return [this, open]() {
+            const bool resume = m_audio.isPlaying();
+            if (resume) m_audio.pause();
+            (m_launcher.*open)();
+            if (resume) m_audio.play();
+        };
+    };
+    m_settings->onControllerPairing(blocking(&AppletLauncher::launchControllerPairing));
+    m_settings->onControllerRemapping(blocking(&AppletLauncher::launchControllerRemapping));
+#endif
+    m_settings->onFindControllers([this]() { m_launcher.findControllers(); });
+    {
+        auto& i18n = nxui::I18n::instance();
+        const auto order = sidebarOrder();
+        // Names by button id (SidebarManager::kButton*).
+        m_settings->setSidebarOrderState(std::vector<int>(order.begin(), order.end()), {
+            "Sphaira", i18n.tr("sidebar.discord", "Discord"),
+            i18n.tr("sidebar.controllers", "Controllers"), i18n.tr("sidebar.sleep", "Sleep"),
+            i18n.tr("sidebar.theme_shop", "Theme Shop"), i18n.tr("sidebar.settings", "Settings"),
+            i18n.tr("sidebar.eshop", "Nintendo eShop"), i18n.tr("sidebar.news", "News"),
+            i18n.tr("sidebar.custom", "Custom button"), i18n.tr("sidebar.social", "Social"),
+            "Nextendo", i18n.tr("sidebar.music", "Music"), i18n.tr("sidebar.storage", "Storage"),
+            i18n.tr("sidebar.mii_maker", "Mii Maker"), i18n.tr("sidebar.toggle", "HomeNX Toggle"), i18n.tr("sidebar.hekate", "Reboot to Hekate"),
+            i18n.tr("sidebar.updater", "Homebrew Manager"), i18n.tr("sidebar.none", "None"), // (None: kButtonNone, last)
+        });
+    }
+    m_settings->onSidebarOrderChange([this](std::vector<int> order) {
+        m_config.sidebarOrder = std::move(order);
+        m_config.save();
+        rebuildSidebar(); // at once, not after a restart
+    });
+    m_settings->setShoulderState(m_config.lButton, m_config.rButton);
+    m_settings->onShoulderChange([this](int l, int r) {
+        m_config.lButton = l;
+        m_config.rButton = r;
+        m_config.save();
+    });
+    m_settings->onCustomButtonApp([this]() { openCustomButtonAppPicker(); });
+    m_settings->onCustomButtonIcon([this]() { openCustomButtonIconPicker(); });
+    m_settings->onNextendoApp([this]() { openNextendoAppPicker(); });
+    m_settings->onHomePages([this]() { openHomePagesPicker(); });
+    m_settings->onDiagnostics([this]() { showDiagnostics(); });
+    m_settings->onFontsChange([this]() { m_fontsChanged = true; });
+    m_settings->onPointerModeChange([this](int mode) {
+        app().input().setPointerMode(static_cast<nxui::Input::PointerMode>(mode));
+    });
+    m_settings->onLockPicture([this]() { openLockPicturePicker(); });
+    m_settings->onLockPassword([this]() {
+        if (!lockScreenOn()) std::ofstream("sdmc:/config/SwitchU/lock_screen") << "1"; // a password needs the lock screen
+        showLockScreen(false, true);
+    });
+#ifdef SWITCHU_MENU // (the app list is HOME's)
+    m_settings->onRescanApps([this]() {
+        refreshAppList();
+        if (!m_dialog) return;
+        m_dialog->show("Look for new software", "Done: everything installed is on HOME now.",
+                       {{nxui::I18n::instance().tr("button.ok", "OK"), [] {}, true}}, 0, {});
+        focusManager().setFocus(m_dialog.get());
+    });
+#endif
+    m_settings->onLockPasswordOff([this]() {
+        const bool had = switchu::lockpw::isSet();
+        switchu::lockpw::save(std::string());
+        if (!m_dialog) return;
+        m_dialog->show("Lock screen password", had ? "The lock screen has no password now." : "There's no password.",
+                       {{nxui::I18n::instance().tr("button.ok", "OK"), [] {}, true}}, 0, {});
+        focusManager().setFocus(m_dialog.get());
+    });
+    m_settings->onReturnTimings([this]() { openReturnTimings(); });
+    m_settings->setGlassEffectsState(m_config.glassEffects);
+    m_settings->onGlassEffectsChange([this](bool on) {
+        m_config.glassEffects = on;
+        m_config.save();
+        nxui::GlassPanel::setPerformanceMode(!on);
+    });
+#ifdef SWITCHU_MENU
+    m_settings->onHomeNXUpdateCheck([this]() { checkHomeNXUpdate(); });
+    m_settings->onHomeNXTurnOff([this]() { confirmTurnOffHomeNX(); });
+#endif
+    m_settings->onControllerTest([this]() {
+        if (!m_controllerTest) return;
+        m_navigator.navigate(switchu::navigation::Route::ControllerTest);
+        m_controllerTest->show();
+        focusManager().setFocus(m_controllerTest.get());
+        m_audio.playSfx(Sfx::ModalShow);
+    });
+    m_settings->onSoftwareDelete([this](uint64_t titleId, const std::string& title) {
+        startSoftwareDeletion(titleId, title, false);
+    });
+    m_settings->onSleepRequest([this]() {
+        if (m_settings) m_settings->hide();
+        m_launcher.enterSleep();
+    });
+    m_settings->onShutdownRequest([this]() {
+        if (m_settings) m_settings->hide();
+        m_launcher.shutdown();
+    });
+    m_settings->onRebootRequest([this]() {
+        if (m_settings) m_settings->hide();
+        m_launcher.reboot();
+    });
+    m_settings->onDialogRequest([this](const std::string& title,
+                                       const std::string& msg,
+                                       std::vector<SettingsScreen::DialogButtonDef> buttons) {
+        if (!m_dialog) return;
+        std::vector<OverlayDialog::ButtonDef> dlgButtons;
+        bool preserveReturnFocus = (m_dialog && m_dialog->isActive() && focusManager().current() == m_dialog.get() && m_dialogReturnFocus != nullptr);
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            auto cb = buttons[i].onPress;
+            bool isLast = (i == buttons.size() - 1);
+            if (buttons.size() == 1) {
+                dlgButtons.push_back({buttons[i].label, [this, cb]() {
+                    m_audio.playSfx(Sfx::ConfirmPositive);
+                    m_dialog->hide();
+                    if (cb) cb();
+                }, true});
+            } else if (isLast) {
+                dlgButtons.push_back({buttons[i].label, [cb]() { if (cb) cb(); }, true});
+            } else {
+                dlgButtons.push_back({buttons[i].label, [this, cb]() {
+                    m_audio.playSfx(Sfx::ConfirmPositive);
+                    m_dialog->hide();
+                    if (cb) cb();
+                }, true});
+            }
+        }
+        if (!preserveReturnFocus)
+            m_dialogReturnFocus = focusManager().current();
+        m_dialog->show(title, msg, std::move(dlgButtons));
+        focusManager().setFocus(m_dialog.get());
+    });
+    m_settings->onDateTimeEditorRequest(
+        [this](const TabbedOverlayScreen::DateTimeEditorValue& initial,
+               TabbedOverlayScreen::DateTimeCommitCb onCommit) {
+            if (!m_dialog) return;
+            m_dialogReturnFocus = m_settings.get();
+            OverlayDialog::DateTimeValue dialogValue;
+            dialogValue.year = initial.year;
+            dialogValue.month = initial.month;
+            dialogValue.day = initial.day;
+            dialogValue.hour = initial.hour;
+            dialogValue.minute = initial.minute;
+            m_dialog->showDateTimeEditor(
+                dialogValue,
+                [this, onCommit = std::move(onCommit)](
+                    const OverlayDialog::DateTimeValue& value) mutable {
+                    TabbedOverlayScreen::DateTimeEditorValue committed;
+                    committed.year = value.year;
+                    committed.month = value.month;
+                    committed.day = value.day;
+                    committed.hour = value.hour;
+                    committed.minute = value.minute;
+                    const bool saved = !onCommit || onCommit(committed);
+                    if (saved)
+                        m_clockService.invalidate();
+                    return saved;
+                });
+            focusManager().setFocus(m_dialog.get());
+        });
+    m_settings->onClosed([this]() {
+        m_navigator.routeDidClose(switchu::navigation::Route::Settings);
+        if (m_configSaveFuture.valid())
+            m_configSaveFuture.wait();
+        m_configSaveFuture = m_threadPool.submit([cfg = m_config]() {
+            cfg.save();
+        });
+        DebugLog::log("[config] save queued");
+        // SteamGridDB toggles / scans may have changed what artwork exists while
+        // the overlay owned focus; re-evaluate the hero once the menu is back.
+        showFocusedSteamGridDbArtwork(true);
+        if (isCurrentFocusableWidget(m_sidebar.settingsButton())) {
+            m_suppressNextNavigateSfx = true;
+            focusManager().setFocus(m_sidebar.settingsButton());
+        }
+    });
+
+}
+
+void WiiUMenuApp::editSteamGridDbApiKey() {
+    auto& i18n = nxui::I18n::instance();
+    requestTextEntry(i18n.tr("settings.steamgriddb.api_key", "SteamGridDB API key"),
+        i18n.tr("settings.steamgriddb.api_key_guide", "Enter your API key"),
+        m_config.steamGridDbApiKey, 192, true,
+        [this](const std::string& value) {
+            m_config.steamGridDbApiKey = value;
+            m_config.save();
+            if (!m_settings) return;
+            m_settings->setSteamGridDbState(m_config.steamGridDbEnabled,
+                                             !value.empty(),
+                                             m_config.steamGridDbShowInGrid,
+                                             m_config.steamGridDbShowInDynamicLine,
+                                             m_config.steamGridDbShowInFolders);
+            m_settings->refreshCurrentTabWidgets();
+            m_settings->requestToast(value.empty()
+                ? nxui::I18n::instance().tr("settings.steamgriddb.key_cleared", "API key cleared.")
+                : nxui::I18n::instance().tr("settings.steamgriddb.key_saved", "API key saved."));
+        });
+}
+
+void WiiUMenuApp::createQuickSettings() {
+    if (m_quickSettings) return;
+
+    m_quickSettings = std::make_shared<QuickSettingsOverlay>();
+    m_quickSettings->setFont(&m_fontNormal);
+    m_quickSettings->setSmallFont(&m_fontSmall);
+    m_quickSettings->setIconFont(&m_fontIcons);
+    m_quickSettings->setTheme(&m_theme);
+    m_quickSettings->setInstantCursorMotion(m_config.cursorMotionMode == 1);
+    m_quickSettings->setInput(&app().input());
+
+    QuickSettingsOverlay::Callbacks callbacks;
+    callbacks.onBgmVolumeChanged = [this](float value) {
+        m_config.musicVolume = value;
+        m_audio.setVolume(value);
+    };
+    callbacks.onSfxVolumeChanged = [this](float value) {
+        m_config.sfxVolume = value;
+        m_audio.setSfxVolume(value);
+    };
+    callbacks.onMusicPlayPause = [this]() {
+        m_audio.togglePlayPause();
+        m_config.musicEnabled = m_audio.isPlaying();
+        persistMusicPlaybackState(false);
+        m_config.save();
+    };
+    callbacks.onMusicPrev = [this]() {
+        m_audio.prevTrack();
+        persistMusicPlaybackState(false);
+        m_config.musicEnabled = true;
+        m_config.save();
+    };
+    callbacks.onMusicNext = [this]() {
+        m_audio.nextTrack();
+        persistMusicPlaybackState(false);
+        m_config.musicEnabled = true;
+        m_config.save();
+    };
+    callbacks.onMusicToggleShuffle = [this]() {
+        m_audio.setShuffle(!m_audio.shuffle());
+        persistMusicPlaybackState(false);
+        m_config.save();
+    };
+    callbacks.onMusicCycleRepeat = [this]() {
+        const int next = (static_cast<int>(m_audio.repeatMode()) + 1) % 3;
+        m_audio.setRepeatMode(static_cast<MusicRepeatMode>(next));
+        persistMusicPlaybackState(false);
+        m_config.save();
+    };
+    callbacks.onMusicSelectTrack = [this](int index) {
+        m_audio.playTrackAt(index);
+        m_config.musicEnabled = true;
+        persistMusicPlaybackState(false);
+        m_config.save();
+    };
+    callbacks.onMusicMoveTrack = [this](int from, int to) {
+        if (!m_audio.moveTrack(from, to))
+            return;
+        persistMusicPlaybackState(false);
+        m_config.save();
+    };
+    callbacks.onMusicSeek = [this](float seconds) {
+        m_audio.seekTo(seconds);
+    };
+    callbacks.onMusicQueryState = [this]() {
+        QuickSettingsOverlay::MusicUiState state;
+        state.nowPlaying = m_audio.currentDisplayTitle();
+        if (state.nowPlaying.empty())
+            state.nowPlaying = nxui::I18n::instance().tr(
+                "quicksettings.music_empty", "No music loaded");
+        state.playing = m_audio.isPlaying();
+        state.shuffle = m_audio.shuffle();
+        state.repeat = m_audio.repeatMode();
+        state.volume = m_audio.volume();
+        state.positionSeconds = m_audio.positionSeconds();
+        state.durationSeconds = m_audio.durationSeconds();
+        state.currentIndex = m_audio.currentIndex();
+        state.hasAlbumFolders = m_audio.hasAlbumFolders();
+        state.playlistFilenames = m_audio.playlistFilenames();
+        state.playlistOrderKeys = m_audio.playlistOrderKeys();
+        state.playlistTitles.reserve(m_audio.tracks().size());
+        state.playlistAlbumFolders.reserve(m_audio.tracks().size());
+        for (const auto& track : m_audio.tracks()) {
+            state.playlistTitles.push_back(track.displayTitle());
+            state.playlistAlbumFolders.push_back(track.albumFolder);
+        }
+        return state;
+    };
+    callbacks.onMusicQueryCoverArt = [this]() {
+        return m_audio.currentCoverArt();
+    };
+    callbacks.onMusicQueryTrackCover = [this](int index) -> const std::vector<uint8_t>* {
+        return m_audio.trackCoverArt(index);
+    };
+    callbacks.onMusicQueryFolderCover = [this](const std::string& folder) -> const std::vector<uint8_t>* {
+        return m_audio.folderCoverArt(folder);
+    };
+    // HomeNX: a sleep timer, for falling asleep to HOME's music.
+    callbacks.onSleepTimerCycle = [this]() {
+        static const int kMinutes[] = {0, 15, 30, 60, 90};
+        m_sleepTimerStep = (m_sleepTimerStep + 1) % 5;
+        const int minutes = kMinutes[m_sleepTimerStep];
+        m_sleepTimerEnd = minutes ? armGetSystemTick() + armNsToTicks(minutes * 60'000'000'000ULL) : 0;
+        DebugLog::log("[sleep-timer] %d min", minutes);
+    };
+    callbacks.onSleepTimerLabel = [this]() -> std::string {
+        if (!m_sleepTimerEnd) return {};
+        const std::uint64_t now = armGetSystemTick();
+        const std::uint64_t left = m_sleepTimerEnd > now ? armTicksToNs(m_sleepTimerEnd - now) / 1'000'000'000ULL : 0;
+        return std::to_string((left + 59) / 60) + "m";
+    };
+    callbacks.onSleepRequested = [this]() {
+        if (!m_dialog) return;
+        auto& i18n = nxui::I18n::instance();
+        m_dialogReturnFocus = m_quickSettings.get();
+        m_dialog->show(i18n.tr("power.title", "Power"),
+            i18n.tr("settings.sleep.sleep_confirm", "Put the console into sleep mode?"),
+            {{i18n.tr("button.cancel", "Cancel"), []() {}, true},
+             {i18n.tr("power.sleep", "Sleep"), [this]() {
+#ifdef SWITCHU_MENU
+                 m_launcher.enterSleep();
+#else
+                 app().requestExit();
+#endif
+             }, true}}, 1, {});
+        focusManager().setFocus(m_dialog.get());
+    };
+    callbacks.onRebootRequested = [this]() {
+        if (!m_dialog) return;
+        auto& i18n = nxui::I18n::instance();
+        m_dialogReturnFocus = m_quickSettings.get();
+        m_dialog->show(i18n.tr("power.title", "Power"),
+            i18n.tr("settings.sleep.reboot_confirm", "Restart the console?"),
+            {{i18n.tr("button.cancel", "Cancel"), []() {}, true},
+             {i18n.tr("power.reboot", "Reboot"), [this]() {
+#ifdef SWITCHU_MENU
+                 m_launcher.reboot();
+#else
+                 app().requestExit();
+#endif
+             }, true}}, 1, {});
+        focusManager().setFocus(m_dialog.get());
+    };
+    callbacks.onShutdownRequested = [this]() {
+        if (!m_dialog) return;
+        auto& i18n = nxui::I18n::instance();
+        m_dialogReturnFocus = m_quickSettings.get();
+        m_dialog->show(i18n.tr("power.title", "Power"),
+            i18n.tr("settings.sleep.shutdown_confirm", "Power off the console?"),
+            {{i18n.tr("button.cancel", "Cancel"), []() {}, true},
+             {i18n.tr("power.shutdown", "Shutdown"), [this]() {
+#ifdef SWITCHU_MENU
+                 m_launcher.shutdown();
+#else
+                 app().requestExit();
+#endif
+             }, true}}, 1, {});
+        focusManager().setFocus(m_dialog.get());
+    };
+    callbacks.onClose = [this]() { closeQuickSettings(); };
+    callbacks.onNavigateSfx = [this]() { m_audio.playSfx(Sfx::Navigate); };
+    callbacks.onActivateSfx = [this]() { m_audio.playSfx(Sfx::Activate); };
+    callbacks.onToggleOffSfx = [this]() { m_audio.playSfx(Sfx::ToggleOff); };
+    m_quickSettings->setCallbacks(callbacks);
+
+    if (m_overlayLayer) {
+        m_overlayLayer->addChild(m_quickSettings);
+        // Confirmation dialogs and transition overlays must remain above the
+        // drawer even though it is created lazily.
+        for (const auto& overlay : {std::static_pointer_cast<nxui::Widget>(m_dialog),
+                                   std::static_pointer_cast<nxui::Widget>(m_progressDialog),
+                                   std::static_pointer_cast<nxui::Widget>(m_launchAnim),
+                                   std::static_pointer_cast<nxui::Widget>(m_pointerCursor)}) {
+            if (!overlay) continue;
+            m_overlayLayer->removeChild(overlay.get());
+            m_overlayLayer->addChild(overlay);
+        }
+    }
+}
+
+void WiiUMenuApp::openQuickSettings() {
+    createQuickSettings();
+    if (!m_quickSettings || m_quickSettings->isActive() || m_editMode ||
+        (m_dialog && m_dialog->isActive()) ||
+        (m_userSelect && m_userSelect->isActive()))
+        return;
+    m_dialogReturnFocus = focusManager().current();
+    m_quickSettings->setInitialValues(0.5f, m_config.musicVolume,
+                                      m_config.sfxVolume, false, true);
+    m_quickSettings->setBatteryStatus(m_consoleBatteryPercent,
+                                      m_consoleBatteryCharging);
+    m_quickSettings->show();
+    focusManager().setFocus(m_quickSettings.get());
+    if (m_cursor) m_cursor->setVisible(false);
+    m_audio.playSfx(Sfx::ModalShow);
+}
+
+// HomeNX: Discord panel, slides in from the left like Quick Settings from the right.
+namespace {
+
+// The last lines of a log containing `tag` (from its last 48 KB), each cut to fit.
+std::vector<std::string> logTail(const char* path, const char* tag, size_t count) {
+    std::vector<std::string> out;
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return out;
+    std::fseek(f, 0, SEEK_END);
+    const long size = std::ftell(f);
+    const long from = size > (48 << 10) ? size - (48 << 10) : 0;
+    std::fseek(f, from, SEEK_SET);
+    std::string text((size_t)(size - from), '\0');
+    text.resize(std::fread(text.data(), 1, text.size(), f));
+    std::fclose(f);
+    size_t end = text.size();
+    while (end > 0 && out.size() < count) {
+        const size_t start = text.rfind('\n', end - 1);
+        const size_t a = start == std::string::npos ? 0 : start + 1;
+        std::string line = text.substr(a, end - a);
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (!line.empty() && (!*tag || line.find(tag) != std::string::npos))
+            out.insert(out.begin(), line.size() > 90 ? line.substr(0, 90) + "..." : line);
+        if (start == std::string::npos) break;
+        end = start;
+    }
+    return out;
+}
+
+std::string megabytes(std::uint64_t bytes) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f MB", bytes / (1024.0 * 1024.0));
+    return buf;
+}
+
+} // namespace
+
+// Settings > HomeNX > Diagnostics: the numbers behind the problems people see,
+// on one screen they can photograph.
+void WiiUMenuApp::showDiagnostics() {
+    if (!m_dialog) return;
+    auto& gpu = app().gpu();
+    std::string body = "Pictures (GPU): " + megabytes(gpu.imageMemoryUsed()) + " of " + megabytes(gpu.imageMemoryBudget());
+    body += "\nText cache: " + std::to_string(m_fontNormal.cacheEntryCount() + m_fontSmall.cacheEntryCount())
+            + " pieces, " + megabytes(m_fontNormal.cacheBytes() + m_fontSmall.cacheBytes());
+    u64 total = 0, used = 0;
+    if (R_SUCCEEDED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0))
+        && R_SUCCEEDED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)))
+        body += "\nMemory: " + megabytes(used) + " of " + megabytes(total);
+    static const char* const kStates[] = {"signed out", "QR sign-in", "connecting", "connected", "failed", "token sign-in"};
+    body += "\nDiscord in HOME: ";
+    body += !m_discord.started() ? std::string(m_discord.hasSavedAccount() ? "not started" : "no account")
+                                 : std::string(kStates[(int)m_discord.state()]);
+    if (!m_discord.error().empty()) body += " (" + m_discord.error() + ")";
+    static const char* const kWork[] = {"frame", "Discord", "banners", "pictures", "text", "artwork"};
+    body += "\nSlowest lately (ms):";
+    for (int i = 0; i < WorkPartCount; ++i)
+        body += std::string(i ? ", " : " ") + kWork[i] + " "
+                + std::to_string(std::max(m_workWorst[i], m_workWorstBefore[i]) / 1000);
+    for (const char* tag : {"[clock]", "[mii]", "[news]", "[press]", "[text-cache] maintenance done"})
+        for (const std::string& line : logTail("sdmc:/config/SwitchU/menu.log", tag, 2)) body += "\n" + line;
+    const auto overlay = logTail("sdmc:/config/SwitchU/discord_overlay.log", "", 5);
+    body += "\nOverlay:" + std::string(overlay.empty() ? " no log yet (open it with L+ZL in a game)" : "");
+    for (const std::string& line : overlay) body += "\n  " + line;
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialog->show(nxui::I18n::instance().tr("settings.homenx.diagnostics", "Diagnostics"), body,
+                   {{nxui::I18n::instance().tr("button.ok", "OK"), [] {}, true}}, 0, {});
+    focusManager().setFocus(m_dialog.get());
+}
+
+void WiiUMenuApp::openDiscordPanel() {
+    if (m_editMode || (m_dialog && m_dialog->isActive()) ||
+        (m_userSelect && m_userSelect->isActive()) ||
+        (m_quickSettings && m_quickSettings->isActive()))
+        return;
+    ensureDiscordPanel();
+    if (m_discordPanel->isActive()) return;
+    m_dialogReturnFocus = focusManager().current();
+    m_discordPanel->show();
+    focusManager().setFocus(m_discordPanel.get());
+    if (m_cursor) m_cursor->setVisible(false);
+    m_audio.playSfx(Sfx::ModalShow);
+}
+
+void WiiUMenuApp::showLockScreen(bool resumeMusic, bool makePassword) {
+    if (!m_lockScreen) {
+        m_lockScreen = std::make_shared<LockScreen>();
+        m_lockScreen->setFonts(&m_fontNormal, &m_fontSmall);
+        m_lockScreen->onUnlock([this]() {
+            // Bring the home screen back into view.
+            if (m_bgLayer) m_bgLayer->setVisible(true);
+            if (m_contentLayer) m_contentLayer->setVisible(true);
+            if (m_lockMusicShouldResume) {
+                if (m_audioStarted) m_audio.play();
+                else m_lockMusicResumePending = true;
+            }
+            m_lockMusicShouldResume = false;
+            nxui::Widget* target = m_grid ? m_grid->focusManager().current() : nullptr;
+            if (isCurrentFocusableWidget(target)) focusManager().setFocus(target);
+            updateCursor();
+        });
+        m_lockScreen->onAutoSleep([this]() { handleLockScreenAutoSleep(); });
+        m_lockScreen->onSetupDone([this]() {
+            if (m_settings && m_settings->isVisible()) focusManager().setFocus(m_settings.get());
+            if (!m_dialog) return;
+            m_dialog->show("Lock screen password", switchu::lockpw::isSet() ? "Password set: the lock screen asks for it."
+                                                                            : "Nothing changed.",
+                           {{nxui::I18n::instance().tr("button.ok", "OK"), [] {}, true}}, 0, {});
+            focusManager().setFocus(m_dialog.get());
+        });
+    }
+    // HOME stays drawn behind it: the lock frosts it (its own picture covers it).
+
+    // Pass recent notifications to the lock screen.
+    m_lockScreen->setNotifications(notifications::recent(50));
+
+    if (m_overlayLayer) {
+        m_overlayLayer->removeChild(m_lockScreen.get());
+        m_overlayLayer->addChild(m_lockScreen);
+    }
+    if (makePassword) { // (from Settings: the music plays on)
+        m_lockScreen->beginSetup(app().gpu(), app().renderer());
+        focusManager().setFocus(m_lockScreen.get());
+        return;
+    }
+    m_lockMusicShouldResume = resumeMusic || m_audio.isPlaying();
+    if (m_audio.isPlaying()) m_audio.pause();
+    m_lockScreen->show(app().gpu(), app().renderer());
+    focusManager().setFocus(m_lockScreen.get());
+    if (m_cursor) m_cursor->setVisible(false);
+}
+
+// Settings > HomeNX > Fonts: Discord in HOME's own font, else HOME's.
+void WiiUMenuApp::applyDiscordFont() {
+    const std::string file = fontchoice::chosen("discord");
+    if (file != m_loadedDiscordFont) {
+        auto& gpu = app().gpu();
+        auto& ren = app().renderer();
+        gpu.waitIdle(); // the old font's letters may still be drawing
+        const std::string path = std::string(SD_ASSETS) + "/fonts/" + file;
+        const bool ok = !file.empty() && m_discordFont.load(gpu, ren, path, 24)
+                     && m_discordSmallFont.load(gpu, ren, path, 18);
+        m_loadedDiscordFont = ok ? file : std::string();
+    }
+    if (!m_discordPanel) return;
+    const bool own = !m_loadedDiscordFont.empty();
+    m_discordPanel->setFont(own ? &m_discordFont : &m_fontNormal);
+    m_discordPanel->setSmallFont(own ? &m_discordSmallFont : &m_fontSmall);
+}
+
+// Made the first time it's opened or HOME shows a Discord alert (its pictures).
+void WiiUMenuApp::ensureDiscordPanel() {
+    if (!m_discordPanel) {
+        m_discordPanel = std::make_shared<DiscordPanel>();
+        applyDiscordFont();
+        m_discordPanel->setGpu(&app().gpu(), &app().renderer());
+        m_discordPanel->setLogoPath(std::string(SD_ASSETS) + "/icons/discord.png");
+        m_discordPanel->setService(&m_discord);
+        DiscordPanel::Callbacks cb;
+        cb.onClosed = [this]() {
+            m_audio.playSfx(Sfx::ModalHide);
+            nxui::Widget* target = m_dialogReturnFocus;
+            if (!isCurrentFocusableWidget(target) && m_grid)
+                target = m_grid->focusManager().current();
+            if (isCurrentFocusableWidget(target)) {
+                focusManager().setFocus(target);
+                if (m_cursor) {
+                    m_cursor->moveTo(target->focusRect().expanded(4.f), 0.f);
+                    m_cursor->setVisible(true);
+                }
+            }
+            m_dialogReturnFocus = nullptr;
+        };
+        cb.onReply = [this](Snowflake channelId, const std::string& name) {
+            auto& i18n = nxui::I18n::instance();
+            requestTextEntry(i18n.tr("discord.reply_to", "Message") + " " + name, std::string(),
+                             std::string(), 2000, false,
+                             [this, channelId](const std::string& text) { m_discord.send(channelId, text); });
+        };
+        cb.onUserTokenLogin = [this]() {
+            // Defer opening the keyboard until the panel's current input
+            // handler has returned. This safely transfers focus and raises
+            // the keyboard above the Discord panel.
+            m_discordTokenEntryPending = true;
+        };
+        cb.onNavigate = [this]() { m_audio.playSfx(Sfx::Navigate); };
+        cb.onActivate = [this]() { m_audio.playSfx(Sfx::Activate); };
+        m_discordPanel->setCallbacks(std::move(cb));
+        if (m_overlayLayer) {
+            m_overlayLayer->addChild(m_discordPanel);
+            // Dialogs, the launch card and the pointer stay above it.
+            for (const auto& overlay : {std::static_pointer_cast<nxui::Widget>(m_dialog),
+                                       std::static_pointer_cast<nxui::Widget>(m_progressDialog),
+                                       std::static_pointer_cast<nxui::Widget>(m_launchAnim),
+                                       std::static_pointer_cast<nxui::Widget>(m_pointerCursor)}) {
+                if (!overlay) continue;
+                m_overlayLayer->removeChild(overlay.get());
+                m_overlayLayer->addChild(overlay);
+            }
+        }
+    }
+}
+
+void WiiUMenuApp::closeQuickSettings() {
+    if (!m_quickSettings || !m_quickSettings->isActive()) return;
+    m_quickSettings->hide();
+    persistMusicPlaybackState(false);
+    m_config.save();
+    nxui::Widget* target = m_dialogReturnFocus;
+    if (!isCurrentFocusableWidget(target) && m_grid)
+        target = m_grid->focusManager().current();
+    if (isCurrentFocusableWidget(target)) {
+        m_suppressNextNavigateSfx = true;
+        focusManager().setFocus(target);
+    }
+    m_dialogReturnFocus = nullptr;
+    m_audio.playSfx(Sfx::ModalHide);
+}
+
+void WiiUMenuApp::startSteamGridDbScrape() {
+    if (m_config.steamGridDbApiKey.empty()) {
+        if (m_settings)
+            m_settings->requestToast(nxui::I18n::instance().tr(
+                "settings.steamgriddb.need_key", "Configure an API key first."));
+        return;
+    }
+    if (m_steamGridDbBrowseFuture.valid() || m_steamGridDbApplyFuture.valid()) {
+        if (m_settings)
+            m_settings->requestToast(nxui::I18n::instance().tr(
+                "settings.steamgriddb.already_running", "A SteamGridDB operation is already running."));
+        return;
+    }
+    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, m_allApps)) {
+        if (m_settings)
+            m_settings->requestToast(nxui::I18n::instance().tr(
+                "settings.steamgriddb.start_failed", "The artwork scan could not be started."));
+        return;
+    }
+    m_steamGridDbWasRunning = true;
+    if (m_progressDialog) {
+        m_progressDialog->setTheme(&m_theme);
+        m_progressDialog->setCancellable(true, [this]() {
+            cancelSteamGridDbScrape();
+        });
+        m_progressDialog->show(nxui::I18n::instance().tr(
+            "settings.steamgriddb.download_title", "Downloading artwork"),
+            nxui::I18n::instance().tr(
+                "settings.steamgriddb.download_start", "Searching SteamGridDB..."), 0.f);
+        focusManager().setFocus(m_progressDialog.get());
+    }
+    if (m_settings)
+        m_settings->requestToast(nxui::I18n::instance().tr(
+            "settings.steamgriddb.started", "SteamGridDB scan started."));
+}
+
+void WiiUMenuApp::cancelSteamGridDbScrape() {
+    if (!m_steamGridDb.running())
+        return;
+    m_steamGridDb.requestCancel();
+    if (m_progressDialog)
+        m_progressDialog->updateState(nxui::I18n::instance().tr(
+            "settings.steamgriddb.cancelling", "Cancelling..."), -1.f);
+}
+
+void WiiUMenuApp::openSteamGridDbPicker(GameOptionsScreen::ArtworkKind kind,
+                                        const std::string& requestedQuery) {
+    if (!m_gameOptions || m_gameOptionsTitleId == 0) return;
+    std::string title;
+    std::string defaultQuery;
+    for (const auto& appEntry : m_allApps) {
+        if (appEntry.titleId == m_gameOptionsTitleId) {
+            title = appEntry.title;
+            defaultQuery = appEntry.steamGridDbTitle();
+            break;
+        }
+    }
+    openSteamGridDbPickerForTitle(m_gameOptionsTitleId, title, kind,
+                                  requestedQuery.empty() ? defaultQuery : requestedQuery);
+}
+
+void WiiUMenuApp::openSteamGridDbPickerForTitle(std::uint64_t titleId,
+                                                const std::string& title,
+                                                GameOptionsScreen::ArtworkKind kind,
+                                                const std::string& requestedQuery) {
+    if (titleId == 0) return;
+    if (m_config.steamGridDbApiKey.empty()) {
+        auto toast = [&](const std::string& msg) {
+            if (m_gameOptions && m_gameOptions->isActive()) m_gameOptions->requestToast(msg);
+            else if (m_folderOptions && m_folderOptions->isActive()) m_folderOptions->requestToast(msg);
+            else if (m_settings) m_settings->requestToast(msg);
+        };
+        toast(nxui::I18n::instance().tr(
+            "settings.steamgriddb.need_key", "Configure an API key first."));
+        return;
+    }
+    SteamGridDbManager::ArtworkKind managerKind = SteamGridDbManager::ArtworkKind::Hero;
+    if (kind == GameOptionsScreen::ArtworkKind::Logo)
+        managerKind = SteamGridDbManager::ArtworkKind::Logo;
+    else if (kind == GameOptionsScreen::ArtworkKind::Icon)
+        managerKind = SteamGridDbManager::ArtworkKind::Icon;
+
+    if (title.empty() || m_steamGridDbBrowseFuture.valid()
+        || m_steamGridDbApplyFuture.valid() || m_steamGridDb.running()) {
+        auto toast = [&](const std::string& msg) {
+            if (m_gameOptions && m_gameOptions->isActive()) m_gameOptions->requestToast(msg);
+            else if (m_folderOptions && m_folderOptions->isActive()) m_folderOptions->requestToast(msg);
+            else if (m_settings) m_settings->requestToast(msg);
+        };
+        toast(nxui::I18n::instance().tr(
+            "settings.steamgriddb.already_running", "A SteamGridDB operation is already running."));
+        return;
+    }
+    const std::string query = requestedQuery.empty() ? title : requestedQuery;
+    m_gameOptionsTitleId = titleId;
+    if (m_overlayLayer && m_steamGridDbPicker) {
+        m_overlayLayer->removeChild(m_steamGridDbPicker.get());
+        m_overlayLayer->addChild(m_steamGridDbPicker);
+    }
+    m_steamGridDbPicker->showLoading(titleId, title, query, managerKind);
+    focusManager().setFocus(m_steamGridDbPicker.get());
+    m_steamGridDbBrowseFuture = std::async(std::launch::async,
+        [apiKey = m_config.steamGridDbApiKey, titleId, title, query, managerKind]() {
+            return SteamGridDbManager::browse(apiKey, titleId, title, query, managerKind);
+        });
+}
+
+void WiiUMenuApp::clearSteamGridDbArtwork(std::uint64_t titleId,
+                                          GameOptionsScreen::ArtworkKind kind) {
+    if (titleId == 0) return;
+    SteamGridDbManager::ArtworkKind managerKind = SteamGridDbManager::ArtworkKind::Hero;
+    if (kind == GameOptionsScreen::ArtworkKind::Logo)
+        managerKind = SteamGridDbManager::ArtworkKind::Logo;
+    else if (kind == GameOptionsScreen::ArtworkKind::Icon)
+        managerKind = SteamGridDbManager::ArtworkKind::Icon;
+
+    const bool removed = SteamGridDbManager::clearArtwork(titleId, managerKind);
+    auto& i18n = nxui::I18n::instance();
+    const std::string msg = removed
+        ? i18n.tr("game.steamgriddb.cleared", "SteamGridDB artwork cleared.")
+        : i18n.tr("game.steamgriddb.nothing_to_clear", "No SteamGridDB artwork to clear.");
+
+    if (managerKind == SteamGridDbManager::ArtworkKind::Icon && m_grid) {
+        m_folderCoverCache.erase(titleId);
+        m_iconStreamer.reloadTitle(titleId, m_grid->currentPage(),
+                                   m_grid->iconsPerPage(),
+                                   app().gpu(), app().renderer(), m_grid->allIcons());
+        applyFolderCoversToIcons();
+        // Sync-load the post-clear icon so Game Options header updates immediately
+        // instead of waiting for the async grid streamer (same approach as folders).
+        if (m_gameOptions && m_gameOptions->isActive()
+            && titleId < kFolderTitleIdPrefix)
+            m_gameOptions->setGameIcon(folderCoverTexture(titleId));
+        else if (m_gameOptions)
+            m_gameOptions->setGameIcon(nullptr);
+    }
+    showFocusedSteamGridDbArtwork(true);
+    m_audio.playSfx(removed ? Sfx::ConfirmPositive : Sfx::ModalHide);
+    if (m_gameOptions && m_gameOptions->isActive()) {
+        std::error_code ec;
+        const bool hasHero = std::filesystem::exists(
+            SteamGridDbManager::heroPath(titleId), ec);
+        ec.clear();
+        const bool hasLogo = std::filesystem::exists(
+            SteamGridDbManager::logoPath(titleId), ec);
+        m_gameOptions->refreshArtworkPresence(
+            hasHero, hasLogo, SteamGridDbManager::hasIcon(titleId));
+        m_gameOptions->requestToast(msg, 2.6f);
+    } else if (m_folderOptions && m_folderOptions->isActive())
+        m_folderOptions->requestToast(msg, 2.6f);
+}
+
+void WiiUMenuApp::editSteamGridDbPickerQuery() {
+    if (!m_steamGridDbPicker || !m_steamGridDbPicker->isActive()) return;
+    const auto kind = m_steamGridDbPicker->artworkKind();
+    const auto mappedKind = kind == SteamGridDbManager::ArtworkKind::Logo
+        ? GameOptionsScreen::ArtworkKind::Logo
+        : kind == SteamGridDbManager::ArtworkKind::Icon
+            ? GameOptionsScreen::ArtworkKind::Icon : GameOptionsScreen::ArtworkKind::Hero;
+    const std::uint64_t titleId = m_steamGridDbPicker->titleId();
+    const std::string title = m_steamGridDbPicker->title();
+    requestTextEntry("SteamGridDB", "Search name", m_steamGridDbPicker->query(),
+        128, false, [this, mappedKind, titleId, title](const std::string& value) {
+            if (value.empty() || titleId == 0)
+                return;
+            // Re-search for the same title (game or folder pseudo-id), not only
+            // whatever Game Options last set.
+            openSteamGridDbPickerForTitle(titleId, title, mappedKind, value);
+        });
+}
+
+void WiiUMenuApp::applySteamGridDbCandidate(
+    const SteamGridDbManager::BrowseResult& browse,
+    const SteamGridDbManager::Candidate& candidate) {
+    if (m_steamGridDbApplyFuture.valid() || m_steamGridDb.running()) return;
+    auto progress = std::make_shared<SteamGridDbApplyProgressShared>();
+    progress->message = nxui::I18n::instance().tr(
+        "settings.steamgriddb.download_start", "Starting download...");
+    m_steamGridDbApplyProgress = progress;
+    m_steamGridDbApplyProgressUiRevision = 0;
+    if (m_progressDialog) {
+        m_progressDialog->setTheme(&m_theme);
+        m_progressDialog->setCancellable(false);
+        m_progressDialog->show(nxui::I18n::instance().tr(
+            "settings.steamgriddb.download_title", "Downloading artwork"),
+            progress->message, 0.f);
+        focusManager().setFocus(m_progressDialog.get());
+    }
+    m_steamGridDbApplyFuture = std::async(std::launch::async, [browse, candidate, progress]() {
+        return SteamGridDbManager::applyCandidate(browse, candidate,
+            [progress](const std::string& message, float value) {
+                std::lock_guard<std::mutex> lock(progress->mutex);
+                progress->message = message;
+                progress->progress01 = value;
+                ++progress->revision;
+            });
+    });
+}
+
+void WiiUMenuApp::syncSteamGridDb() {
+    if (m_steamGridDbBrowseFuture.valid()
+        && m_steamGridDbBrowseFuture.wait_for(std::chrono::seconds(0))
+            == std::future_status::ready) {
+        auto result = m_steamGridDbBrowseFuture.get();
+        if (m_steamGridDbPicker && m_steamGridDbPicker->isActive()
+            && m_steamGridDbPicker->titleId() == result.titleId) {
+            m_steamGridDbPicker->setResult(std::move(result));
+            focusManager().setFocus(m_steamGridDbPicker.get());
+        }
+    }
+    if (m_steamGridDbApplyProgress) {
+        std::string message;
+        float progress01 = 0.f;
+        std::uint64_t revision = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_steamGridDbApplyProgress->mutex);
+            message = m_steamGridDbApplyProgress->message;
+            progress01 = m_steamGridDbApplyProgress->progress01;
+            revision = m_steamGridDbApplyProgress->revision;
+        }
+        if (revision != m_steamGridDbApplyProgressUiRevision && m_progressDialog) {
+            m_steamGridDbApplyProgressUiRevision = revision;
+            m_progressDialog->updateState(message, progress01);
+        }
+        if (m_progressDialog && m_progressDialog->isActive()
+            && focusManager().current() != m_progressDialog.get())
+            focusManager().setFocus(m_progressDialog.get());
+    }
+    if (m_steamGridDbApplyFuture.valid()
+        && m_steamGridDbApplyFuture.wait_for(std::chrono::seconds(0))
+            == std::future_status::ready) {
+        const auto result = m_steamGridDbApplyFuture.get();
+        if (result.success) {
+            // Wide tiles and recent widgets can still be referenced by frames
+            // already submitted to deko3d. Drain them before destroying their
+            // old textures after a manual artwork replacement.
+            DebugLog::log("[steamgriddb-ui] draining GPU before replacing artwork title=%016lX",
+                          static_cast<unsigned long>(result.titleId));
+            app().gpu().waitIdle();
+#ifdef NXUI_BACKEND_DEKO3D
+            app().renderer().reclaimReleasedTextureSlotsAfterIdle();
+#endif
+            m_gameArtwork.erase(result.titleId);
+            if (m_recentWidgetAssetTitleId == result.titleId) {
+                m_recentWidgetAssetTitleId = 0;
+                m_recentWidgetHero.reset();
+                m_recentWidgetLogo.reset();
+                m_recentWidgetIcon.reset();
+            }
+            if (result.kind == SteamGridDbManager::ArtworkKind::Icon && m_grid) {
+                m_folderCoverCache.erase(result.titleId);
+                m_iconStreamer.reloadTitle(result.titleId, m_grid->currentPage(),
+                                           m_grid->iconsPerPage(), app().gpu(),
+                                           app().renderer(), m_grid->allIcons());
+                // Folder custom covers: enable Show cover and refresh tiles.
+                if (result.titleId >= kFolderTitleIdPrefix) {
+                    if (!m_config.folderShowCover) {
+                        m_config.folderShowCover = true;
+                        if (m_configSaveFuture.valid())
+                            m_configSaveFuture.wait();
+                        m_configSaveFuture = m_threadPool.submit([config = m_config]() {
+                            config.save();
+                        });
+                    }
+                    if (m_openFolderId == 0)
+                        applyDisplayModel(buildRootFolderModel(), result.titleId, false);
+                    else
+                        applyFolderCoversToIcons();
+                    if (m_folderOptions && m_folderOptions->isActive()
+                        && m_folderOptionsId != 0) {
+                        if (const auto* folder = m_folderStore.find(m_folderOptionsId)) {
+                            FolderOptionsScreen::FolderInfo info;
+                            info.id = folder->id;
+                            info.name = folder->name;
+                            info.itemCount = static_cast<int>(folder->titleCount());
+                            info.colorIndex = folder->colorIndex;
+                            info.sizeIndex = folder->sizeIndex;
+                            info.styleIndex = m_config.folderStyle;
+                            info.showCover = m_config.folderShowCover;
+                            info.hasCustomIcon = true;
+                            info.cover = folderCoverTexture(result.titleId);
+                            m_folderOptions->setFolder(info);
+                        }
+                    }
+                } else {
+                    applyFolderCoversToIcons();
+                }
+            } else {
+                showFocusedSteamGridDbArtwork(true);
+            }
+            if (m_grid && m_openFolderId == 0 &&
+                gameGridSize(result.titleId, AppLayoutMode::Grid) !=
+                    switchu::widgets::WidgetSize{1, 1})
+                applyDisplayModel(buildRootFolderModel(), result.titleId, false);
+            if (m_gameOptions && m_gameOptions->isActive()
+                && m_gameOptionsTitleId == result.titleId) {
+                std::error_code ec;
+                const bool hasHero = std::filesystem::exists(
+                    SteamGridDbManager::heroPath(result.titleId), ec);
+                ec.clear();
+                const bool hasLogo = std::filesystem::exists(
+                    SteamGridDbManager::logoPath(result.titleId), ec);
+                m_gameOptions->refreshArtworkPresence(
+                    hasHero, hasLogo, SteamGridDbManager::hasIcon(result.titleId));
+                if (result.kind == SteamGridDbManager::ArtworkKind::Icon
+                    && result.titleId < kFolderTitleIdPrefix) {
+                    // Load from disk immediately - grid reloadTitle is async and
+                    // still holds the previous texture when we get here.
+                    m_gameOptions->setGameIcon(folderCoverTexture(result.titleId));
+                }
+            }
+        }
+        if (m_progressDialog) m_progressDialog->hide();
+        m_steamGridDbApplyProgress.reset();
+        m_steamGridDbApplyProgressUiRevision = 0;
+        if (result.success) {
+            // Close the picker after a successful apply so the user lands back
+            // on game/folder options with the new artwork visible.
+            if (m_steamGridDbPicker && m_steamGridDbPicker->isActive())
+                m_steamGridDbPicker->hide();
+            auto toast = [&](const std::string& msg) {
+                if (m_gameOptions && m_gameOptions->isActive())
+                    m_gameOptions->requestToast(msg, 2.6f);
+                else if (m_folderOptions && m_folderOptions->isActive())
+                    m_folderOptions->requestToast(msg, 2.6f);
+                else if (m_settings) m_settings->requestToast(msg, 2.6f);
+            };
+            if (!result.message.empty()) toast(result.message);
+        } else if (m_steamGridDbPicker && m_steamGridDbPicker->isActive()) {
+            m_steamGridDbPicker->setMessage(result.message, false);
+            focusManager().setFocus(m_steamGridDbPicker.get());
+        }
+    }
+
+    const auto state = m_steamGridDb.status();
+    if (state.revision != m_steamGridDbUiRevision) {
+        m_steamGridDbUiRevision = state.revision;
+        if (m_settings) {
+            m_settings->setSteamGridDbProgress(
+                state.running, state.finished, state.completed, state.total,
+                state.matched, state.failed, state.currentTitle, state.message);
+        }
+        if (state.running && m_steamGridDbWasRunning && m_progressDialog) {
+            m_progressDialog->updateState(
+                state.message.empty() ? state.currentTitle : state.message,
+                state.progress01);
+            if (focusManager().current() != m_progressDialog.get())
+                focusManager().setFocus(m_progressDialog.get());
+        }
+        if (state.lastCompletedTitleId != 0
+            && state.lastCompletedTitleId != m_steamGridDbLastCompletedTitleId) {
+            m_steamGridDbLastCompletedTitleId = state.lastCompletedTitleId;
+            if (m_grid && m_grid->focusManager().current()) {
+                auto* focused = m_grid->focusManager().current();
+                if (focused->tag() == "glossy_icon"
+                    && static_cast<GlossyIcon*>(focused)->titleId() == state.lastCompletedTitleId) {
+                    showFocusedSteamGridDbArtwork(true);
+                }
+            }
+        }
+    }
+
+    if (m_steamGridDbWasRunning && !state.running && state.finished) {
+        m_steamGridDbWasRunning = false;
+        if (m_progressDialog) m_progressDialog->hide();
+        // The scan wrote new files under steamgriddb/; drop the backdrop caches
+        // so the focused hero and the prefetch ring pick them up immediately
+        // instead of serving a set (or a "no artwork" verdict) from before.
+        if (m_steamGridDbBackdrop)
+            m_steamGridDbBackdrop->invalidateArtworkCaches();
+        showFocusedSteamGridDbArtwork(true);
+        if (state.selectedKind == SteamGridDbManager::ArtworkKind::Icon && state.matched > 0
+            && m_grid) {
+            // forceReload releases the pool texture used by the panel header;
+            // detach it first so the overlay never renders a stale pointer.
+            if (m_gameOptions) m_gameOptions->setGameIcon(nullptr);
+            m_iconStreamer.forceReload(m_grid->currentPage(), m_grid->iconsPerPage(),
+                                       app().gpu(), app().renderer(), m_grid->allIcons());
+        }
+        if (state.selectedKind != SteamGridDbManager::ArtworkKind::None
+            && m_gameOptions && m_gameOptions->isActive()) {
+            m_gameOptions->requestToast(state.message, 3.2f);
+        }
+        if (m_settings && m_settings->isActive()) {
+            const bool cancelled = state.message.find("cancelled") != std::string::npos;
+            m_settings->requestToast(
+                cancelled
+                    ? nxui::I18n::instance().tr("settings.steamgriddb.scan_cancelled",
+                                                "Artwork scan cancelled.")
+                    : (std::to_string(state.matched) + " artwork sets found, "
+                       + std::to_string(state.failed) + " missing."),
+                3.2f);
+            focusManager().setFocus(m_settings.get());
+        }
+    }
+}
+
+bool WiiUMenuApp::steamGridDbArtworkAllowedHere() const {
+    if (!m_config.steamGridDbEnabled)
+        return false;
+    if (m_openFolderId != 0)
+        return m_config.steamGridDbShowInFolders;
+    if (m_appLayoutMode == AppLayoutMode::DynamicLine)
+        return m_config.steamGridDbShowInDynamicLine;
+    return m_config.steamGridDbShowInGrid;
+}
+
+void WiiUMenuApp::showFocusedSteamGridDbArtwork(bool forceReload) {
+    if (!m_steamGridDbBackdrop) return;
+    if (!steamGridDbArtworkAllowedHere()) {
+        m_steamGridDbBackdrop->setEnabled(false);
+        m_steamGridDbBackdrop->showTitle(0, forceReload);
+        return;
+    }
+    m_steamGridDbBackdrop->setEnabled(true);
+
+    std::uint64_t titleId = 0;
+    std::vector<std::uint64_t> nearbyTitleIds;
+    if (m_grid) {
+        auto* current = m_grid->focusManager().current();
+        if (current && current->tag() == "glossy_icon") {
+            const int focused = m_grid->focusedGlobalIndex();
+            if (focused >= 0 && focused < m_model.count()
+                && m_model.at(focused).isApplication())
+                titleId = static_cast<GlossyIcon*>(current)->titleId();
+        }
+        const int focused = m_grid->focusedGlobalIndex();
+        for (int distance = 1; focused >= 0 && nearbyTitleIds.size() < 8
+                               && distance < m_model.count(); ++distance) {
+            for (int direction : {1, -1}) {
+                const int index = focused + direction * distance;
+                if (index < 0 || index >= m_model.count()) continue;
+                const auto& entry = m_model.at(index);
+                if (!entry.isApplication() || entry.titleId == 0) continue;
+                nearbyTitleIds.push_back(entry.titleId);
+                if (nearbyTitleIds.size() >= 8) break;
+            }
+        }
+    }
+    // Zero is meaningful: it clears artwork when focus moves to a folder,
+    // an empty slot or any non-application widget.
+    m_steamGridDbBackdrop->showTitle(titleId, forceReload);
+    m_steamGridDbBackdrop->setPreloadTitles(std::move(nearbyTitleIds));
+}
+
+void WiiUMenuApp::createGameOptions() {
+    if (m_gameOptions) return;
+    m_gameOptions = std::make_shared<GameOptionsScreen>();
+    if (m_overlayLayer) m_overlayLayer->addChild(m_gameOptions);
+    m_gameOptions->setFont(&m_fontNormal);
+    m_gameOptions->setSmallFont(&m_fontSmall);
+    m_gameOptions->setTheme(&m_theme);
+    m_gameOptions->setInstantCursorMotion(m_config.cursorMotionMode == 1);
+    m_gameOptions->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
+    m_gameOptions->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                     m_config.accessibilitySpeakPosition);
+    m_gameOptions->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+    m_gameOptions->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+    m_gameOptions->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_gameOptions->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_gameOptions->onAccessibilityStructuredAnnouncement(
+        [this](const std::string& context, const std::string& position,
+               const std::string& summary, bool forceRepeat, bool forceContext) {
+            m_accessibility.announceStructuredFocus(context, position, summary, forceRepeat, forceContext);
+        });
+    m_gameOptions->onClosed([this]() {
+        m_navigator.routeDidClose(switchu::navigation::Route::GameOptions);
+        if (focusTitle(m_gameOptionsTitleId)) {
+            if (auto* focused = m_grid->focusManager().current())
+                focusManager().setFocus(focused);
+        }
+    });
+}
+
+void WiiUMenuApp::showDetailScreen(std::vector<ListDetailScreen::Entry> entries,
+                                   std::string emptyTitle, std::string emptyMessage,
+                                   nxui::Widget* returnFocus) {
+    if (!m_detail) {
+        m_detail = std::make_shared<ListDetailScreen>();
+        if (m_overlayLayer) m_overlayLayer->addChild(m_detail);
+        m_detail->setFont(&m_fontNormal);
+        m_detail->setSmallFont(&m_fontSmall);
+        m_detail->setTheme(&m_theme);
+        m_detail->setInstantCursorMotion(m_config.cursorMotionMode == 1);
+        m_detail->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
+        m_detail->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                    m_config.accessibilitySpeakPosition);
+        m_detail->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+        m_detail->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+        m_detail->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+        m_detail->onAccessibilityAnnouncement([this](const std::string& text) {
+            m_accessibility.announce(text);
+        });
+        m_detail->onClosed([this]() {
+            m_detailIsNews = false; // its JPEGs go once stale (releaseStaleNews)
+            // Back to where it was opened from (Home, or Settings for pickers).
+            if (m_navigator.route() == switchu::navigation::Route::ListDetail)
+                m_navigator.navigate(m_detailPrevRoute);
+            if (m_detailReturnFocus) focusManager().setFocus(m_detailReturnFocus);
+        });
+    }
+    m_detailReturnFocus = returnFocus;
+    m_detailIsNews = false; // openNews sets it again after this
+    app().gpu().waitIdle(); // the previous entries' pictures are freed below
+    m_detail->setEntries(std::move(entries), std::move(emptyTitle), std::move(emptyMessage));
+    m_audio.playSfx(Sfx::ModalShow);
+    if (m_titlePill) m_titlePill->hideAnimated();
+    if (m_navigator.route() != switchu::navigation::Route::ListDetail)
+        m_detailPrevRoute = m_navigator.route();
+    m_navigator.navigate(switchu::navigation::Route::ListDetail);
+    m_detail->show();
+    // ZL/ZR scroll the preview (show() resets the screen's actions).
+    m_detail->addAction(static_cast<uint64_t>(nxui::Button::ZL), [this]() { if (m_detail) m_detail->scrollPreview(-160.f); });
+    m_detail->addAction(static_cast<uint64_t>(nxui::Button::ZR), [this]() { if (m_detail) m_detail->scrollPreview(160.f); });
+    focusManager().setFocus(m_detail.get());
+}
+
+// News HomeNX has shown, one news_id per line (the console's own "read" flag
+// isn't written by HomeNX).
+namespace {
+constexpr const char* kNewsReadPath = "sdmc:/config/SwitchU/news_read.txt";
+}
+
+std::set<std::string> WiiUMenuApp::readNewsReadList() const {
+    std::set<std::string> ids;
+    std::ifstream in(kNewsReadPath);
+    for (std::string line; std::getline(in, line);)
+        if (!line.empty()) ids.insert(line);
+    return ids;
+}
+
+void WiiUMenuApp::markNewsRead(const std::string& id) {
+    if (id.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories("sdmc:/config/SwitchU", ec);
+    std::ofstream(kNewsReadPath, std::ios::app) << id << '\n';
+}
+
+void WiiUMenuApp::openNews() {
+    auto& i18n = nxui::I18n::instance();
+    // The console downloads news only when asked (the real HOME menu asks).
+    // What arrives shows the next time News opens.
+    requestNewsUpdate(120);
+    // ponytail: news is read on the UI thread (a second or two for ~40
+    // articles), again once a minute has passed; move to the thread pool if
+    // it ever feels slow.
+    if (m_newsLoaded && armTicksToNs(armGetSystemTick() - m_newsLoadedAt) > 60'000'000'000ULL)
+        m_newsLoaded = false;
+    if (!m_newsLoaded) {
+        m_newsLoadedAt = armGetSystemTick();
+        Result rc = 0;
+        NewsLoadStats stats;
+        std::vector<NewsArticle> raw = loadNewsArticles(rc, 40, &stats);
+        const std::set<std::string> newsRead = readNewsReadList();
+        m_newsEntries.clear();
+        app().gpu().waitIdle();
+        for (auto& r : raw) {
+            ListDetailScreen::Entry e;
+            e.listName = r.subject.empty() ? r.topic : r.subject;
+            e.kicker = r.topic;
+            e.title = r.subject;
+            e.body = r.body;
+            e.footer = r.footer;
+            if (r.publishedAt > 0) {
+                const time_t t = static_cast<time_t>(r.publishedAt);
+                char when[48];
+                std::strftime(when, sizeof(when), "%d %B %Y", std::localtime(&t));
+                e.footer += (e.footer.empty() ? "" : "\n") + std::string(when);
+            }
+            // Unread = the console hasn't marked it read and HomeNX hasn't shown it.
+            e.unread = !r.read && !newsRead.count(r.id);
+            const std::size_t index = m_newsEntries.size();
+            e.onShown = [this, id = r.id, index]() {
+                if (index < m_newsEntries.size()) m_newsEntries[index].unread = false;
+                markNewsRead(id);
+            };
+#ifndef SWITCHU_MENU
+            if (!r.linkUrl.empty()) {
+                e.actionHint = i18n.tr("news.open_link_hint", "Press A to open the link");
+                e.onActivate = [this, url = r.linkUrl]() {
+                    runSystemApplet(true, [this, url] {
+                        return m_launcher.launchBrowser(activeProfileUid(), url.c_str());
+                    });
+                };
+            }
+#endif
+            if (!r.image.empty()) {
+                // Made when the article is opened (40 pictures at once took most
+                // of HOME's picture memory, and its text then failed to draw).
+                auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(r.image));
+                e.lazyImage = [this, bytes]() -> std::shared_ptr<nxui::Texture> {
+                    auto tex = std::make_shared<nxui::Texture>();
+                    if (!tex->loadFromMemory(app().gpu(), app().renderer(), bytes->data(), bytes->size(), 560))
+                        return nullptr;
+                    return tex;
+                };
+            }
+            m_newsEntries.push_back(std::move(e));
+        }
+        m_newsEmpty = R_FAILED(rc)
+            ? i18n.tr("news.unavailable", "The console's news couldn't be read") + fmt::format(" (0x{:X}).", rc)
+            : i18n.tr("news.empty", "There's no news saved on this console yet.");
+        if (raw.empty() && R_SUCCEEDED(rc)) // where it came up empty, to photograph
+            m_newsEmpty += fmt::format("\n\n({} in the list, {} couldn't be read{}, {} not understood)", stats.records,
+                                       stats.readFails,
+                                       stats.readFails ? fmt::format(" 0x{:X}", stats.lastReadRc) : std::string(),
+                                       stats.parseFails);
+        m_newsLoaded = R_SUCCEEDED(rc);
+    }
+    const auto& left = m_sidebar.leftButtons();
+    showDetailScreen(m_newsEntries, i18n.tr("sidebar.news", "News"), m_newsEmpty,
+                     left.size() > 2 ? left[2].get() : nullptr);
+    m_detailIsNews = true;
+}
+
+// The articles hold every picture's JPEG (up to 40). Once News is closed and
+// the list is old enough to be read again on the next visit anyway, they go:
+// no extra read compared with keeping them.
+void WiiUMenuApp::releaseStaleNews() {
+    if (m_newsEntries.empty() || m_detailIsNews || !m_newsLoaded) return;
+    if (armTicksToNs(armGetSystemTick() - m_newsLoadedAt) <= 60'000'000'000ULL) return;
+    m_newsEntries.clear();
+    m_newsEntries.shrink_to_fit();
+    m_newsLoaded = false;
+}
+
+// HomeNX Social: your profile, quick buttons and your friends (SocialScreen).
+void WiiUMenuApp::openFriends(AccountUid forUser) {
+    if (m_editMode || (m_dialog && m_dialog->isActive()) ||
+        (m_quickSettings && m_quickSettings->isActive()) ||
+        (m_discordPanel && m_discordPanel->isActive()))
+        return;
+    if (!m_social) {
+        m_social = std::make_shared<SocialScreen>();
+        m_social->setFonts(&m_fontNormal, &m_fontSmall);
+        m_social->setGpu(&app().gpu(), &app().renderer());
+        m_social->setTheme(&m_theme);
+        m_social->setIconDir(std::string(SD_ASSETS) + "/icons");
+        m_social->setDiscord(&m_discord);
+        SocialScreen::Callbacks cb;
+        cb.onClosed = [this]() {
+            m_audio.playSfx(Sfx::ModalHide);
+            nxui::Widget* target = m_dialogReturnFocus;
+            if (!isCurrentFocusableWidget(target) && m_grid)
+                target = m_grid->focusManager().current();
+            if (isCurrentFocusableWidget(target)) {
+                m_suppressNextNavigateSfx = true;
+                focusManager().setFocus(target);
+            }
+            m_dialogReturnFocus = nullptr;
+        };
+        // HomeNX's own keyboard (friend codes, Mii names); Social does the rest itself.
+        cb.onEnterText = [this](const std::string& title, const std::string& guide, const std::string& initial,
+                                int maxLength, std::function<void(const std::string&)> done) {
+            requestTextEntry(title, guide, initial, maxLength, false, std::move(done));
+        };
+        cb.onDiscord = [this]() {
+            if (m_social) m_social->hide();
+            openDiscordPanel();
+        };
+        cb.onNavigate = [this]() { m_audio.playSfx(Sfx::Navigate); };
+        cb.onActivate = [this]() { m_audio.playSfx(Sfx::Activate); };
+        m_social->setCallbacks(std::move(cb));
+        if (m_overlayLayer) {
+            m_overlayLayer->addChild(m_social);
+            // Dialogs, the launch card and the pointer stay above it.
+            for (const auto& overlay : {std::static_pointer_cast<nxui::Widget>(m_dialog),
+                                       std::static_pointer_cast<nxui::Widget>(m_progressDialog),
+                                       std::static_pointer_cast<nxui::Widget>(m_launchAnim),
+                                       std::static_pointer_cast<nxui::Widget>(m_pointerCursor)}) {
+                if (!overlay) continue;
+                m_overlayLayer->removeChild(overlay.get());
+                m_overlayLayer->addChild(overlay);
+            }
+        }
+    }
+    if (m_social->isActive()) return;
+
+    const AccountUid uid = accountUidIsValid(&forUser) ? forUser : activeProfileUid();
+    std::string name;
+    std::shared_ptr<nxui::Texture> avatar;
+    for (const auto& prof : m_profiles)
+        if (std::memcmp(&prof.uid, &uid, sizeof(uid)) == 0) {
+            name = prof.nickname;
+            avatar = prof.avatar;
+        }
+    std::vector<std::pair<std::uint64_t, std::string>> titles;
+    for (const AppEntry& app : m_allApps)
+        if (app.isApplication() && app.titleId != 0) titles.emplace_back(app.titleId, app.title);
+    m_social->setTitles(std::move(titles));
+    m_dialogReturnFocus = focusManager().current();
+    m_social->show(uid, name, avatar);
+    focusManager().setFocus(m_social.get());
+    if (m_cursor) m_cursor->setVisible(false);
+    m_audio.playSfx(Sfx::ModalShow);
+}
+
+// Settings > HomeNX > Custom button app: every .nro on the SD card.
+void WiiUMenuApp::openCustomButtonAppPicker() {
+    auto& i18n = nxui::I18n::instance();
+    openNroPicker(i18n.tr("custom.app_title", "Custom button app"), m_config.customButtonPath,
+                  i18n.tr("custom.none", "Nothing (empty button)"), [this](const std::string& path) {
+        m_config.customButtonPath = path;
+        m_config.customButtonIcon.clear(); // default to the new app's own icon
+        m_config.save();
+        applyCustomButton();
+    });
+}
+
+// Settings > HomeNX > Nextendo app.
+void WiiUMenuApp::openNextendoAppPicker() {
+    openNroPicker(nxui::I18n::instance().tr("settings.homenx.nextendo_app", "Nextendo app"),
+                  m_config.nextendoPath, std::string(), [this](const std::string& path) {
+        m_config.nextendoPath = path;
+        m_config.save();
+    });
+}
+
+void WiiUMenuApp::openNroPicker(const std::string& title, const std::string& current,
+                                std::string noneLabel, std::function<void(const std::string&)> pick) {
+    auto& i18n = nxui::I18n::instance();
+    std::string self;
+#ifndef SWITCHU_MENU
+    extern int __system_argc;      // libnx's parsed argv; [0] is our .nro path
+    extern char** __system_argv;
+    if (__system_argc > 0 && __system_argv[0]) self = __system_argv[0];
+#endif
+    // Scanned once per session (names/versions only); each icon is read and
+    // decoded the first time its entry is selected, so opening stays quick.
+    if (!m_homebrewScanned) {
+        m_homebrewApps = scanHomebrew(self, false);
+        m_homebrewScanned = true;
+    }
+    auto choose = [this, pick = std::move(pick)](const std::string& path) {
+        pick(path);
+        m_audio.playSfx(Sfx::ConfirmPositive);
+        if (m_detail) m_detail->hide();
+    };
+    std::vector<ListDetailScreen::Entry> entries;
+    if (!noneLabel.empty()) {
+        ListDetailScreen::Entry none;
+        none.listName = noneLabel;
+        none.title = none.listName;
+        none.actionHint = i18n.tr("custom.choose_hint", "Press A to choose");
+        none.onActivate = [choose]() { choose(std::string()); };
+        entries.push_back(none);
+    }
+    for (const auto& a : m_homebrewApps) {
+        ListDetailScreen::Entry e;
+        e.listName = (a.path == current ? "\u2713 " : "") + a.name;
+        e.title = a.name;
+        e.kicker = a.author;
+        e.body = (a.version.empty() ? std::string()
+                                    : i18n.tr("homebrew.version", "Version") + " " + a.version + "\n")
+               + a.path;
+        e.lazyImage = [this, path = a.path]() -> std::shared_ptr<nxui::Texture> {
+            const std::vector<std::uint8_t> icon = readHomebrewIcon(path);
+            if (icon.empty()) return nullptr;
+            auto tex = std::make_shared<nxui::Texture>();
+            if (!tex->loadFromMemory(app().gpu(), app().renderer(), icon.data(), icon.size(), 256))
+                return nullptr;
+            return tex;
+        };
+        e.actionHint = i18n.tr("custom.choose_hint", "Press A to choose");
+        e.onActivate = [choose, path = a.path]() { choose(path); };
+        entries.push_back(std::move(e));
+    }
+    showDetailScreen(std::move(entries), title, std::string(), m_settings ? m_settings.get() : nullptr);
+}
+
+// Settings > HomeNX > Lock screen picture (both looks): HomeNX's own, a picture
+// in sdmc:/switch/SwitchU/lockscreen/, or one of the newest screenshots.
+void WiiUMenuApp::openLockPicturePicker() {
+    auto& i18n = nxui::I18n::instance();
+    const std::string dir = "sdmc:/switch/SwitchU/lockscreen";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string current = switchu::lockpicture::get();
+    auto choose = [this](const std::string& picture) {
+        switchu::lockpicture::set(picture);
+        m_audio.playSfx(Sfx::ConfirmPositive);
+        if (m_detail) m_detail->hide();
+    };
+    auto loadImage = [this](std::string path) {
+        return [this, path]() -> std::shared_ptr<nxui::Texture> {
+            auto tex = std::make_shared<nxui::Texture>();
+            if (!tex->loadFromFile(app().gpu(), app().renderer(), path, 640)) return nullptr;
+            return tex;
+        };
+    };
+    std::vector<std::string> pictures;
+    for (const auto& file : std::filesystem::directory_iterator(dir, ec)) {
+        std::string ext = file.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") pictures.push_back(file.path().string());
+    }
+    std::sort(pictures.begin(), pictures.end());
+    const size_t own = pictures.size();
+    for (std::string& shot : switchu::lockpicture::newestScreenshots(8)) pictures.push_back(std::move(shot));
+    const std::string hint = i18n.tr("custom.choose_hint", "Press A to choose");
+    const std::string inUse = "  (in use)";
+    std::vector<ListDetailScreen::Entry> entries;
+    ListDetailScreen::Entry plain;
+    plain.title = i18n.tr("lock.picture_default", "HomeNX's own");
+    plain.listName = plain.title + (current.empty() ? inUse : std::string());
+    plain.body = i18n.tr("lock.picture_hint",
+                         "Put .png or .jpg pictures in sdmc:/switch/SwitchU/lockscreen/, or take a screenshot, to choose one here.");
+    plain.actionHint = hint;
+    plain.onActivate = [choose]() { choose(std::string()); };
+    entries.push_back(plain);
+    for (size_t i = 0; i < pictures.size(); ++i) {
+        const std::string path = pictures[i];
+        ListDetailScreen::Entry e;
+        e.title = i < own ? std::filesystem::path(path).filename().string() : i18n.tr("lock.picture_shot", "Screenshot");
+        e.listName = e.title + (path == current ? inUse : std::string());
+        e.lazyImage = loadImage(path);
+        e.actionHint = hint;
+        e.onActivate = [choose, path]() { choose(path); };
+        entries.push_back(std::move(e));
+    }
+    showDetailScreen(std::move(entries), i18n.tr("lock.picture_title", "Lock screen picture"), std::string(),
+                     m_settings ? m_settings.get() : nullptr);
+}
+
+// Settings > HomeNX > Custom button icon: the app's own icon, or any picture
+// in sdmc:/switch/SwitchU/custom_icons/.
+void WiiUMenuApp::openCustomButtonIconPicker() {
+    auto& i18n = nxui::I18n::instance();
+    const std::string dir = "sdmc:/switch/SwitchU/custom_icons";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    auto choose = [this](const std::string& image) {
+        m_config.customButtonIcon = image;
+        m_config.save();
+        applyCustomButton();
+        m_audio.playSfx(Sfx::ConfirmPositive);
+        if (m_detail) m_detail->hide();
+    };
+    auto loadImage = [this](std::string path) {
+        return [this, path]() -> std::shared_ptr<nxui::Texture> {
+            auto tex = std::make_shared<nxui::Texture>();
+            if (!tex->loadFromFile(app().gpu(), app().renderer(), path, 256)) return nullptr;
+            return tex;
+        };
+    };
+    std::vector<ListDetailScreen::Entry> entries;
+    ListDetailScreen::Entry own;
+    own.listName = i18n.tr("custom.icon_app", "The app's own icon");
+    own.title = own.listName;
+    own.body = i18n.tr("custom.icon_hint",
+                       "Put .png or .jpg pictures in sdmc:/switch/SwitchU/custom_icons/ to use them instead.");
+    own.actionHint = i18n.tr("custom.choose_hint", "Press A to choose");
+    own.onActivate = [choose]() { choose(std::string()); };
+    entries.push_back(own);
+    for (const auto& file : std::filesystem::directory_iterator(dir, ec)) {
+        std::string ext = file.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (ext != ".png" && ext != ".jpg" && ext != ".jpeg") continue;
+        const std::string path = file.path().string();
+        ListDetailScreen::Entry e;
+        e.listName = (path == m_config.customButtonIcon ? "\u2713 " : "") + file.path().filename().string();
+        e.title = file.path().filename().string();
+        e.lazyImage = loadImage(path);
+        e.actionHint = i18n.tr("custom.choose_hint", "Press A to choose");
+        e.onActivate = [choose, path]() { choose(path); };
+        entries.push_back(std::move(e));
+    }
+    showDetailScreen(std::move(entries), i18n.tr("custom.icon_title", "Custom button icon"),
+                     std::string(), m_settings ? m_settings.get() : nullptr);
+}
+
+void WiiUMenuApp::openHomePagesPicker() {
+    auto& i18n = nxui::I18n::instance();
+    const int perPage = std::max(1, std::clamp(m_config.gridColumns, 1, 8) *
+                                    std::clamp(m_config.gridRows, 1, 5));
+    const int pages = std::max(1, (static_cast<int>(m_layoutSlots.size()) + perPage - 1) / perPage);
+    const int used = static_cast<int>(std::count_if(m_layoutSlots.begin(), m_layoutSlots.end(),
+                                                    [](std::uint64_t id) { return id != 0; }));
+    const int fewest = std::max(1, (used + perPage - 1) / perPage);
+    std::vector<ListDetailScreen::Entry> entries;
+    for (int n = fewest; n <= pages; ++n) {
+        ListDetailScreen::Entry e;
+        e.listName = (n == pages ? "✓ " : "") + std::to_string(n) + " "
+                   + (n == 1 ? i18n.tr("pages.one", "page") : i18n.tr("pages.many", "pages"));
+        e.title = e.listName;
+        e.body = i18n.tr("pages.body",
+            "Empty pages are removed first. Then software on the last pages moves into free spaces "
+            "on the first ones. Nothing is uninstalled.");
+        e.actionHint = i18n.tr("custom.choose_hint", "Press A to choose");
+        e.onActivate = [this, n]() {
+            const int result = setHomePageCount(n);
+            m_audio.playSfx(Sfx::ConfirmPositive);
+            if (m_detail) m_detail->hide();
+            if (m_settings)
+                m_settings->requestToast(result == n
+                    ? nxui::I18n::instance().tr("pages.done", "HOME now has ") + std::to_string(n) + " "
+                          + (n == 1 ? nxui::I18n::instance().tr("pages.one", "page")
+                                    : nxui::I18n::instance().tr("pages.many", "pages"))
+                    : nxui::I18n::instance().tr("pages.full", "Not everything fits; HOME now has ")
+                          + std::to_string(result) + " " + nxui::I18n::instance().tr("pages.many", "pages"));
+        };
+        entries.push_back(std::move(e));
+    }
+    showDetailScreen(std::move(entries), i18n.tr("pages.title", "Home pages"), std::string(),
+                     m_settings ? m_settings.get() : nullptr);
+}
+
+// Settings > HomeNX > Return timing: how long this HomeNX start took, step by
+// step (recorded in memory while it started; HOME restarts the menu, so after
+// leaving a game this is that return).
+void WiiUMenuApp::openReturnTimings() {
+    if (!m_dialog) return;
+    auto& i18n = nxui::I18n::instance();
+    // From the HOME press when the daemon passed it, else from the menu's start.
+    const std::uint64_t origin =
+        m_homeTick != 0 && m_homeTick < g_homenxStartTick ? m_homeTick : g_homenxStartTick;
+    auto secs = [origin](std::uint64_t tick) -> std::string {
+        if (tick == 0 || tick < origin) return "-";
+        return fmt::format("{:.2f} s", armTicksToNs(tick - origin) / 1e9);
+    };
+    std::string home;
+    if (origin == m_homeTick && m_homeTick != 0)
+        home = i18n.tr("timing.game_paused", "Game let go of the screen") + ": " + secs(m_homeForegroundTick) + "\n" +
+               i18n.tr("timing.menu_started", "Menu started") + ": " + secs(m_homeLaunchTick) + "\n" +
+               i18n.tr("timing.menu_loaded", "Menu loaded") + ": " + secs(g_homenxStartTick) + "\n";
+    const std::string body = home +
+        i18n.tr("timing.picture", "Picture on screen") + ": " + secs(m_tFirstFrame) + "\n" +
+        i18n.tr("timing.fonts", "Fonts and app list") + ": " + secs(m_tResources) + "\n" +
+        i18n.tr("timing.grid", "Menu built") + ": " + secs(m_tGrid) + "\n" +
+        i18n.tr("timing.ready", "Live menu shown") + ": " + secs(m_tReady) + "\n" +
+        i18n.tr("timing.music", "Music started") + ": " + secs(m_tMusic) + "\n" +
+        (m_fastReturnRequested ? i18n.tr("timing.return", "This was a return from a game or app.")
+                               : i18n.tr("timing.boot", "This was a fresh start, not a return."));
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialog->show(i18n.tr("timing.title", "Return timing"), body,
+                   {{i18n.tr("button.ok", "OK"), [] {}, true}}, 0, {});
+    focusManager().setFocus(m_dialog.get());
+}
+
+// HomeNX's own "Change Grip/Order": the console looks for a controller whose
+// SYNC button is pressed (30 seconds), without Nintendo's controller screen.
+// Joy-Con attached to the console pair by themselves.
+void WiiUMenuApp::pairController() {
+    auto& i18n = nxui::I18n::instance();
+    if (!m_dialog || m_pairing) return;
+    u8 paired = 0;
+    Result rc = btmsysInitialize();
+    if (R_SUCCEEDED(rc)) {
+        btmsysGetPairedGamepadCount(&paired);
+        rc = btmsysStartGamepadPairing();
+        if (R_FAILED(rc)) btmsysExit();
+    }
+    DebugLog::log("[pairing] start rc=0x%X paired=%u", rc, (unsigned)paired);
+    m_dialogReturnFocus = focusManager().current();
+    if (R_FAILED(rc)) {
+        m_dialog->show(i18n.tr("pairing.title", "Pair a controller"),
+                       i18n.tr("pairing.failed", "Pairing couldn't start.") + fmt::format(" (0x{:X})", rc),
+                       {{i18n.tr("button.ok", "OK"), [] {}, true}}, 0, {});
+        focusManager().setFocus(m_dialog.get());
+        return;
+    }
+    m_pairing = true;
+    m_pairingCount = paired;
+    m_pairingUntil = armGetSystemTick() + armNsToTicks(30'000'000'000ULL);
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialog->show(i18n.tr("pairing.title", "Pair a controller"),
+                   i18n.tr("pairing.body", "Press and hold the SYNC button on the controller until its lights "
+                                           "move: the small round button on a Pro Controller's top, or on the "
+                                           "rail side of a Joy-Con. Joy-Con attached to the console pair by "
+                                           "themselves."),
+                   {{i18n.tr("button.cancel", "Cancel"), [this]() { stopPairing(); }, true}}, 0,
+                   [this]() { stopPairing(); });
+    focusManager().setFocus(m_dialog.get());
+}
+
+void WiiUMenuApp::stopPairing() {
+    if (!m_pairing) return;
+    m_pairing = false;
+    btmsysCancelGamepadPairing();
+    btmsysExit();
+}
+
+// HomeNX's Mii Maker is in Social (Miis): make, change the looks of, name and
+// delete Miis there, instead of Nintendo's Mii Maker.
+void WiiUMenuApp::openMiis() {
+    openFriends();
+    if (m_social && m_social->isOpen()) m_social->showMiisPage();
+}
+
+#ifdef SWITCHU_MENU
+// Settings > HomeNX: same release and installer as the HomeNX Toggle app.
+void WiiUMenuApp::checkHomeNXUpdate() {
+    using switchu::manager::ReleaseUpdater;
+    auto& i18n = nxui::I18n::instance();
+    auto tell = [this](const std::string& title, const std::string& body) {
+        if (!m_dialog) return;
+        m_dialog->show(title, body, {{nxui::I18n::instance().tr("button.ok", "OK"), [] {}, true}}, 0, {});
+        focusManager().setFocus(m_dialog.get());
+    };
+    switchu::manager::ReleaseInfo release;
+    try {
+        // ponytail: a ~1 s GitHub request on the UI thread; it only runs on a button press.
+        release = ReleaseUpdater::checkLatest();
+    } catch (const std::exception& e) {
+        tell(i18n.tr("settings.homenx.update_failed", "Couldn't check for updates"), e.what());
+        return;
+    }
+    if (!release.updateAvailable) {
+        tell(i18n.tr("settings.homenx.up_to_date", "HomeNX is up to date"),
+             "HomeNX " + ReleaseUpdater::installedVersion() + ".");
+        return;
+    }
+    if (!m_dialog) return;
+    m_dialog->show(i18n.tr("settings.homenx.update_title", "Update available"),
+                   i18n.tr("settings.homenx.update_body", "Install HomeNX") + " " + release.version + "? "
+                   + i18n.tr("settings.homenx.update_keep", "NXToggle opens and installs it; your settings and themes are kept."),
+                   {{i18n.tr("settings.homenx.install", "Install"), [this]() { startHomeNXUpdate(); }, true},
+                    {i18n.tr("button.cancel", "Cancel"), [] {}, true}},
+                   0, {});
+    focusManager().setFocus(m_dialog.get());
+}
+
+// The install itself runs in HomeNX Toggle (the same installer, proven to
+// work); the autostart file makes it check and install as soon as it opens.
+void WiiUMenuApp::startHomeNXUpdate() {
+    if (!loaderReadyOrExplain()) return;
+    std::error_code ec;
+    std::filesystem::create_directories("sdmc:/config/SwitchU/update", ec);
+    std::ofstream("sdmc:/config/SwitchU/update/autostart") << "1";
+    leaveThen([this] {
+        m_launcher.launchNro("sdmc:/switch/NXToggle/NXToggle.nro",
+                             homebrewHostTitleId(), activeProfileUid());
+    });
+}
+
+void WiiUMenuApp::confirmTurnOffHomeNX() {
+    auto& i18n = nxui::I18n::instance();
+    if (!m_dialog) return;
+    m_dialog->show(i18n.tr("settings.homenx_off", "Turn Off HomeNX"),
+                   i18n.tr("settings.homenx_off_confirm", "The console restarts with the normal HOME menu."),
+                   {{i18n.tr("settings.homenx_off_button", "Turn off"), [this]() {
+                         // Same rename as HomeNX Toggle: exefs.nsp -> exefs.nsp.disabled,
+                         // or move the folder aside if the file can't be renamed.
+                         const char* active = "sdmc:/atmosphere/contents/0100000000001000/exefs.nsp";
+                         const char* off = "sdmc:/atmosphere/contents/0100000000001000/exefs.nsp.disabled";
+                         std::remove(off);
+                         if (std::rename(active, off) == 0
+                             || std::rename("sdmc:/atmosphere/contents/0100000000001000",
+                                            "sdmc:/atmosphere/contents/0100000000001000-homenx-off") == 0) {
+                             m_launcher.reboot();
+                         } else if (m_settings) {
+                             m_settings->requestToast(nxui::I18n::instance().tr("settings.homenx_off_failed",
+                                 "Couldn't turn it off. Open NXToggle from homebrew instead."), 4.f);
+                         }
+                     }, true},
+                    {i18n.tr("button.cancel", "Cancel"), [] {}, true}},
+                   0, {});
+    focusManager().setFocus(m_dialog.get());
+}
+#endif
+
+void WiiUMenuApp::createFolderOptions() {
+    if (m_folderOptions) return;
+    m_folderOptions = std::make_shared<FolderOptionsScreen>();
+    if (m_overlayLayer) m_overlayLayer->addChild(m_folderOptions);
+    m_folderOptions->setFont(&m_fontNormal);
+    m_folderOptions->setSmallFont(&m_fontSmall);
+    m_folderOptions->setTheme(&m_theme);
+    m_folderOptions->setInstantCursorMotion(m_config.cursorMotionMode == 1);
+    m_folderOptions->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
+    m_folderOptions->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                       m_config.accessibilitySpeakPosition);
+    m_folderOptions->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+    m_folderOptions->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+    m_folderOptions->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_folderOptions->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_folderOptions->onAccessibilityStructuredAnnouncement(
+        [this](const std::string& context, const std::string& position,
+               const std::string& summary, bool forceRepeat, bool forceContext) {
+            m_accessibility.announceStructuredFocus(context, position, summary,
+                                                    forceRepeat, forceContext);
+        });
+    m_folderOptions->onClosed([this]() {
+        m_navigator.routeDidClose(switchu::navigation::Route::FolderOptions);
+        if (focusTitle(folderTitleId(m_folderOptionsId))) {
+            if (auto* focused = m_grid->focusManager().current())
+                focusManager().setFocus(focused);
+        }
+    });
+}
+
+void WiiUMenuApp::createAutoThemeScreen() {
+    if (m_autoThemeScreen) return;
+    m_autoThemeScreen = std::make_shared<AutoThemeScreen>();
+    if (m_overlayLayer) m_overlayLayer->addChild(m_autoThemeScreen);
+    m_autoThemeScreen->setFont(&m_fontNormal);
+    m_autoThemeScreen->setSmallFont(&m_fontSmall);
+    m_autoThemeScreen->setTheme(&m_theme);
+    m_autoThemeScreen->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
+    m_autoThemeScreen->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                         m_config.accessibilitySpeakPosition);
+    m_autoThemeScreen->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+    m_autoThemeScreen->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+    m_autoThemeScreen->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_autoThemeScreen->onToggleSfx([this](bool on) {
+        m_audio.playSfx(on ? Sfx::ThemeToggle : Sfx::ToggleOff);
+    });
+    m_autoThemeScreen->onSliderSfx([this](bool up) {
+        m_audio.playSfx(up ? Sfx::SliderUp : Sfx::SliderDown);
+    });
+    m_autoThemeScreen->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_autoThemeScreen->onAccessibilityStructuredAnnouncement(
+        [this](const std::string& context, const std::string& position,
+               const std::string& summary, bool forceRepeat, bool forceContext) {
+            m_accessibility.announceStructuredFocus(context, position, summary,
+                                                    forceRepeat, forceContext);
+        });
+    m_autoThemeScreen->onChanged([this](const AutoThemeScreen::State& st) {
+        m_config.autoThemeMode = st.mode == 1 ? "manual"
+                               : (st.mode == 2 ? "geo" : "off");
+        m_config.autoThemeDayPreset = st.dayPreset;
+        m_config.autoThemeNightPreset = st.nightPreset;
+        m_config.autoThemeDayStartHour = std::clamp(st.dayStartHour, 0, 23);
+        m_config.autoThemeNightStartHour = std::clamp(st.nightStartHour, 0, 23);
+        applyAutoThemeConfig();
+        maybeFetchGeoLocation();
+        evaluateAutoTheme(true);
+        refreshAutoThemeSummary();
+        pushGeoDisplayToScreen();
+    });
+    m_autoThemeScreen->onClosed([this]() {
+        if (m_configSaveFuture.valid())
+            m_configSaveFuture.wait();
+        m_configSaveFuture = m_threadPool.submit([cfg = m_config]() { cfg.save(); });
+        DebugLog::log("[config] save queued");
+        // Return to the Theme Shop it was opened from.
+        if (m_themeShop && m_themeShop->isActive()) {
+            m_navigator.navigate(switchu::navigation::Route::ThemeShop);
+            m_themeShop->rebuildCurrentTab();
+            focusManager().setFocus(m_themeShop.get());
+        } else {
+            m_navigator.routeDidClose(switchu::navigation::Route::AutoTheme);
+        }
+    });
+}
+
+void WiiUMenuApp::openAutoThemeSettings() {
+    createAutoThemeScreen();
+    if (!m_autoThemeScreen) return;
+
+    std::vector<AutoThemeScreen::PresetOption> presets;
+    presets.reserve(m_allPresets.size());
+    for (const auto& p : m_allPresets) {
+        AutoThemeScreen::PresetOption opt;
+        opt.id = p.id.empty() ? p.name : p.id;
+        opt.name = p.name;
+        presets.push_back(std::move(opt));
+    }
+
+    AutoThemeScreen::State st;
+    st.mode = m_config.autoThemeMode == "manual" ? 1
+            : (m_config.autoThemeMode == "geo" ? 2 : 0);
+    st.dayPreset = m_config.autoThemeDayPreset;
+    st.nightPreset = m_config.autoThemeNightPreset;
+    st.dayStartHour = m_config.autoThemeDayStartHour;
+    st.nightStartHour = m_config.autoThemeNightStartHour;
+    st.geoResolved = m_config.autoThemeGeoResolved;
+    st.geoCity = m_config.autoThemeGeoResolved
+        ? (m_config.autoThemeGeoCity.empty()
+               ? fmt::format("{:.2f}, {:.2f}", m_config.autoThemeGeoLat, m_config.autoThemeGeoLon)
+               : m_config.autoThemeGeoCity)
+        : std::string();
+
+    m_autoThemeScreen->setTheme(&m_theme);
+    m_autoThemeScreen->configure(st, std::move(presets));
+    pushGeoDisplayToScreen(); // fill in computed sunrise/sunset
+
+    m_navigator.navigate(switchu::navigation::Route::AutoTheme);
+    m_autoThemeScreen->show();
+    focusManager().setFocus(m_autoThemeScreen.get());
+    m_audio.playSfx(Sfx::ModalShow);
+}
+
+void WiiUMenuApp::refreshAutoThemeSummary() {
+    if (!m_themeShop) return;
+    auto& i18n = nxui::I18n::instance();
+    std::string summary;
+    if (m_config.autoThemeMode == "manual") {
+        summary = fmt::format("{} ({:02d}:00 / {:02d}:00)",
+                              i18n.tr("autotheme.summary.manual", "Manual hours"),
+                              std::clamp(m_config.autoThemeDayStartHour, 0, 23),
+                              std::clamp(m_config.autoThemeNightStartHour, 0, 23));
+    } else if (m_config.autoThemeMode == "geo") {
+        summary = i18n.tr("autotheme.summary.geo", "Geolocation (IP)");
+    } else {
+        summary = i18n.tr("autotheme.summary.off", "Off");
+    }
+    m_themeShop->setAutoThemeSummary(summary);
+}
+
+void WiiUMenuApp::createControllerTest() {
+    if (m_controllerTest) return;
+    m_controllerTest = std::make_shared<ControllerTestScreen>();
+    if (m_overlayLayer) m_overlayLayer->addChild(m_controllerTest);
+    m_controllerTest->setFont(&m_fontNormal);
+    m_controllerTest->setSmallFont(&m_fontSmall);
+    m_controllerTest->setTheme(&m_theme);
+    m_controllerTest->setInput(&app().input());
+    m_controllerTest->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_controllerTest->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_controllerTest->onClosed([this]() {
+        if (m_navigator.route() == switchu::navigation::Route::ControllerTest) {
+            if (m_settings && m_settings->isActive())
+                m_navigator.navigate(switchu::navigation::Route::Settings);
+            else
+                m_navigator.resetToHome();
+        }
+        if (m_settings && m_settings->isActive())
+            focusManager().setFocus(m_settings.get());
+    });
+}
+
+void WiiUMenuApp::createProfileCarousel() {
+    if (m_profileCarousel) return;
+    m_profileCarousel = std::make_shared<ProfileCarouselScreen>();
+    if (m_overlayLayer) m_overlayLayer->addChild(m_profileCarousel);
+    m_profileCarousel->setFont(&m_fontNormal);
+    m_profileCarousel->setSmallFont(&m_fontSmall);
+    m_profileCarousel->setTheme(&m_theme);
+    m_profileCarousel->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+    m_profileCarousel->onLockSfx([this]() { m_audio.playSfx(Sfx::ConfirmPositive); });
+    m_profileCarousel->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_profileCarousel->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_profileCarousel->onLockProfile([this](std::optional<AccountUid> uid) {
+        setLockedProfile(uid);
+    });
+    m_profileCarousel->onOpenProfile([this](AccountUid uid) {
+        m_audio.playSfx(Sfx::Activate);
+        m_profileCarousel->hide();
+#ifdef SWITCHU_MENU
+        // HomeNX's own profile page (Social: play history, friend code)
+        // instead of Nintendo's User Page.
+        openFriends(uid);
+        if (m_social && m_social->isOpen()) m_social->showProfilePage();
+#else
+        // HomeNX: A switches to this profile (games and eShop launch as it).
+        m_audio.playSfx(Sfx::ConfirmPositive);
+        setLockedProfile(uid);
+#endif
+    });
+    m_profileCarousel->onAddUser([this]() {
+        m_audio.playSfx(Sfx::Activate);
+        m_profileCarousel->hide();
+#ifdef SWITCHU_MENU
+        leaveThen([this]() { m_launcher.launchUserCreator(); });
+#else
+        if (R_SUCCEEDED(pselShowUserCreator()))
+            loadProfiles(true);
+#endif
+    });
+    m_profileCarousel->onClosed([this]() {
+        if (m_navigator.route() != switchu::navigation::Route::ProfileSelect)
+            return;
+        m_navigator.resetToHome();
+        if (m_profileLock)
+            focusManager().setFocus(m_profileLock.get());
+    });
+}
+
+void WiiUMenuApp::openProfileCarousel() {
+    createProfileCarousel();
+    if (!m_profileCarousel || m_profileCarousel->isActive())
+        return;
+    refreshProfileLockButton();
+    if (m_titlePill) m_titlePill->hideAnimated();
+    m_navigator.navigate(switchu::navigation::Route::ProfileSelect);
+    m_profileCarousel->show();
+    focusManager().setFocus(m_profileCarousel.get());
+}
+
+void WiiUMenuApp::createThemeShop() {
+    if (m_themeShop) return;
+
+    auto showThemeShopInfo = [this](const std::string& title, const std::string& message) {
+        if (!m_dialog) return;
+        m_dialogReturnFocus = focusManager().current();
+        m_dialog->show(title, message, {{"OK", {}, true}});
+        focusManager().setFocus(m_dialog.get());
+    };
+    auto queueThemeTransfer = [this, showThemeShopInfo](const std::string& themeId, bool applyAfterInstall) {
+        if (!m_themeShop)
+            return;
+
+        const auto* entry = m_themeShop->findCommunityThemeEntry(themeId);
+        if (!entry) {
+            auto& i18n = nxui::I18n::instance();
+            showThemeShopInfo(i18n.tr("sidebar.theme_shop", "Theme Shop"),
+                              i18n.tr("themeshop.community.selected_missing",
+                                      "The selected community theme is no longer available in the catalog."));
+            return;
+        }
+
+        ThemeCatalogClient::Entry entryCopy = *entry;
+        ThemePackageInstaller::Mode mode = applyAfterInstall
+            ? ThemePackageInstaller::Mode::InstallAndApply
+            : ThemePackageInstaller::Mode::InstallOnly;
+        std::string destination = ThemePackageInstaller::destinationRootFor(entryCopy.id, mode);
+
+        auto startTransfer = [this, entryCopy, applyAfterInstall]() {
+            startThemePackageTransfer(entryCopy, applyAfterInstall);
+        };
+
+        if (!pathExists(destination)) {
+            startTransfer();
+            return;
+        }
+
+        auto& i18n = nxui::I18n::instance();
+        if (!m_dialog) {
+            startTransfer();
+            return;
+        }
+
+        m_dialogReturnFocus = focusManager().current();
+        m_dialog->show(
+            applyAfterInstall
+                ? i18n.tr("themeshop.community.overwrite_apply_title", "Replace And Apply Theme")
+                : i18n.tr("themeshop.community.overwrite_install_title", "Replace Installed Theme"),
+            applyAfterInstall
+                ? i18n.tr("themeshop.community.overwrite_apply_message",
+                          "A package with this theme ID is already installed. Replace it with the GitHub version, then apply it?")
+                : i18n.tr("themeshop.community.overwrite_install_message",
+                          "A package with this theme ID is already installed. Replace it with the version from GitHub?"),
+            {
+                {i18n.tr("button.cancel", "Cancel"), {}, true},
+                {i18n.tr("button.replace", "Replace"), [startTransfer]() { startTransfer(); }, true}
+            },
+            1,
+            {});
+        focusManager().setFocus(m_dialog.get());
+    };
+    auto clearCompletedThemeTransferState = [this]() {
+        if (!m_themePackageTransfer)
+            return;
+
+        bool isRunning = false;
+        {
+            std::lock_guard<std::mutex> lk(m_themePackageTransfer->mutex);
+            isRunning = m_themePackageTransfer->state.isRunning();
+        }
+
+        if (isRunning)
+            return;
+
+        m_themePackageTransfer.reset();
+        m_themePackageTransferUiRevision = 0;
+        m_themePackageTransferHandledRevision = 0;
+        if (m_themeShop) {
+            ThemeTransferState cleared;
+            m_themeShop->setPackageTransferState(cleared, {}, false);
+        }
+    };
+
+    m_themeShop = std::make_shared<ThemeShopScreen>();
+    if (m_overlayLayer) {
+        m_overlayLayer->addChild(m_themeShop);
+    }
+    m_themeShop->setFont(&m_fontNormal);
+    m_themeShop->setSmallFont(&m_fontSmall);
+    m_themeShop->setTheme(&m_theme);
+    m_themeShop->setInstantCursorMotion(m_config.cursorMotionMode == 1);
+    m_themeShop->setThreadPool(&m_threadPool);
+    m_themeShop->setRenderContext(&app().gpu(), &app().renderer());
+    m_themeShop->setMusicState(m_audio.isPlaying(), m_audio.volume(), m_audio.sfxVolume());
+    m_themeShop->setGridLayoutState(m_config.gridColumns, m_config.gridRows);
+    m_themeShop->setActionHintStyleState(m_config.actionHintStyle);
+    refreshAutoThemeSummary();
+    m_themeShop->setCursorMotionModeState(m_config.cursorMotionMode);
+    m_themeShop->setPageTransitionModeState(m_config.pageTransitionMode);
+    m_themeShop->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
+    m_themeShop->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                   m_config.accessibilitySpeakPosition);
+    m_themeShop->onSearchRequest([this](const std::string& current) {
+        requestTextEntry(nxui::I18n::instance().tr("hint.search", "Search"),
+            nxui::I18n::instance().tr("themeshop.search.guide", "Search themes"),
+            current, 64, false, [this](const std::string& query) {
+                if (m_themeShop) m_themeShop->setSearchQuery(query);
+            });
+    });
+
+    m_themeShop->onMusicEnabledChange([this](bool enabled) {
+        m_config.musicEnabled = enabled;
+        if (enabled)
+            m_audio.play();
+        else
+            m_audio.pause();
+        persistMusicPlaybackState(false);
+        m_config.save();
+    });
+    m_themeShop->onMusicVolumeChange([this](float v) {
+        m_audio.setVolume(v);
+        m_config.musicVolume = v;
+    });
+    m_themeShop->onSfxVolumeChange([this](float v) {
+        m_audio.setSfxVolume(v);
+        m_config.sfxVolume = v;
+    });
+    m_themeShop->onGridColumnsChange([this](int cols) {
+        cols = std::clamp(cols, 1, 8);
+        if (m_config.gridColumns == cols)
+            return;
+        m_config.gridColumns = cols;
+        reflowHomeGrid();
+    });
+    m_themeShop->onGridRowsChange([this](int rows) {
+        rows = std::clamp(rows, 1, 5);
+        if (m_config.gridRows == rows)
+            return;
+        m_config.gridRows = rows;
+        reflowHomeGrid();
+    });
+    m_themeShop->onActionHintStyleChange([this](int style) {
+        m_config.actionHintStyle = style == 0 ? "panel" : "capsules";
+    });
+    m_themeShop->onAutoThemeOpen([this]() { openAutoThemeSettings(); });
+    m_themeShop->onCursorMotionModeChange([this](int mode) {
+        m_config.cursorMotionMode = std::clamp(mode, 0, 1);
+        const bool instant = m_config.cursorMotionMode == 1;
+        if (m_cursor) m_cursor->setInstantMotion(instant);
+        if (m_settings) m_settings->setInstantCursorMotion(instant);
+        if (m_themeShop) m_themeShop->setInstantCursorMotion(instant);
+        if (m_gameOptions) m_gameOptions->setInstantCursorMotion(instant);
+        if (m_folderOptions) m_folderOptions->setInstantCursorMotion(instant);
+        if (m_quickSettings) m_quickSettings->setInstantCursorMotion(instant);
+        if (m_dialog) m_dialog->cursor().setInstantMotion(instant);
+        if (m_userSelect) m_userSelect->cursor().setInstantMotion(instant);
+        updateCursor();
+    });
+    m_themeShop->onPageTransitionModeChange([this](int mode) {
+        m_config.pageTransitionMode = std::clamp(mode, 0, 1);
+        if (m_grid)
+            m_grid->setSlideTransition(m_config.pageTransitionMode == 0);
+        m_config.save();
+    });
+    m_themeShop->onNextTrack([this]() {
+        m_audio.nextTrack();
+        m_audio.playSfx(Sfx::ConfirmPositive);
+    });
+    m_themeShop->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+    m_themeShop->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+    m_themeShop->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+    m_themeShop->onAccessibilityAnnouncement([this](const std::string& text) {
+        m_accessibility.announce(text);
+    });
+    m_themeShop->onAccessibilityStructuredAnnouncement([this](const std::string& context,
+                                                              const std::string& position,
+                                                              const std::string& summary,
+                                                              bool forceRepeat,
+                                                              bool forceContext) {
+        m_accessibility.announceStructuredFocus(context, position, summary, forceRepeat, forceContext);
+    });
+    m_themeShop->onToggleSfx([this](bool on) {
+        m_audio.playSfx(on ? Sfx::ThemeToggle : Sfx::ToggleOff);
+    });
+    m_themeShop->onSliderSfx([this](bool up) {
+        m_audio.playSfx(up ? Sfx::SliderUp : Sfx::SliderDown);
+    });
+    m_themeShop->onNetConnectRequest([this]() {
+        m_pendingNetConnect = true;
+        if (m_themeShop) m_themeShop->hide();
+        m_navigator.resetToHome();
+    });
+    m_themeShop->onThemeShopApply([this](const std::string& presetId) {
+        DebugLog::log("[theme-apply] request from Theme Shop: preset=%s", presetId.c_str());
+        ThemePreset* preset = findPresetPtr(presetId);
+        if (!preset) {
+            DebugLog::log("[theme-apply] preset not found: %s", presetId.c_str());
+            return;
+        }
+
+        activateThemePreset(preset, true);
+    });
+    m_themeShop->onThemeShopDelete([this](const std::string& presetId) {
+        auto& i18n = nxui::I18n::instance();
+        ThemePreset* preset = findPresetPtr(presetId);
+        if (!preset || preset->source == ThemePresetSource::BuiltIn) {
+            if (!m_dialog) return;
+            m_dialogReturnFocus = focusManager().current();
+            m_dialog->show(
+                i18n.tr("themeshop.installed.remove", "Remove Theme"),
+                i18n.tr("settings.theme.builtin_readonly", "Built-in presets cannot be modified."),
+                {{ i18n.tr("button.ok", "OK"), {}, true }});
+            focusManager().setFocus(m_dialog.get());
+            return;
+        }
+
+        deletePreset(presetId);
+    });
+    m_themeShop->onThemeShopDownload([queueThemeTransfer](const std::string& themeId) {
+        queueThemeTransfer(themeId, false);
+    });
+    m_themeShop->onThemeShopDownloadInstall([queueThemeTransfer](const std::string& themeId) {
+        queueThemeTransfer(themeId, true);
+    });
+    m_themeShop->onDialogRequest([this](const std::string& title,
+                                        const std::string& msg,
+                                        std::vector<ThemeShopScreen::DialogButtonDef> buttons) {
+        if (!m_dialog) return;
+        std::vector<OverlayDialog::ButtonDef> dlgButtons;
+        bool preserveReturnFocus = (m_dialog && m_dialog->isActive() && focusManager().current() == m_dialog.get() && m_dialogReturnFocus != nullptr);
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            auto cb = buttons[i].onPress;
+            bool isLast = (i == buttons.size() - 1);
+            if (buttons.size() == 1) {
+                dlgButtons.push_back({buttons[i].label, [this, cb]() {
+                    m_audio.playSfx(Sfx::ConfirmPositive);
+                    m_dialog->hide();
+                    if (cb) cb();
+                }, true});
+            } else if (isLast) {
+                dlgButtons.push_back({buttons[i].label, [cb]() { if (cb) cb(); }, true});
+            } else {
+                dlgButtons.push_back({buttons[i].label, [this, cb]() {
+                    m_audio.playSfx(Sfx::ConfirmPositive);
+                    m_dialog->hide();
+                    if (cb) cb();
+                }, true});
+            }
+        }
+        if (!preserveReturnFocus)
+            m_dialogReturnFocus = focusManager().current();
+        m_dialog->show(title, msg, std::move(dlgButtons));
+        focusManager().setFocus(m_dialog.get());
+    });
+    m_themeShop->onClosed([this, clearCompletedThemeTransferState]() {
+        m_navigator.routeDidClose(switchu::navigation::Route::ThemeShop);
+        if (m_configSaveFuture.valid())
+            m_configSaveFuture.wait();
+        m_configSaveFuture = m_threadPool.submit([cfg = m_config]() {
+            cfg.save();
+        });
+        DebugLog::log("[config] save queued");
+        clearCompletedThemeTransferState();
+        if (isCurrentFocusableWidget(m_sidebar.themeShopButton())) {
+            m_suppressNextNavigateSfx = true;
+            focusManager().setFocus(m_sidebar.themeShopButton());
+        }
+    });
+
+}
+
+void WiiUMenuApp::reloadThemePresets() {
+    m_allPresets = ThemePreset::builtInPresets();
+    auto userPresets = ThemePreset::loadUserPresets();
+    auto installedPackages = ThemePreset::loadInstalledPackages();
+    m_allPresets.insert(m_allPresets.end(), userPresets.begin(), userPresets.end());
+    m_allPresets.insert(m_allPresets.end(), installedPackages.begin(), installedPackages.end());
+}
+
+void WiiUMenuApp::startThemePackageTransfer(const ThemeCatalogClient::Entry& entry, bool installMode) {
+    syncThemePackageTransfer();
+
+    if (m_themePackageTransferFuture.valid()
+        && m_themePackageTransferFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        if (m_themeShop) {
+            auto& i18n = nxui::I18n::instance();
+            m_themeShop->requestToast(i18n.tr("themeshop.community.transfer_busy",
+                                              "Another theme transfer is already running."),
+                                      2.5f);
+        }
+        return;
+    }
+
+    auto shared = std::make_shared<ThemePackageTransferShared>();
+    shared->themeId = entry.id;
+    shared->installMode = installMode;
+    shared->destinationPath = ThemePackageInstaller::destinationRootFor(
+        entry.id,
+        installMode ? ThemePackageInstaller::Mode::InstallAndApply
+                    : ThemePackageInstaller::Mode::InstallOnly);
+    auto& i18n = nxui::I18n::instance();
+    const std::string preparingLabel = installMode
+        ? i18n.tr("themeshop.transfer.prepare_apply", "Preparing download + apply...")
+        : i18n.tr("themeshop.transfer.prepare_install", "Preparing download + install...");
+    const std::string unknownTransferError = i18n.tr("themeshop.transfer.unknown_error", "Unknown transfer error");
+    shared->state.begin(preparingLabel);
+    shared->revision = 1;
+
+    m_themePackageTransfer = shared;
+    m_themePackageTransferUiRevision = 0;
+    m_themePackageTransferHandledRevision = 0;
+
+    if (m_themeShop)
+        m_themeShop->setPackageTransferState(shared->state, shared->themeId, shared->installMode);
+    if (m_progressDialog) {
+        m_progressDialog->setTheme(&m_theme);
+        m_progressDialog->show(i18n.tr("themeshop.transfer.dialog_title", "Downloading Theme"),
+                               preparingLabel,
+                               -1.f);
+        focusManager().setFocus(m_progressDialog.get());
+    }
+
+    const std::string catalogUrl = !entry.catalogUrl.empty() ? entry.catalogUrl
+        : m_themeShop ? m_themeShop->communityCatalogUrl()
+        : ThemeCatalogClient::kDefaultCatalogUrl;
+    ThemePackageInstaller::Mode mode = installMode
+        ? ThemePackageInstaller::Mode::InstallAndApply
+        : ThemePackageInstaller::Mode::InstallOnly;
+
+    DebugLog::log("[themeshop] package transfer start: id=%s apply=%d",
+                  entry.id.c_str(),
+                  installMode ? 1 : 0);
+
+    m_themePackageTransferFuture = m_threadPool.submit([shared, catalogUrl, entry, mode, unknownTransferError]() {
+        try {
+            auto result = ThemePackageInstaller::run(
+                catalogUrl,
+                entry,
+                mode,
+                [shared](std::string label, float progress) {
+                    std::lock_guard<std::mutex> lk(shared->mutex);
+                    shared->state.update(std::move(label), progress);
+                    ++shared->revision;
+                });
+
+            std::lock_guard<std::mutex> lk(shared->mutex);
+            shared->destinationPath = result.destinationPath;
+            shared->state.succeed(result.message);
+            ++shared->revision;
+            DebugLog::log("[themeshop] package transfer success: %s", result.themeId.c_str());
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lk(shared->mutex);
+            shared->state.fail(ex.what());
+            ++shared->revision;
+            DebugLog::log("[themeshop] package transfer failed: %s", ex.what());
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(shared->mutex);
+            shared->state.fail(unknownTransferError);
+            ++shared->revision;
+            DebugLog::log("[themeshop] package transfer failed: unknown error");
+        }
+    });
+}
+
+void WiiUMenuApp::syncThemePackageTransfer() {
+    auto shared = m_themePackageTransfer;
+    if (!shared)
+        return;
+
+    bool futureReady = false;
+    if (m_themePackageTransferFuture.valid()
+        && m_themePackageTransferFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        m_themePackageTransferFuture.get();
+        futureReady = true;
+    }
+
+    ThemeTransferState state;
+    std::string themeId;
+    bool installMode = false;
+    std::uint64_t revision = 0;
+    std::string destinationPath;
+    {
+        std::lock_guard<std::mutex> lk(shared->mutex);
+        state = shared->state;
+        themeId = shared->themeId;
+        installMode = shared->installMode;
+        revision = shared->revision;
+        destinationPath = shared->destinationPath;
+    }
+
+    if (revision != m_themePackageTransferUiRevision) {
+        if (m_themeShop)
+            m_themeShop->setPackageTransferState(state, themeId, installMode);
+        if (m_progressDialog && state.isRunning()) {
+            auto& i18n = nxui::I18n::instance();
+            m_progressDialog->updateState(
+                state.label().empty()
+                    ? i18n.tr("themeshop.transfer.downloading", "Downloading theme...")
+                    : state.label(),
+                state.progress01());
+            if (focusManager().current() != m_progressDialog.get())
+                focusManager().setFocus(m_progressDialog.get());
+        }
+        m_themePackageTransferUiRevision = revision;
+    }
+
+    if (!futureReady || revision == m_themePackageTransferHandledRevision)
+        return;
+
+    if (state.isReady()) {
+        DebugLog::log("[theme-apply] transfer ready: id=%s installMode=%d destination=%s",
+                      themeId.c_str(),
+                      installMode ? 1 : 0,
+                      safeLogPath(destinationPath));
+
+        reloadThemePresets();
+        DebugLog::log("[theme-apply] presets reloaded after transfer: count=%zu", m_allPresets.size());
+
+        auto& i18n = nxui::I18n::instance();
+        std::string successMessage;
+        if (installMode) {
+            ThemePreset* preset = findPresetPtr("package:" + themeId);
+            if (preset) {
+                m_forceThemeResourceReload = !preset->fonts.regularPath.empty()
+                    || !preset->fonts.smallPath.empty()
+                    || !preset->background.imagePath.empty();
+                if (!preset->icons.basePath.empty())
+                    m_sidebar.invalidateAssetsCache();
+                DebugLog::log("[theme-apply] auto-applying installed package: id=%s", themeId.c_str());
+                activateThemePreset(preset, true);
+                successMessage = i18n.tr("themeshop.transfer.installed_applied", "Theme installed and applied.");
+            } else {
+                DebugLog::log("[theme-apply] auto-apply failed, preset missing after install: id=%s", themeId.c_str());
+                refreshThemeShopState();
+                successMessage = i18n.tr("themeshop.transfer.installed_apply_failed",
+                                         "Theme installed, but it could not be applied automatically.");
+            }
+        } else {
+            DebugLog::log("[theme-apply] install-only transfer complete: id=%s", themeId.c_str());
+            refreshThemeShopState();
+            successMessage = i18n.tr("themeshop.transfer.installed", "Theme installed.");
+        }
+
+        state.succeed(successMessage);
+        if (m_themeShop)
+            m_themeShop->setPackageTransferState(state, themeId, installMode);
+    }
+
+    if (m_themeShop && !state.label().empty())
+        m_themeShop->requestToast(state.label(), state.hasFailed() ? 3.5f : 2.8f);
+    if (m_progressDialog && m_progressDialog->isActive()) {
+        m_progressDialog->updateState(state.label(), state.progress01());
+        m_progressDialog->hide();
+        if (m_themeShop && m_themeShop->isActive())
+            focusManager().setFocus(m_themeShop.get());
+    }
+
+    m_themePackageTransferHandledRevision = revision;
+}
+
+std::vector<ThemeShopScreen::ThemeShopEntry> WiiUMenuApp::buildThemeShopEntries() {
+    std::vector<ThemeShopScreen::ThemeShopEntry> entries;
+    entries.reserve(m_allPresets.size());
+
+    ThemePreset* activePreset = findPresetPtr(m_activePresetName);
+    std::string activeId = activePreset ? (activePreset->id.empty() ? activePreset->name : activePreset->id)
+                                        : m_activePresetName;
+
+    for (const auto& preset : m_allPresets) {
+        ThemeShopScreen::ThemeShopEntry entry;
+        entry.id = preset.id.empty() ? preset.name : preset.id;
+        entry.name = preset.name;
+        entry.author = preset.author;
+        entry.version = preset.version;
+        entry.source = sourceLabel(preset.source);
+        if (preset.soundPreset.rfind("package:", 0) == 0)
+            entry.soundPreset = "Bundled";
+        else if (preset.soundPreset == "wiiu")
+            entry.soundPreset = "Wii U";
+        else
+            entry.soundPreset = preset.soundPreset;
+        entry.coverPath = installedThemePreviewPath(preset);
+        entry.active = (entry.id == activeId);
+        entry.removable = (preset.source != ThemePresetSource::BuiltIn);
+        entries.push_back(std::move(entry));
+    }
+
+    return entries;
+}
+
+void WiiUMenuApp::refreshThemeShopState() {
+    if (!m_themeShop) return;
+
+    ThemePreset* activePreset = findPresetPtr(m_activePresetName);
+    std::string activeId = activePreset ? (activePreset->id.empty() ? activePreset->name : activePreset->id)
+                                        : m_activePresetName;
+
+    m_themeShop->setTheme(&m_theme);
+    m_themeShop->setMusicState(m_audio.isPlaying(), m_audio.volume(), m_audio.sfxVolume());
+    m_themeShop->setThemeShopState(buildThemeShopEntries(), activeId);
+    m_themeShop->rebuildCurrentTab();
+}
+
+void WiiUMenuApp::activateThemePreset(ThemePreset* preset, bool applyBundledSound) {
+    if (!preset) return;
+
+    const std::string presetRef = preset->id.empty() ? preset->name : preset->id;
+    DebugLog::log("[theme-apply] begin preset=%s name=%s source=%s installPath=%s applyBundledSound=%d soundPreset=%s",
+                  presetRef.c_str(),
+                  preset->name.c_str(),
+                  themeSourceName(preset->source),
+                  safeLogPath(preset->installPath),
+                  applyBundledSound ? 1 : 0,
+                  safeLogPath(preset->soundPreset));
+
+    m_activePresetName = preset->id.empty() ? preset->name : preset->id;
+    m_activeColors = preset->colors;
+    m_activeMode = preset->mode;
+    m_config.themePreset = m_activePresetName;
+
+    DebugLog::log("[theme-apply] rebuildThemeFromColors start: preset=%s", presetRef.c_str());
+    rebuildThemeFromColors();
+    DebugLog::log("[theme-apply] rebuildThemeFromColors done: preset=%s", presetRef.c_str());
+
+    if (applyBundledSound && !preset->soundPreset.empty()) {
+        DebugLog::log("[theme-apply] changeSoundPreset queued: preset=%s sound=%s",
+                      presetRef.c_str(),
+                      preset->soundPreset.c_str());
+        changeSoundPreset(preset->soundPreset);
+        m_config.soundPreset = preset->soundPreset;
+    } else {
+        DebugLog::log("[theme-apply] bundled sound skipped: preset=%s apply=%d soundPreset=%s",
+                      presetRef.c_str(),
+                      applyBundledSound ? 1 : 0,
+                      safeLogPath(preset->soundPreset));
+    }
+
+    DebugLog::log("[theme-apply] refreshThemeShopState start: preset=%s", presetRef.c_str());
+    refreshThemeShopState();
+    DebugLog::log("[theme-apply] refreshThemeShopState done: preset=%s", presetRef.c_str());
+    m_themeRenderDebugFrames = 6;
+    if (m_themeShop)
+        m_themeShop->requestRenderDiagnostics(6);
+    m_audio.playSfx(Sfx::ThemeToggle);
+    DebugLog::log("[theme-apply] complete preset=%s", presetRef.c_str());
+}
+
+void WiiUMenuApp::applyAutoThemeConfig() {
+    using switchu::services::AutoThemeMode;
+    using switchu::services::AutoThemeSettings;
+
+    AutoThemeSettings settings;
+    if (m_config.autoThemeMode == "manual")
+        settings.mode = AutoThemeMode::ManualHours;
+    else if (m_config.autoThemeMode == "geo")
+        settings.mode = AutoThemeMode::Geolocation;
+    else
+        settings.mode = AutoThemeMode::Off;
+
+    settings.dayPreset = m_config.autoThemeDayPreset;
+    settings.nightPreset = m_config.autoThemeNightPreset;
+    settings.dayStartHour = m_config.autoThemeDayStartHour;
+    settings.nightStartHour = m_config.autoThemeNightStartHour;
+
+    m_autoTheme.configure(settings);
+
+    // Seed the geolocation provider with the cached position, if any.
+    if (m_config.autoThemeGeoResolved)
+        m_autoTheme.setGeoLocation(switchu::services::GeoLocation{
+            m_config.autoThemeGeoLat, m_config.autoThemeGeoLon});
+    else
+        m_autoTheme.setGeoLocation(std::nullopt);
+
+    DebugLog::log("[auto-theme] configured: mode=%s day=%s night=%s dayStart=%d nightStart=%d",
+                  m_config.autoThemeMode.c_str(),
+                  safeLogPath(settings.dayPreset),
+                  safeLogPath(settings.nightPreset),
+                  settings.dayStartHour,
+                  settings.nightStartHour);
+}
+
+void WiiUMenuApp::evaluateAutoTheme(bool force) {
+    if (force)
+        m_autoTheme.reset();
+
+    const auto snapshot = m_clockService.refresh();
+    auto desired = m_autoTheme.evaluate(snapshot);
+    if (!desired)
+        return;
+
+    if (*desired == m_activePresetName)
+        return;
+
+    ThemePreset* preset = findPresetPtr(*desired);
+    if (!preset) {
+        DebugLog::log("[auto-theme] target preset not found: %s", desired->c_str());
+        return;
+    }
+
+    DebugLog::log("[auto-theme] switching to preset=%s (hour=%u)",
+                  desired->c_str(),
+                  static_cast<unsigned>(snapshot.calendar.hour));
+    // Auto switching keeps the current sound preset (applyBundledSound=false).
+    activateThemePreset(preset, false);
+}
+
+void WiiUMenuApp::maybeFetchGeoLocation() {
+    if (!m_autoTheme.needsGeoLocation() || m_geoFetchInFlight)
+        return;
+
+    m_geoFetchInFlight = true;
+    m_geoFetchResult = std::make_shared<GeoFetchResult>();
+    DebugLog::log("[auto-theme][geo] starting IP geolocation lookup");
+    auto result = m_geoFetchResult;
+    m_geoFetchFuture = m_threadPool.submit([result]() {
+        try {
+            // The Switch has no GPS; approximate the position from the public IP.
+            const std::string body = themeshop::http::getText(
+                "http://ip-api.com/json/?fields=status,message,lat,lon,city");
+            const auto j = nlohmann::json::parse(body);
+            if (j.value("status", std::string()) == "success") {
+                result->lat = j.value("lat", 0.0);
+                result->lon = j.value("lon", 0.0);
+                result->city = j.value("city", std::string());
+                result->ok = true;
+            } else {
+                DebugLog::log("[auto-theme][geo] api status not success: %s",
+                              j.value("message", std::string("?")).c_str());
+            }
+        } catch (const std::exception& ex) {
+            DebugLog::log("[auto-theme][geo] lookup failed: %s", ex.what());
+        } catch (...) {
+            DebugLog::log("[auto-theme][geo] lookup failed: unknown error");
+        }
+    });
+}
+
+void WiiUMenuApp::pollGeoLocationFetch() {
+    if (!m_geoFetchInFlight || !m_geoFetchFuture.valid())
+        return;
+    if (m_geoFetchFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+
+    m_geoFetchFuture.get();
+    const GeoFetchResult r = m_geoFetchResult ? *m_geoFetchResult : GeoFetchResult{};
+    m_geoFetchResult.reset();
+    m_geoFetchInFlight = false;
+
+    if (!r.ok) {
+        DebugLog::log("[auto-theme][geo] no location resolved (offline or API error)");
+        return;
+    }
+
+    DebugLog::log("[auto-theme][geo] resolved lat=%.4f lon=%.4f city=%s",
+                  r.lat, r.lon, r.city.c_str());
+
+    m_config.autoThemeGeoResolved = true;
+    m_config.autoThemeGeoLat = r.lat;
+    m_config.autoThemeGeoLon = r.lon;
+    m_config.autoThemeGeoCity = r.city;
+    m_autoTheme.setGeoLocation(switchu::services::GeoLocation{r.lat, r.lon});
+
+    // Persist the resolved location so future launches skip the network request.
+    if (m_configSaveFuture.valid())
+        m_configSaveFuture.wait();
+    m_configSaveFuture = m_threadPool.submit([cfg = m_config]() { cfg.save(); });
+
+    evaluateAutoTheme(true);
+    pushGeoDisplayToScreen();
+}
+
+void WiiUMenuApp::pushGeoDisplayToScreen() {
+    if (!m_autoThemeScreen)
+        return;
+
+    const bool resolved = m_config.autoThemeGeoResolved;
+    std::string city, sunrise, sunset;
+
+    if (resolved) {
+        city = m_config.autoThemeGeoCity.empty()
+            ? fmt::format("{:.2f}, {:.2f}", m_config.autoThemeGeoLat, m_config.autoThemeGeoLon)
+            : m_config.autoThemeGeoCity;
+
+        auto& i18n = nxui::I18n::instance();
+        const auto snap = m_clockService.refresh();
+        const auto sun = m_autoTheme.geoSunTimes(snap);
+        if (sun.valid) {
+            if (sun.polarDay) {
+                sunrise = sunset = i18n.tr("autotheme.geo_midnight_sun", "Midnight sun");
+            } else if (sun.polarNight) {
+                sunrise = sunset = i18n.tr("autotheme.geo_polar_night", "Polar night");
+            } else {
+                auto fmtHour = [this](double h) {
+                    int hh = static_cast<int>(std::floor(h));
+                    int mm = static_cast<int>(std::llround((h - hh) * 60.0));
+                    if (mm >= 60) { mm -= 60; ++hh; }
+                    hh = ((hh % 24) + 24) % 24;
+                    if (m_config.clockUse12Hour) {
+                        int h12 = hh % 12;
+                        if (h12 == 0) h12 = 12;
+                        return fmt::format("{}:{:02d} {}", h12, mm, hh >= 12 ? "PM" : "AM");
+                    }
+                    return fmt::format("{:02d}:{:02d}", hh, mm);
+                };
+                sunrise = fmtHour(sun.sunriseLocalHours);
+                sunset = fmtHour(sun.sunsetLocalHours);
+            }
+        }
+    }
+
+    m_autoThemeScreen->updateGeoDisplay(resolved, city, sunrise, sunset);
+}
+
+void WiiUMenuApp::applyUiLanguage() {
+    auto& i18n = nxui::I18n::instance();
+    if (m_config.uiLanguageOverride == "auto" || m_config.uiLanguageOverride.empty())
+        i18n.setLanguageAuto();
+    else
+        i18n.setLanguage(m_config.uiLanguageOverride);
+    m_accessibility.setVoiceForLanguageTag(i18n.activeLanguageTag());
+}
+
+std::string WiiUMenuApp::resolveThemeAssetPath(const ThemePreset& preset, const std::string& rawPath) const {
+    if (rawPath.empty())
+        return {};
+    if (isAbsoluteThemePath(rawPath))
+        return rawPath;
+    if ((preset.source == ThemePresetSource::InstalledPackage || preset.source == ThemePresetSource::BuiltIn)
+        && !preset.installPath.empty())
+        return joinPath(preset.installPath, rawPath);
+    return joinPath(SD_ASSETS, rawPath);
+}
+
+ThemePreset WiiUMenuApp::buildEffectiveThemePreset() {
+    ThemePreset effective;
+    if (ThemePreset* preset = findPresetPtr(m_activePresetName))
+        effective = *preset;
+
+    effective.mode = m_activeMode;
+    effective.colors = m_activeColors;
+    return effective;
+}
+
+void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
+    auto& gpu = app().gpu();
+    auto& ren = app().renderer();
+    const bool forceResourceReload = m_forceThemeResourceReload;
+
+    const std::string fallbackFontPath = std::string(SD_ASSETS) + "/fonts/DejaVuSans.ttf";
+    // Settings > HomeNX > Fonts wins over the theme's own font.
+    const std::string homeFont = fontchoice::chosen("home");
+    const std::string chosenFontPath = homeFont.empty() ? std::string() : std::string(SD_ASSETS) + "/fonts/" + homeFont;
+    const std::string regularFontPath = !chosenFontPath.empty() ? chosenFontPath
+        : resolveThemeAssetPath(preset, preset.fonts.regularPath);
+    const std::string smallFontPath = !chosenFontPath.empty() ? chosenFontPath : resolveThemeAssetPath(
+        preset,
+        !preset.fonts.smallPath.empty() ? preset.fonts.smallPath : preset.fonts.regularPath);
+    const std::string themeIconsBase = resolveThemeAssetPath(preset, preset.icons.basePath);
+    const std::string backgroundImagePath = resolveThemeAssetPath(preset, preset.background.imagePath);
+
+    // This application supersedes any retry left by the previous theme.
+    m_pendingBackgroundImagePath.clear();
+    m_backgroundImageRetryFrames = 0;
+    m_backgroundImageRetryAttempts = 0;
+
+    const std::string presetRef = preset.id.empty() ? preset.name : preset.id;
+    DebugLog::log("[theme-apply] resources start: preset=%s regularFont=%s smallFont=%s iconsBase=%s bgImage=%s",
+                  presetRef.c_str(),
+                  safeLogPath(regularFontPath),
+                  safeLogPath(smallFontPath),
+                  safeLogPath(themeIconsBase),
+                  safeLogPath(backgroundImagePath));
+
+    bool settingsLayoutNeedsRebuild = false;
+
+    const bool regularFontExists = !regularFontPath.empty() && pathExists(regularFontPath);
+    const std::string desiredRegularFontPath = regularFontExists ? regularFontPath : fallbackFontPath;
+    const bool regularFontNeedsReload = forceResourceReload || m_loadedRegularFontPath != desiredRegularFontPath;
+
+    const bool smallFontExists = !smallFontPath.empty() && pathExists(smallFontPath);
+    const std::string desiredSmallFontPath = smallFontExists ? smallFontPath : fallbackFontPath;
+    const bool smallFontNeedsReload = forceResourceReload || m_loadedSmallFontPath != desiredSmallFontPath;
+
+    const std::string defaultGameCardPath = std::string(SD_ASSETS) + "/icons/gamecard.png";
+    const std::string gameCardPath = !themeIconsBase.empty() ? joinPath(themeIconsBase, "gamecard.png") : std::string();
+    const bool gameCardExists = !gameCardPath.empty() && pathExists(gameCardPath);
+    const std::string desiredGameCardPath = gameCardExists ? gameCardPath : defaultGameCardPath;
+    const bool gameCardNeedsReload = forceResourceReload || m_loadedGameCardPath != desiredGameCardPath;
+
+    const bool imageExists = !backgroundImagePath.empty() && pathExists(backgroundImagePath);
+    const bool wantsBackgroundImage = imageExists;
+    const bool backgroundImageNeedsReload = forceResourceReload
+        || m_loadedBackgroundImagePath != backgroundImagePath
+        || m_backgroundImageLoaded != wantsBackgroundImage;
+
+    const bool needsGpuResourceReload = regularFontNeedsReload
+        || smallFontNeedsReload
+        || gameCardNeedsReload
+        || backgroundImageNeedsReload;
+    if (needsGpuResourceReload) {
+        DebugLog::log("[theme-apply] waiting for GPU idle before reloading theme resources");
+        gpu.waitIdle();
+    }
+
+    if (regularFontNeedsReload) {
+        bool regularFontLoaded = regularFontExists && m_fontNormal.load(gpu, ren, regularFontPath, 24);
+        DebugLog::log("[theme-apply] regular font: path=%s exists=%d reloaded=%d loaded=%d",
+                      safeLogPath(regularFontPath),
+                      regularFontExists ? 1 : 0,
+                      1,
+                      regularFontLoaded ? 1 : 0);
+        if (!regularFontLoaded) {
+            regularFontLoaded = m_fontNormal.load(gpu, ren, fallbackFontPath, 24);
+            DebugLog::log("[theme-apply] regular font fallback: path=%s loaded=%d",
+                          fallbackFontPath.c_str(),
+                          regularFontLoaded ? 1 : 0);
+        }
+        if (regularFontLoaded) {
+            m_loadedRegularFontPath = desiredRegularFontPath;
+            settingsLayoutNeedsRebuild = true;
+        }
+    } else {
+        DebugLog::log("[theme-apply] regular font: path=%s exists=%d reloaded=%d loaded=%d",
+                      safeLogPath(regularFontPath),
+                      regularFontExists ? 1 : 0,
+                      0,
+                      1);
+    }
+
+    if (smallFontNeedsReload) {
+        bool smallFontLoaded = smallFontExists && m_fontSmall.load(gpu, ren, smallFontPath, 18);
+        DebugLog::log("[theme-apply] small font: path=%s exists=%d reloaded=%d loaded=%d",
+                      safeLogPath(smallFontPath),
+                      smallFontExists ? 1 : 0,
+                      1,
+                      smallFontLoaded ? 1 : 0);
+        if (!smallFontLoaded) {
+            smallFontLoaded = m_fontSmall.load(gpu, ren, fallbackFontPath, 18);
+            DebugLog::log("[theme-apply] small font fallback: path=%s loaded=%d",
+                          fallbackFontPath.c_str(),
+                          smallFontLoaded ? 1 : 0);
+        }
+        if (smallFontLoaded) {
+            m_loadedSmallFontPath = desiredSmallFontPath;
+            settingsLayoutNeedsRebuild = true;
+        }
+    } else {
+        DebugLog::log("[theme-apply] small font: path=%s exists=%d reloaded=%d loaded=%d",
+                      safeLogPath(smallFontPath),
+                      smallFontExists ? 1 : 0,
+                      0,
+                      1);
+    }
+
+    if (gameCardNeedsReload) {
+        bool gameCardLoaded = gameCardExists && m_gameCardTex.loadFromFile(gpu, ren, gameCardPath);
+        DebugLog::log("[theme-apply] gamecard icon: path=%s exists=%d reloaded=%d loaded=%d",
+                      safeLogPath(gameCardPath),
+                      gameCardExists ? 1 : 0,
+                      1,
+                      gameCardLoaded ? 1 : 0);
+        if (!gameCardLoaded) {
+            gameCardLoaded = m_gameCardTex.loadFromFile(gpu, ren, defaultGameCardPath);
+            DebugLog::log("[theme-apply] gamecard fallback: path=%s loaded=%d",
+                          defaultGameCardPath.c_str(),
+                          gameCardLoaded ? 1 : 0);
+        }
+        if (gameCardLoaded)
+            m_loadedGameCardPath = desiredGameCardPath;
+    } else {
+        DebugLog::log("[theme-apply] gamecard icon: path=%s exists=%d reloaded=%d loaded=%d",
+                      safeLogPath(gameCardPath),
+                      gameCardExists ? 1 : 0,
+                      0,
+                      1);
+    }
+
+    if (m_background) {
+        DebugLog::log("[theme-apply] background config start: preset=%s", presetRef.c_str());
+        WaraWaraBackground::Config backgroundConfig;
+        backgroundConfig.layout = toBackgroundLayout(preset.background.layout);
+        backgroundConfig.shapeSet = toBackgroundShapeSet(preset.background.shapeSet);
+        backgroundConfig.symmetry = toBackgroundSymmetry(preset.background.symmetry);
+        backgroundConfig.shapeCount = preset.background.shapeCount;
+        backgroundConfig.gridColumns = preset.background.gridColumns;
+        backgroundConfig.gridRows = preset.background.gridRows;
+        backgroundConfig.spacingX = preset.background.spacingX;
+        backgroundConfig.spacingY = preset.background.spacingY;
+        backgroundConfig.sizeMin = preset.background.sizeMin;
+        backgroundConfig.sizeMax = preset.background.sizeMax;
+        backgroundConfig.speedMin = preset.background.speedMin;
+        backgroundConfig.speedMax = preset.background.speedMax;
+        backgroundConfig.wobble = preset.background.wobble;
+        backgroundConfig.opacity = preset.background.opacity;
+        backgroundConfig.rotationSpeed = preset.background.rotationSpeed;
+        backgroundConfig.fixedOrientation = preset.background.fixedOrientation;
+        backgroundConfig.orientationDegrees = preset.background.orientationDegrees;
+        backgroundConfig.cornerRoundness = preset.background.cornerRoundness;
+        backgroundConfig.imageOpacity = preset.background.imageOpacity;
+        backgroundConfig.imageCover = preset.background.imageCover;
+        m_background->setConfig(backgroundConfig);
+
+        if (backgroundImageNeedsReload) {
+            const bool imageLoaded = imageExists && m_background->loadImage(gpu, ren, backgroundImagePath);
+            DebugLog::log("[theme-apply] background image: path=%s exists=%d reloaded=%d loaded=%d",
+                          safeLogPath(backgroundImagePath),
+                          imageExists ? 1 : 0,
+                          1,
+                          imageLoaded ? 1 : 0);
+            if (!imageLoaded) {
+                if (m_backgroundImageLoaded)
+                    m_background->clearImage();
+                m_backgroundImageLoaded = false;
+                m_loadedBackgroundImagePath.clear();
+                DebugLog::log("[theme-apply] background image cleared");
+                if (!backgroundImagePath.empty()) {
+                    m_pendingBackgroundImagePath = backgroundImagePath;
+                    m_backgroundImageRetryFrames = 2;
+                    DebugLog::log("[theme-apply] background image retry scheduled: path=%s",
+                                  safeLogPath(backgroundImagePath));
+                }
+            } else {
+                m_backgroundImageLoaded = true;
+                m_loadedBackgroundImagePath = backgroundImagePath;
+            }
+        } else {
+            DebugLog::log("[theme-apply] background image: path=%s exists=%d reloaded=%d loaded=%d",
+                          safeLogPath(backgroundImagePath),
+                          imageExists ? 1 : 0,
+                          0,
+                          m_backgroundImageLoaded ? 1 : 0);
+        }
+    } else {
+        DebugLog::log("[theme-apply] background widget missing");
+    }
+
+    if (settingsLayoutNeedsRebuild && m_settings && m_settings->isActive()) {
+        m_settings->rebuildCurrentTab();
+        DebugLog::log("[theme-apply] settings current tab rebuilt for font change");
+    }
+
+    if (needsGpuResourceReload)
+        ren.reclaimReleasedTextureSlotsAfterIdle();
+
+    DebugLog::log("[theme-apply] resources done: preset=%s", presetRef.c_str());
+}
+
+void WiiUMenuApp::retryPendingBackgroundImage() {
+    if (m_pendingBackgroundImagePath.empty() || !m_background)
+        return;
+    if (m_backgroundImageRetryFrames > 0) {
+        --m_backgroundImageRetryFrames;
+        return;
+    }
+
+    const std::string expectedPath = resolveThemeAssetPath(
+        m_effectivePreset, m_effectivePreset.background.imagePath);
+    if (expectedPath != m_pendingBackgroundImagePath) {
+        DebugLog::log("[theme-apply] background retry cancelled after theme changed");
+        m_pendingBackgroundImagePath.clear();
+        return;
+    }
+
+    ++m_backgroundImageRetryAttempts;
+    const bool exists = pathExists(m_pendingBackgroundImagePath);
+    bool loaded = false;
+    if (exists) {
+        app().gpu().waitIdle();
+        loaded = m_background->loadImage(app().gpu(), app().renderer(),
+                                         m_pendingBackgroundImagePath);
+    }
+    DebugLog::log("[theme-apply] background retry %d/3: path=%s exists=%d loaded=%d",
+                  m_backgroundImageRetryAttempts,
+                  safeLogPath(m_pendingBackgroundImagePath),
+                  exists ? 1 : 0, loaded ? 1 : 0);
+
+    if (loaded) {
+        m_backgroundImageLoaded = true;
+        m_loadedBackgroundImagePath = m_pendingBackgroundImagePath;
+        m_pendingBackgroundImagePath.clear();
+        m_backgroundImageRetryAttempts = 0;
+        return;
+    }
+
+    if (m_backgroundImageRetryAttempts >= 3) {
+        DebugLog::log("[theme-apply] background retry exhausted: path=%s",
+                      safeLogPath(m_pendingBackgroundImagePath));
+        m_pendingBackgroundImagePath.clear();
+        return;
+    }
+    m_backgroundImageRetryFrames = 2 << (m_backgroundImageRetryAttempts - 1);
+}
+
+void WiiUMenuApp::applyTheme() {
+    DebugLog::log("[theme-apply] widget recolor start");
+    m_background->setAccentColor(m_theme.backgroundAccent);
+    m_background->setSecondaryColor(m_theme.background);
+    m_background->setShapeColor(m_theme.shapeColor);
+    DebugLog::log("[theme-apply] widget recolor background done");
+
+    for (auto& icon : m_grid->allIcons()) {
+        icon->setBaseColor(m_theme.iconDefault);
+        icon->setBorderColor(m_theme.panelBorder);
+        icon->setHighlightColor(m_theme.panelHighlight);
+        icon->setCornerRadius(m_theme.iconCornerRadius);
+        icon->setLoadingColor(m_theme.cursorNormal);
+        icon->setThemeMode(m_theme.mode);
+    }
+    DebugLog::log("[theme-apply] widget recolor grid icons done");
+
+    m_cursor->setColor(m_theme.cursorNormal);
+    m_cursor->setCornerRadius(m_theme.cursorCornerRadius);
+    m_cursor->setBorderWidth(m_theme.cursorBorderWidth);
+    if (m_pointerCursor) {
+        m_pointerCursor->setColor(m_theme.cursorNormal);
+        m_pointerCursor->setCornerRadius(15.f);
+        m_pointerCursor->setBorderWidth(2.5f);
+    }
+    DebugLog::log("[theme-apply] widget recolor cursors done");
+
+    m_clock->setBaseColor(m_theme.panelBase);
+    m_clock->setBorderColor(m_theme.panelBorder);
+    m_clock->setHighlightColor(m_theme.panelHighlight);
+    m_clock->setTextColor(m_theme.textPrimary);
+    m_clock->setSecondaryTextColor(m_theme.textSecondary);
+
+    m_battery->setBaseColor(m_theme.panelBase);
+    m_battery->setBorderColor(m_theme.panelBorder);
+    m_battery->setHighlightColor(m_theme.panelHighlight);
+    m_battery->setTextColor(m_theme.textPrimary);
+
+    for (const auto& banner : {m_discordBanner, m_nowPlaying}) {
+        if (!banner) continue;
+        banner->setBaseColor(m_theme.panelBase.withAlpha(m_theme.mode == nxui::ThemeMode::Dark ? 0.92f : 0.88f));
+        banner->setBorderColor(m_theme.panelBorder.withAlpha(0.84f));
+        banner->setHighlightColor(m_theme.panelHighlight.withAlpha(0.42f));
+        banner->setTextColor(m_theme.textPrimary);
+    }
+
+    m_titlePill->setBaseColor(m_theme.panelBase.withAlpha(
+        m_theme.mode == nxui::ThemeMode::Dark ? 0.90f : 0.86f));
+    m_titlePill->setBorderColor(m_theme.panelBorder.withAlpha(0.84f));
+    m_titlePill->setHighlightColor(m_theme.panelHighlight.withAlpha(0.42f));
+    m_titlePill->setTextColor(m_theme.textPrimary);
+
+    m_pageIndicator->setBaseColor(m_theme.panelBase);
+    m_pageIndicator->setBorderColor(m_theme.panelBorder);
+    m_pageIndicator->setHighlightColor(m_theme.panelHighlight);
+    m_pageIndicator->setTheme(&m_theme);
+    if (m_folderHeader) {
+        m_folderHeader->setBaseColor(m_theme.panelBase);
+        m_folderHeader->setBorderColor(m_theme.panelBorder);
+        m_folderHeader->setHighlightColor(m_theme.panelHighlight);
+    }
+    if (m_folderHeaderLabel)
+        m_folderHeaderLabel->setTextColor(m_theme.textPrimary);
+    if (m_profileLock)
+        m_profileLock->setTheme(&m_theme);
+    if (m_bell)
+        m_bell->setTheme(&m_theme);
+    if (m_profileCarousel)
+        m_profileCarousel->setTheme(&m_theme);
+    DebugLog::log("[theme-apply] widget recolor HUD done");
+
+    m_userSelect->setTheme(&m_theme);
+    m_userSelect->cursor().setColor(m_theme.cursorNormal);
+
+    if (m_dialog) {
+        m_dialog->setTheme(&m_theme);
+        m_dialog->setBaseColor(m_theme.panelBase);
+        m_dialog->setBorderColor(m_theme.panelBorder);
+        m_dialog->setHighlightColor(m_theme.panelHighlight);
+        m_dialog->cursor().setColor(m_theme.cursorNormal);
+    }
+    if (m_contextMenu)
+        m_contextMenu->setTheme(&m_theme);
+    DebugLog::log("[theme-apply] widget recolor overlays done");
+
+    if (m_settings)
+        m_settings->setTheme(&m_theme);
+    if (m_themeShop)
+        m_themeShop->setTheme(&m_theme);
+    if (m_gameOptions)
+        m_gameOptions->setTheme(&m_theme);
+    if (m_steamGridDbPicker)
+        m_steamGridDbPicker->setTheme(&m_theme);
+    if (m_folderOptions)
+        m_folderOptions->setTheme(&m_theme);
+    if (m_controllerTest)
+        m_controllerTest->setTheme(&m_theme);
+    if (m_quickSettings)
+        m_quickSettings->setTheme(&m_theme);
+    if (m_textEntry)
+        m_textEntry->setTheme(&m_theme);
+
+    m_sidebar.applyTheme(m_theme);
+    DebugLog::log("[theme-apply] widget recolor complete");
+}
+
+void WiiUMenuApp::rebuildThemeFromColors() {
+    DebugLog::log("[theme-apply] rebuild start: activePreset=%s", m_activePresetName.c_str());
+    m_effectivePreset = buildEffectiveThemePreset();
+    DebugLog::log("[theme-apply] effective preset resolved: id=%s name=%s source=%s installPath=%s",
+                  safeLogPath(m_effectivePreset.id),
+                  m_effectivePreset.name.c_str(),
+                  themeSourceName(m_effectivePreset.source),
+                  safeLogPath(m_effectivePreset.installPath));
+    m_theme = m_effectivePreset.toTheme();
+    DebugLog::log("[theme-apply] theme object rebuilt");
+
+    DebugLog::log("[theme-apply] applyThemeResources start: preset=%s",
+                  safeLogPath(m_effectivePreset.id.empty() ? m_effectivePreset.name : m_effectivePreset.id));
+    applyThemeResources(m_effectivePreset);
+    DebugLog::log("[theme-apply] applyThemeResources done: preset=%s",
+                  safeLogPath(m_effectivePreset.id.empty() ? m_effectivePreset.name : m_effectivePreset.id));
+
+    const std::string customIconsBase = resolveThemeAssetPath(m_effectivePreset, m_effectivePreset.icons.basePath);
+    DebugLog::log("[theme-apply] sidebar.reloadAssets start: customIcons=%s",
+                  safeLogPath(customIconsBase));
+    m_sidebar.reloadAssets(app().gpu(), app().renderer(), SD_ASSETS, customIconsBase);
+    DebugLog::log("[theme-apply] sidebar.reloadAssets done");
+
+    DebugLog::log("[theme-apply] applyTheme start");
+    applyTheme();
+    m_forceThemeResourceReload = false;
+    DebugLog::log("[theme-apply] rebuild complete: activePreset=%s", m_activePresetName.c_str());
+}
+
+ThemePreset* WiiUMenuApp::findPresetPtr(const std::string& name) {
+    for (auto& p : m_allPresets)
+        if (p.id == name || p.name == name) return &p;
+    return nullptr;
+}
+
+void WiiUMenuApp::deletePreset(const std::string& presetId) {
+    ThemePreset* preset = findPresetPtr(presetId);
+    if (!preset) return;
+
+    ThemePreset* activePreset = findPresetPtr(m_activePresetName);
+    std::string activeId = activePreset ? (activePreset->id.empty() ? activePreset->name : activePreset->id)
+                                        : m_activePresetName;
+    std::string idToDelete = preset->id.empty() ? preset->name : preset->id;
+    std::string nameToDelete = preset->name;
+    std::string installPath = preset->installPath;
+    std::string soundPreset = preset->soundPreset;
+    ThemePresetSource source = preset->source;
+    bool deletingActive = (activeId == idToDelete);
+
+    m_allPresets.erase(
+        std::remove_if(m_allPresets.begin(), m_allPresets.end(),
+            [&](const ThemePreset& p) { return p.id == idToDelete || p.name == nameToDelete; }),
+        m_allPresets.end());
+
+    auto userPresets = ThemePreset::loadUserPresets();
+    userPresets.erase(
+        std::remove_if(userPresets.begin(), userPresets.end(),
+            [&](const ThemePreset& p) { return p.id == idToDelete || p.name == nameToDelete; }),
+        userPresets.end());
+    ThemePreset::saveUserPresets(userPresets);
+
+    if (source == ThemePresetSource::InstalledPackage && !installPath.empty()) {
+        if (m_themeDeleteFuture.valid())
+            m_themeDeleteFuture.wait();
+        m_themeDeleteFuture = m_threadPool.submit([installPath]() {
+            const bool removed = removeDirectoryRecursive(installPath);
+            DebugLog::log("[theme-delete] async removal %s: %s",
+                          removed ? "complete" : "failed", safeLogPath(installPath));
+        });
+    }
+
+    if (!soundPreset.empty() && m_config.soundPreset == soundPreset) {
+        m_config.soundPreset = "wiiu";
+        changeSoundPreset(m_config.soundPreset);
+    }
+
+    if (deletingActive) {
+        m_activePresetName = defaultThemeRef();
+        m_config.themePreset = defaultThemeRef();
+
+        ThemePreset* fallback = findPresetPtr(defaultThemeRef());
+        if (!fallback)
+            fallback = findPresetPtr("Default Light");
+        if (fallback) {
+            m_activePresetName = fallback->id.empty() ? fallback->name : fallback->id;
+            m_config.themePreset = m_activePresetName;
+            m_activeColors = fallback->colors;
+            m_activeMode = fallback->mode;
+        }
+        rebuildThemeFromColors();
+    }
+
+    refreshThemeShopState();
+    m_audio.playSfx(Sfx::ConfirmPositive);
+}
+
+void WiiUMenuApp::startSoftwareDeletion(uint64_t titleId, const std::string& title,
+                                        bool closeGameOptionsOnSuccess) {
+    if (m_softwareDeleteFuture.valid()
+        && m_softwareDeleteFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return;
+    }
+
+    auto& i18n = nxui::I18n::instance();
+    m_softwareDeleteTitleId = titleId;
+    m_softwareDeleteTitle = title;
+    m_softwareDeleteClosesGameOptions = closeGameOptionsOnSuccess;
+    m_dialogReturnFocus = closeGameOptionsOnSuccess
+        ? static_cast<nxui::Widget*>(m_gameOptions.get())
+        : static_cast<nxui::Widget*>(m_settings.get());
+    if (m_progressDialog) {
+        m_progressDialog->show(
+            i18n.tr("game.uninstall_progress_title", "Deleting software"),
+            i18n.tr("game.uninstall_progress", "Please wait. Do not turn off the console.")
+                + std::string("\n") + title,
+            -1.f);
+        focusManager().setFocus(m_progressDialog.get());
+    }
+
+    DebugLog::log("[software-delete] queued title=%016llX",
+                  static_cast<unsigned long long>(titleId));
+    m_softwareDeleteResult = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    m_softwareDeleteFuture = m_threadPool.submit([this, titleId]() {
+        m_softwareDeleteResult = nsDeleteApplicationCompletely(titleId);
+    });
+}
+
+void WiiUMenuApp::syncSoftwareDeletion() {
+    if (!m_softwareDeleteFuture.valid()
+        || m_softwareDeleteFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return;
+    }
+
+    Result rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    try {
+        m_softwareDeleteFuture.get();
+        rc = m_softwareDeleteResult;
+    } catch (const std::exception& ex) {
+        DebugLog::log("[software-delete] worker exception: %s", ex.what());
+    } catch (...) {
+        DebugLog::log("[software-delete] worker exception: unknown");
+    }
+
+    if (m_progressDialog)
+        m_progressDialog->hide();
+
+    auto& i18n = nxui::I18n::instance();
+    if (R_SUCCEEDED(rc)) {
+        DebugLog::log("[software-delete] complete: %s", m_softwareDeleteTitle.c_str());
+        // Drop NACP/icon cache so a reinstall with a new icon is not stuck
+        // on the previous control_cache entry.
+        if (m_softwareDeleteTitleId != 0)
+            switchu::control_cache::remove(m_softwareDeleteTitleId);
+        m_audio.playSfx(Sfx::ConfirmPositive);
+        if (m_softwareDeleteClosesGameOptions && m_gameOptions) {
+            m_gameOptions->hide();
+        } else if (m_settings) {
+            m_settings->requestToast(
+                i18n.tr("settings.storage.uninstall_success", "Uninstalled successfully."), 2.8f);
+            m_settings->rebuildCurrentTab();
+            focusManager().setFocus(m_settings.get());
+        }
+        m_refreshQueued = true;
+        m_deferredRefreshFrames = std::max(m_deferredRefreshFrames, 3);
+    } else {
+        DebugLog::log("[software-delete] failed rc=0x%08X module=%u description=%u",
+                      rc, R_MODULE(rc), R_DESCRIPTION(rc));
+        const std::string details = fmt::format(
+            "{}\nResult: 0x{:08X} (module {}, description {})",
+            i18n.tr("settings.storage.uninstall_failed", "Failed to uninstall the selected title."),
+            rc, R_MODULE(rc), R_DESCRIPTION(rc));
+        if (m_dialog) {
+            m_dialog->show(
+                i18n.tr("settings.storage.uninstall_failed_title", "Uninstall Failed"),
+                details,
+                {{i18n.tr("button.ok", "OK"), []() {}, true}});
+            focusManager().setFocus(m_dialog.get());
+        }
+    }
+
+    m_softwareDeleteTitleId = 0;
+    m_softwareDeleteTitle.clear();
+    m_softwareDeleteClosesGameOptions = false;
+}

@@ -1,0 +1,559 @@
+{
+  "common": {
+    "auto": "Auto",
+    "na": "N/B",
+    "active": "Actief",
+    "disabled": "Uit"
+  },
+  "sidebar": {
+    "album": "Album",
+    "mii_editor": "Mii-editor",
+    "settings": "Instellingen",
+    "controllers": "Controllers",
+    "sleep": "Slaapstand",
+    "music": "Muziek",
+    "theme_shop": "Themawinkel"
+  },
+  "settings": {
+    "tabs": {
+      "system": "Systeem",
+      "audio": "Audio",
+      "display": "Beeld",
+      "internet": "Internet",
+      "controllers": "Controllers",
+      "bluetooth": "Bluetooth",
+      "sleep": "Slaapstand",
+      "music": "Muziek",
+      "theme": "Thema",
+      "storage": "Opslag",
+      "about": "Over",
+      "accessibility": "Toegankelijkheid"
+    },
+    "system": {
+      "firmware": "Firmwareversie",
+      "custom_firmware": "Custom Firmware",
+      "not_detected": "Niet gedetecteerd",
+      "emunand": "EmuNAND",
+      "inactive_sysnand": "Inactief / SysNAND",
+      "console_nickname": "Consolenaam",
+      "serial_number": "Serienummer",
+      "timezone": "Tijdzone",
+      "usb30": "USB 3.0",
+      "usb30_desc": "Activeer USB 3.0 voor snellere overdracht.",
+      "battery_lot": "Batterijpartij",
+      "ui_language": "Taal van de interface",
+      "console_language": "Taal van de console",
+      "region": "Regio",
+      "region_japan": "Japan",
+      "region_usa": "VS",
+      "region_europe": "Europa",
+      "region_australia": "Australië",
+      "region_hong_kong": "Hong Kong",
+      "region_taiwan": "Taiwan",
+      "region_south_korea": "Zuid-Korea",
+      "auto_update": "Automatische update",
+      "error_reporting": "Foutmelding",
+      "clock_12h": "12-uursklok",
+      "clock_12h_desc": "Toon de tijd in 12-uursformaat."
+    },
+    "audio": {
+      "speaker_auto_mute": "Automatisch dempen speakers",
+      "speaker_auto_mute_desc": "Dempt speakers automatisch bij aansluiten hoofdtelefoon.",
+      "headphone_warning": "Waarschuwing hoofdtelefoonvolume",
+      "acknowledged": "Gelezen",
+      "tv_audio_output": "TV-audio-uitgang",
+      "tv_audio_output_desc": "Selecteer audioformaat voor HDMI-uitgang naar TV.",
+      "mono": "Mono",
+      "stereo": "Stereo",
+      "surround": "Surround",
+      "tv_resolution": "TV-resolutie",
+      "tv_resolution_desc": "Pas HDMI-resolutie aan. Auto gebruikt aanbevolen waarde.",
+      "res_720p": "720p",
+      "res_1080p": "1080p",
+      "hdmi_rgb_range": "HDMI RGB-bereik",
+      "hdmi_rgb_range_desc": "Volledig voor PC-monitoren, Beperkt voor de meeste TV's.",
+      "full": "Volledig",
+      "limited": "Beperkt"
+    },
+    "display": {
+      "brightness": "Helderheid",
+      "auto_brightness": "Automatische helderheid",
+      "auto_brightness_desc": "Past helderheid automatisch aan op basis van omgevingslicht.",
+      "burn_in": "Inbranden verminderen",
+      "burn_in_desc": "Vermindert inbranden van het scherm bij langdurig gebruik.",
+      "tv_screen_size": "TV-schermgrootte",
+      "tv_screen_size_desc": "Pas overscan aan zodat het volledige beeld zichtbaar is.",
+      "album_storage": "Albumopslag",
+      "album_storage_desc": "Waar screenshots en video's worden opgeslagen.",
+      "album_sd": "SD-kaart",
+      "album_nand": "NAND",
+      "cursor_motion": "Cursorbeweging",
+      "cursor_motion_desc": "Kies of de selectiecursor vloeiend of direct verplaatst.",
+      "cursor_translate": "Vloeiend",
+      "cursor_teleport": "Direct",
+      "page_transition": "Paginaovergang",
+      "page_transition_desc": "Kies of het wisselen van pagina de raster vloeiend verschuift of direct wisselt.",
+      "page_translate": "Vloeiend",
+      "page_teleport": "Direct",
+      "ui_wireframe": "UI-draadmodel",
+      "ui_wireframe_desc": "Toont contouren van alle Box-widgets voor lay-outdebugging."
+    },
+    "internet": {
+      "wifi_ssid": "WiFi-netwerk",
+      "ip_address": "IP-adres",
+      "not_connected": "Niet verbonden",
+      "wifi": "WiFi",
+      "wifi_desc": "Zet wifi aan of uit.",
+      "auto_app_download": "Automatisch apps downloaden",
+      "auto_app_download_desc": "Downloadt automatisch updates voor geïnstalleerde games.",
+      "mac_address": "MAC-adres",
+      "dns": "DNS",
+      "dns_auto": "Auto (DHCP)"
+    },
+    "controllers": {
+      "vibration": "Trilling",
+      "usb_wired": "USB-bedrade communicatie",
+      "usb_wired_desc": "Gebruik USB-bedrade modus om latentie te verminderen bij compatibele controllers.",
+      "nfc": "NFC (amiibo)"
+    },
+    "bluetooth": {
+      "bluetooth": "Bluetooth",
+      "afh": "Bluetooth AFH",
+      "general": "Algemeen",
+      "connected_device": "Verbonden apparaat",
+      "no_device_connected": "Geen apparaat verbonden",
+      "disconnect": "Verbinding verbreken",
+      "paired_devices": "Gekoppelde apparaten",
+      "no_paired_devices": "Geen gekoppelde apparaten",
+      "discover_devices": "Apparaten zoeken",
+      "start_search": "Zoeken naar apparaten...",
+      "stop_search": "Zoeken stoppen",
+      "connect": "Verbinden",
+      "unpair": "Ontkoppelen",
+      "pair_connect": "Koppelen & verbinden",
+      "device_actions": "Apparaatacties",
+      "connected": "Connected",
+      "not_connected": "Not connected"
+    },
+    "sleep": {
+      "1min": "1 min",
+      "3min": "3 min",
+      "5min": "5 min",
+      "10min": "10 min",
+      "30min": "30 min",
+      "1h": "1 uur",
+      "2h": "2 uur",
+      "3h": "3 uur",
+      "6h": "6 uur",
+      "12h": "12 uur",
+      "never": "Nooit",
+      "handheld": "Automatische slaapstand handheld",
+      "handheld_desc": "Tijd tot automatische slaapstand in handheld-modus.",
+      "docked": "Automatische slaapstand dock",
+      "docked_desc": "Tijd tot automatische slaapstand in dock.",
+      "media_sleep": "Slaapstand tijdens media",
+      "media_sleep_desc": "Sta automatische slaapstand toe tijdens mediagebruik.",
+      "wake_power": "Wakker worden bij stroom",
+      "wake_power_desc": "Maak de console wakker bij aansluiten of loskoppelen van de adapter."
+    },
+    "theme": {
+      "preset": "Voorinstelling",
+      "menu_mode": "Menu-modus",
+      "mode_dark": "Donker",
+      "mode_light": "Licht",
+      "accent": "Accent",
+      "background": "Achtergrond",
+      "bg_accent": "Achtergrondaccent",
+      "shapes": "Zwevende vormen",
+      "delete_preset": "Voorinstelling verwijderen",
+      "save_preset": "Opslaan als voorinstelling",
+      "reset_defaults": "Standaardwaarden herstellen",
+      "builtin_readonly": "Ingebouwde voorinstellingen kunnen niet worden verwijderd."
+    },
+    "music": {
+      "sound_preset": "Geluidsvoorinstelling",
+      "menu_music": "Menu-muziek",
+      "music_volume": "Muziekvolume",
+      "sfx_volume": "SFX-volume",
+      "next_track": "Volgend nummer",
+      "track_changed": "Nummer gewijzigd"
+    },
+    "storage": {
+      "internal": "Systeemgeheugen",
+      "internal_desc": "Toont gebruikt systeemgeheugen en vrije opslagruimte.",
+      "internal_unavailable": "Kan interne opslag niet opvragen.",
+      "sd": "microSD-kaart",
+      "sd_desc": "Toont gebruikt microSD-opslag en vrije opslagruimte.",
+      "sd_unavailable": "Geen microSD-kaart gedetecteerd of toegang geweigerd.",
+      "available": "Beschikbaar",
+      "state_installed": "Geïnstalleerd",
+      "state_corrupt": "Beschadigd",
+      "state_unknown": "Onbekend",
+      "installed_section": "Geïnstalleerde software",
+      "empty_library": "Geen geïnstalleerde games gevonden",
+      "select_game": "Geïnstalleerd spel",
+      "select_game_desc": "Selecteer een titel om details te bekijken of te verwijderen.",
+      "uninstall_game": "Geselecteerd spel verwijderen",
+      "uninstall_game_desc": "Verwijdert de geselecteerde titel permanent van het systeem.",
+      "uninstall_confirm_title": "Spel verwijderen",
+      "uninstall_confirm_msg": "Verwijder %s van het systeem?",
+      "uninstall_success_title": "Verwijderen voltooid",
+      "uninstall_success": "Succesvol verwijderd.",
+      "uninstall_failed_title": "Verwijderen mislukt",
+      "uninstall_failed": "Het geselecteerde titel kon niet worden verwijderd.",
+      "location_internal": "Intern",
+      "location_sd": "microSD",
+      "location_system": "Systeem",
+      "size_unknown": "Onbekende grootte",
+      "capacity": "Capaciteit",
+      "used": "Gebruikt",
+      "summary": "Samenvatting",
+      "details": "Details",
+      "delete": "Verwijderen"
+    },
+    "about": {
+      "version": "Versie",
+      "author": "Auteur",
+      "license": "Licentie",
+      "license_value": "GPL-3.0",
+      "acknowledgements": "Dankbetuigingen",
+      "acknowledgements_desc": "Dank aan xortroll voor de hulp met het uLaunch-project en voor de steun en adviezen tijdens de ontwikkeling.",
+      "source_code": "Broncode",
+      "source_code_value": "github.com/PoloNX/SwitchU"
+    },
+    "accessibility": {
+      "voice": "Spraak",
+      "voice_desc": "Leest het geselecteerde item en beschikbare acties voor.",
+      "voice_language": "Taal van stem",
+      "voice_language_desc": "Volgt de systeem- of interfacetaal.",
+      "speech_rate": "Spreeksnelheid",
+      "speech_rate_desc": "Past de spreeksnelheid aan.",
+      "words_per_minute": "wpm",
+      "speak_hints": "Actiehints voorlezen",
+      "speak_hints_desc": "Leest beschikbare acties na het geselecteerde item.",
+      "repeat_context": "Locatie steeds herhalen",
+      "repeat_context_desc": "Herhaalt het huidige gebied bij elke focusbeweging.",
+      "speak_position": "Positie voorlezen",
+      "speak_position_desc": "Leest rij, kolom en positie voor wanneer beschikbaar."
+    }
+  },
+  "userselect": {
+    "title": "Wie speelt er?"
+  },
+  "game": {
+    "move": "Verplaatsen",
+    "move_prefix": "Verplaatsen: ",
+    "close_title": "Spel sluiten",
+    "close_prefix": "Sluiten",
+    "close_suffix": "?\nNiet-opgeslagen voortgang gaat verloren."
+  },
+  "power": {
+    "title": "Energie",
+    "choose_action": "Kies een energieactie.",
+    "sleep": "Slaapstand",
+    "shutdown": "Uitschakelen",
+    "reboot": "Opnieuw opstarten"
+  },
+  "languages": {
+    "ja-JP": "Japans",
+    "en-US": "Engels (VS)",
+    "fr-FR": "Frans",
+    "de-DE": "Duits",
+    "it-IT": "Italiaans",
+    "es-ES": "Spaans",
+    "zh-CN": "Chinees",
+    "ko-KR": "Koreaans",
+    "nl-NL": "Nederlands",
+    "pt-PT": "Portugees",
+    "ru-RU": "Russisch",
+    "zh-TW": "Traditioneel Chinees",
+    "en-GB": "Engels (VK)",
+    "fr-CA": "Frans (Canada)",
+    "es-419": "Spaans (Latijns-Amerika)",
+    "pt-BR": "Portugees (Brazilië)"
+  },
+  "error": {
+    "title": "Kan niet starten",
+    "gamecard_not_inserted": "Spelkaart is niet geplaatst.",
+    "needs_verify": "Spelgegevens moeten worden geverifieerd.",
+    "needs_update": "Er is een verplichte update beschikbaar.",
+    "no_contents": "Spelgegevens ontbreken.",
+    "cannot_launch": "Dit spel kan niet worden gestart."
+  },
+  "button": {
+    "ok": "OK",
+    "cancel": "Annuleren",
+    "delete": "Verwijderen",
+    "close": "Close",
+    "replace": "Replace"
+  },
+  "themeshop": {
+    "source": {
+      "builtin": "Ingebouwd",
+      "custom": "Eigen",
+      "community": "Community",
+      "options": "Opties",
+      "unknown": "Onbekend"
+    },
+    "tabs": {
+      "installed": "Geïnstalleerd",
+      "community": "Community",
+      "options": "Opties"
+    },
+    "search": {
+      "button": "Zoeken",
+      "guide": "Thema’s zoeken",
+      "unavailable": "Zoektoetsenbord niet beschikbaar.",
+      "no_results": "Geen thema’s gevonden.",
+      "no_results_hint": "Druk op X of gebruik Zoeken om het filter te wijzigen of te wissen."
+    },
+    "installed": {
+      "title": "Geïnstalleerde thema’s",
+      "subtitle": "Je lokale thema’s als galerij.",
+      "empty": "Geen geïnstalleerde thema’s.",
+      "status": "Status",
+      "status_active": "Actief",
+      "status_available": "Beschikbaar",
+      "sound": "Meegeleverd geluidspakket",
+      "sound_none": "Geen",
+      "remove_hint": "Dit thema kan van de console worden verwijderd.",
+      "builtin_hint": "Dit thema hoort bij de app.",
+      "apply": "Thema toepassen",
+      "remove": "Thema verwijderen"
+    },
+    "community": {
+      "title": "Community-thema’s",
+      "subtitle": "Een visuele catalogus, geen instellingenpagina.",
+      "counter_loading": "Laden",
+      "refresh": "Vernieuwen",
+      "refreshing": "Vernieuwen",
+      "loading": "Themacatalogus laden...",
+      "catalog_empty": "Geen gepubliceerde thema’s in de catalogus.",
+      "catalog_failed": "Catalogus kon niet worden geladen. Gebruik Vernieuwen.",
+      "empty_hint": "Voeg thema’s toe aan de repository en ze verschijnen hier.",
+      "author_unknown": "Onbekend",
+      "version": "Versie",
+      "version_unknown": "Onbekend",
+      "manifest": "Manifest",
+      "manifest_missing": "Niet opgegeven",
+      "cover_missing": "Nog geen screenshot voor dit thema.",
+      "cover_present": "Links/Rechts voor screenshots, A voor volledig scherm.",
+      "cover_single": "A opent deze screenshot volledig.",
+      "cover_loading": "Themascreenshot laden...",
+      "cover_unavailable": "Screenshot kon niet worden geladen. Plaatshouder getoond.",
+      "install": "Installeren",
+      "download_apply": "Download + toepassen",
+      "transfer_busy": "Er loopt al een thema-overdracht.",
+      "install_pending": "Installatie is nog niet gekoppeld.",
+      "download_apply_pending": "Download + toepassen is nog niet gekoppeld.",
+      "selected_missing": "Het gekozen community-thema staat niet meer in de catalogus.",
+      "overwrite_apply_title": "Thema vervangen en toepassen",
+      "overwrite_apply_message": "Er is al een pakket met deze thema-ID. Vervangen door de GitHub-versie en toepassen?",
+      "overwrite_install_title": "Geïnstalleerd thema vervangen",
+      "overwrite_install_message": "Er is al een pakket met deze thema-ID. Vervangen door de GitHub-versie?"
+    },
+    "transfer": {
+      "prepare_apply": "Download + toepassen voorbereiden...",
+      "prepare_install": "Download + installatie voorbereiden...",
+      "unknown_error": "Onbekende overdrachtsfout",
+      "dialog_title": "Thema downloaden",
+      "downloading": "Thema downloaden...",
+      "downloading_file": "Downloaden",
+      "finalize_apply": "Installatie afronden voor toepassen...",
+      "finalize_install": "Installatie afronden...",
+      "installed_applying": "Thema geïnstalleerd. Toepassen...",
+      "installed": "Thema geïnstalleerd.",
+      "installed_applied": "Thema geïnstalleerd en toegepast.",
+      "installed_apply_failed": "Thema geïnstalleerd, maar niet automatisch toegepast."
+    },
+    "preview": {
+      "loading": "Screenshot laden...",
+      "unavailable": "Screenshot niet beschikbaar",
+      "missing": "Geen screenshot",
+      "prev": "Vorige",
+      "next": "Volgende"
+    },
+    "accessibility": {
+      "fullscreen_preview": "Volledig scherm",
+      "fullscreen_actions": "B sluit de preview.",
+      "preview_area": "Preview",
+      "actions_area": "Acties",
+      "detail": "Detail",
+      "author": "Auteur",
+      "detail_actions": "Links en rechts wisselen bediening. A bevestigt. B terug.",
+      "search_refresh": "Zoeken en vernieuwen",
+      "search_bar": "Zoeken",
+      "header_actions": "Links en rechts om te kiezen. A bevestigt. Omlaag naar het raster.",
+      "search_actions": "A om te zoeken. Omlaag naar het raster.",
+      "pagination": "Pagina’s",
+      "pagination_actions": "Links en rechts wisselen knop. A wisselt pagina. Omhoog naar het raster.",
+      "no_theme": "Geen thema",
+      "grid_actions": "Richtingsknoppen om te navigeren. A opent details. B terug naar tabs."
+    }
+  },
+  "hint": {
+    "repeat": "Herhaal",
+    "voice": "Stem",
+    "sort_custom": "Mijn volgorde",
+    "sort_alpha": "A-Z",
+    "sort_recent": "Recent"
+  },
+  "accessibility": {
+    "speech": {
+      "enabled": "Spraak ingeschakeld.",
+      "disabled": "Spraak uitgeschakeld. Spraakhulp gestopt."
+    },
+    "context": {
+      "dialog": "Dialoog",
+      "profile_selection": "Profielkeuze",
+      "settings": "Instellingen",
+      "themes": "Thema’s",
+      "main_menu": "Hoofdmenu",
+      "page": "pagina",
+      "of": "van",
+      "left_sidebar": "Linkerzijbalk",
+      "right_sidebar": "Rechterzijbalk",
+      "user_profiles": "Gebruikersprofielen"
+    },
+    "roles": {
+      "button": "knop",
+      "game": "spel",
+      "game_card": "gamecard",
+      "slot": "vak",
+      "profile": "profiel",
+      "toggle": "schakelaar",
+      "slider": "schuifregelaar",
+      "selector": "keuze",
+      "progress": "voortgang",
+      "info": "informatie",
+      "section": "sectie"
+    },
+    "hints": {
+      "open": "A om te openen.",
+      "open_user_page": "A om de gebruikerspagina te openen.",
+      "grid_empty": "Gebruik de richtingsknoppen om naar een ander vak te gaan.",
+      "game_launchable": "A om te starten. Plus voor opties. Y om te verplaatsen. ZL of ZR voor andere pagina.",
+      "game_blocked": "A toont waarom dit is geblokkeerd."
+    },
+    "actions": {
+      "edit_mode": "Richtingsknoppen kiezen de nieuwe positie. Y om te plaatsen. B annuleert.",
+      "empty_slot": "Richtingsknoppen om te navigeren. ZL of ZR voor andere pagina.",
+      "game_blocked": "A toont de reden. Y om te verplaatsen. ZL of ZR voor andere pagina.",
+      "game_launchable": "A om te starten. Plus voor opties. Y om te verplaatsen. ZL of ZR voor andere pagina.",
+      "settings": "Omhoog en omlaag kiezen een categorie. A of rechts opent. B sluit.",
+      "themes": "Omhoog en omlaag om te navigeren. A kiest. B sluit.",
+      "dialog": "Links en rechts wijzigen de keuze. A bevestigt. B annuleert."
+    },
+    "settings": {
+      "tab_prefix": "Tab",
+      "tab_actions": "A of rechts opent. Omhoog en omlaag wisselen tab. B sluit.",
+      "list_prefix": "Lijst",
+      "list_actions": "Omhoog en omlaag om te kiezen. A bevestigt. B sluit de lijst.",
+      "toggle_actions": "A om te wijzigen. Links terug naar tabs.",
+      "slider_actions": "Links of rechts om aan te passen. B terug naar tabs.",
+      "selector_actions": "A of rechts opent de lijst. B terug naar tabs.",
+      "action_actions": "A voert de actie uit. B terug naar tabs."
+    },
+    "value": {
+      "label": "Waarde",
+      "percent": "procent"
+    },
+    "position": {
+      "row": "rij",
+      "column": "kolom"
+    },
+    "move_mode": {
+      "enter": "Spel verplaatsen: ",
+      "placed": "Spel verplaatst: ",
+      "cancelled": "Verplaatsen geannuleerd: "
+    },
+    "grid": {
+      "empty_slot": "Leeg vak"
+    },
+    "user_profile": "Gebruikersprofiel"
+  },
+  "tutorial": {
+    "accessibility": {
+      "title": "Spraak",
+      "body": "Spraak is beschikbaar in dit menu. Het kan het geselecteerde item en beschikbare acties voorlezen.",
+      "objective": "Druk op X om spraak voor later aan te zetten. Druk op A om zonder spraak door te gaan.",
+      "enabled_announcement": "Spraak ingeschakeld voor later. Druk op A om door te gaan.",
+      "already_enabled_announcement": "Spraak is al ingeschakeld voor later.",
+      "disabled_announcement": "Spraak uitgeschakeld. Animalese-geluiden zijn actief.",
+      "text_actions": "A om door te gaan. B om over te slaan."
+    },
+    "accessibility_settings": {
+      "title": "Toegankelijkheid",
+      "body": "Toegankelijkheidsopties staan in Instellingen, daarna Toegankelijkheid. Je kunt snelheid, hints, locatie en positie aanpassen."
+    },
+    "welcome": {
+      "title": "Welkom bij SwitchU",
+      "body": "Deze korte tutorial laat de basisbediening zien."
+    },
+    "navigation": {
+      "title": "Navigatie",
+      "body": "Gebruik de richtingsknoppen of linkerstick om de focus te verplaatsen.",
+      "objective": "Verplaats de focus naar een ander item."
+    },
+    "cursor": {
+      "title": "Focus",
+      "body": "De lichtgevende rand toont welk item geselecteerd is."
+    },
+    "themes": {
+      "title": "Thema’s",
+      "body": "Thema’s veranderen kleuren, beelden en geluiden. Open Thema’s via de zijbalk om stijlen te installeren of toe te passen."
+    },
+    "support": {
+      "title": "Hulp",
+      "body": "Linksonder zie je de nuttige knoppen voor het huidige scherm."
+    },
+    "confirm": {
+      "title": "Klaar",
+      "body": "Je kunt beginnen.",
+      "objective": "Druk op A om deze stap te bevestigen."
+    },
+    "hints": {
+      "enable_voice": "Spraak aan",
+      "disable_voice": "Spraak uit",
+      "voice_enabled": "Spraak aan",
+      "continue": "Verder",
+      "reveal": "Tonen",
+      "skip_step": "Stap overslaan",
+      "skip_all": "Alles overslaan",
+      "test": "Test"
+    }
+  },
+  "text_entry": {
+    "erase": "Wissen",
+    "full": "Maximale lengte bereikt",
+    "hint": "A: typen   X: wissen   Y: shift   L/R: symbolen   Plus: bevestigen   B: annuleren",
+    "letters": "ABC",
+    "opened": "Toetsenbord op scherm. Richtingstoetsen om een toets te kiezen, A om te typen, X om te wissen, Plus om te bevestigen, B om te annuleren.",
+    "shift": "Shift",
+    "space": "Spatie",
+    "symbols": "?12#"
+  },
+  "quicksettings": {
+    "title": "Snelle instellingen",
+    "close_hint": "[B] Sluiten",
+    "battery": "BATTERIJ",
+    "charging": "⚡ Opladen",
+    "discharging": "Ontladen",
+    "hardware_temp": "TEMPERATUUR",
+    "temp_optimal": "Optimaal",
+    "temp_warm": "Warm",
+    "brightness": "☀ Helderheid",
+    "bgm_volume": "♫ Muziekvolume",
+    "sfx_volume": "♪ Geluidseffecten",
+    "airplane_mode": "✈ Vliegtuigmodus",
+    "wifi": "Wi-Fi",
+    "on": "AAN",
+    "off": "UIT",
+    "power_options": "ENERGIE-OPTIES",
+    "sleep": "Slaapstand",
+    "reboot": "Opnieuw opstarten",
+    "power_off": "Uitschakelen",
+    "hint_adjust": "Aanpassen",
+    "hint_shortcut": "Snelle instellingen"
+  }
+}
