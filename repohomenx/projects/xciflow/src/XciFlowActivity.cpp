@@ -1,9 +1,11 @@
 #include "XciFlowActivity.hpp"
 #include "InstalledAppsFilter.hpp"
+#include "Settings.hpp"
 
 #include <nxui/Application.hpp>
 #include <nxui/core/GpuDevice.hpp>
 #include <nxui/core/Input.hpp>
+#include <switchu/control_cache.hpp>
 
 #ifdef SWITCHU_MENU
 #include "core/DebugLog.hpp"
@@ -31,8 +33,10 @@
 namespace xciflow {
 namespace {
 
-constexpr const char* kFrontendFile = "sdmc:/config/SwitchU/frontend.txt";
-constexpr const char* kNxToggleNro  = "sdmc:/switch/NXToggle/NXToggle.nro";
+constexpr const char* kFrontendFile     = "sdmc:/config/SwitchU/frontend.txt";
+constexpr const char* kViewStateFile    = "sdmc:/config/SwitchU/xciflow_state.json";
+constexpr const char* kCardsSettings    = "sdmc:/config/CardsNX/settings.json";
+constexpr const char* kNxToggleNro      = "sdmc:/switch/NXToggle/NXToggle.nro";
 
 void pinWorkerCore() {
 #ifdef __SWITCH__
@@ -49,6 +53,27 @@ std::string pickFontPath(const char* preferred, const char* fallback) {
     return "romfs:/fonts/DejaVuSans.ttf";
 }
 
+std::string formatUidHex(AccountUid uid) {
+    char buf[33]{};
+    std::snprintf(buf, sizeof(buf), "%016llx%016llx",
+                  static_cast<unsigned long long>(uid.uid[0]),
+                  static_cast<unsigned long long>(uid.uid[1]));
+    return buf;
+}
+
+bool sameUid(AccountUid a, AccountUid b) {
+    return a.uid[0] == b.uid[0] && a.uid[1] == b.uid[1];
+}
+
+// Replicates official Nintendo Switch qlaunch rule from NACP:
+//   startup_user_account == 0 -> no user selection (forwarders, Mario Strikers, utilities)
+//   startup_user_account == 1 && (option & 1) != 0 -> optional/in-game selection
+//   startup_user_account == 1 && (option & 1) == 0 -> required before launch (e.g. MK8D)
+//   startup_user_account == 2 -> required with NSA before launch
+bool nacpRequiresInteractiveUser(std::uint8_t account, std::uint8_t option) {
+    return account == 2 || (account == 1 && (option & 1u) == 0);
+}
+
 } // namespace
 
 XciFlowActivity::XciFlowActivity(std::uint64_t suspendedId, bool appRunning,
@@ -59,15 +84,25 @@ XciFlowActivity::XciFlowActivity(std::uint64_t suspendedId, bool appRunning,
       m_fromApplet(fromApplet) {}
 
 bool XciFlowActivity::onCreate() {
+#ifdef __SWITCH__
+    const std::uint64_t tStart = armGetSystemTick();
+#endif
+
 #ifdef SWITCHU_MENU
     pdmqryInitialize();
     m_launcher.init({
         [this]() { m_audio.play("hide_modal"); },
         [this]() { app().requestExit(); },
-        []() { return R_SUCCEEDED(fsdevCommitDevice("sdmc")); },
+        [this]() {
+            saveViewState();
+            cards::flushWrites();
+            return R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+        },
     });
     m_launcher.setStartupStatus(m_startSuspended, m_startRunning);
-    AppletLauncher::installBundledApps();
+    // NOTE: Do NOT call AppletLauncher::installBundledApps() here!
+    // main.cpp already runs it once on StartupBoot, and calling it in onCreate()
+    // byte-compared ~68 MB of .nro files on SD causing a ~2.75s freeze on every HOME press.
 #endif
 
     // Keep dynamic GPU image cache bounded so applet memory stays safe on FW 23.0.1
@@ -86,12 +121,13 @@ bool XciFlowActivity::onCreate() {
     m_subFont.load(app().gpu(), app().renderer(), fontMed, 19);
     m_menuFont.load(app().gpu(), app().renderer(), fontSemi, 21);
 
-    // Initialize XCI Loader NX bridge and load instant quick list
-    initDefaultUser();
+    // Fast IPC-only user initialization (< 1 ms; full profiles + avatars load on worker thread)
+    initDefaultUserFast();
+
+    // Instant cached lists for frame 0 (no synchronous SD/USB scan on the UI thread)
     m_xci.init();
     m_lists[0] = m_xci.loadQuickList(cards::XciFilter::All);
 
-    // Load cached installed titles & .nro apps immediately for instant first frame
     std::vector<cards::Game> cachedGames, cachedHb;
     if (cards::loadLists(cachedGames, cachedHb)) {
         m_rawInstalledGames = std::move(cachedGames);
@@ -99,37 +135,49 @@ bool XciFlowActivity::onCreate() {
         rebuildFilteredInstalled();
     }
 
-    // Start async texture compositor & SFX
+    // Restore last viewed tab & selection, then sync if a virtual cartridge is mounted
+    // (m_xci.init() already read the current mounted state)
+    loadViewState();
+    syncMountedCartridgeState(/*focusIfMounted=*/m_atBoot || m_category == Category::Cartridges);
+
+    // Start background texture compositor and prefetch visible window immediately
     m_artCache.start(&m_xci, fontBold);
-    m_audio.setMusic(false, 0);
-    m_audio.setSounds(true, 80);
-    m_audio.start();
-
-    // Detect if a virtual cartridge is already mounted when HomeNX starts
-    m_xci.refreshMountedState();
-    syncMountedCartridgeState(/*focusIfMounted=*/true);
-
-    // Kick off non-blocking background refresh of XCI (SD + USB) and HOS lists
-    startInitialScans();
-
     m_artCache.prefetch(activeList(), activeSel(),
                         m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
 
+    // Load user profiles & avatars asynchronously on core 1 (never stalls HOME return)
+    m_usersJob = std::async(std::launch::async, []() {
+        pinWorkerCore();
+        return cards::listUsers();
+    });
+
+    // Fast initial fade-in on return from game so HOME feels instantaneous
+    m_introAlpha = m_atBoot ? 0.f : 0.70f;
     app().requestRedraw();
+
+#ifdef SWITCHU_MENU
+    const float ms = static_cast<float>(armTicksToNs(armGetSystemTick() - tStart)) / 1e6f;
+    DebugLog::log("[xciflow] onCreate ready in %.1f ms (atBoot=%d xci_quick=%zu apps=%zu nro=%zu)",
+                  ms, m_atBoot ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size());
+#endif
     return true;
 }
 
 void XciFlowActivity::onDestroy() {
+    saveViewState();
     m_artCache.stop();
 
     if (m_mountJob.valid()) m_mountJob.wait();
     if (m_ejectJob.valid()) m_ejectJob.wait();
     if (m_xciScanJob.valid()) m_xciScanJob.wait();
     if (m_listsJob.valid()) m_listsJob.wait();
+    if (m_usersJob.valid()) m_usersJob.wait();
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
 
+    m_users.clear();
     m_xci.shutdown();
     m_audio.stop();
+    cards::flushWrites();
 
 #ifdef SWITCHU_MENU
     if (!m_startedOk) {
@@ -160,6 +208,35 @@ bool XciFlowActivity::wantsFullRate() const {
     return false;
 }
 
+void XciFlowActivity::loadViewState() {
+    try {
+        std::ifstream in(kViewStateFile);
+        if (!in) return;
+        const auto j = nlohmann::json::parse(in, nullptr, false);
+        if (!j.is_object()) return;
+        const int cat = std::clamp(j.value("category", 0), 0, kCatCount - 1);
+        m_category = static_cast<Category>(cat);
+        if (j.contains("sel") && j["sel"].is_array()) {
+            for (int i = 0; i < kCatCount && i < static_cast<int>(j["sel"].size()); ++i) {
+                const int n = static_cast<int>(m_lists[static_cast<std::size_t>(i)].size());
+                const int s = (n > 0) ? std::clamp(j["sel"][static_cast<std::size_t>(i)].get<int>(), 0, n - 1) : 0;
+                m_sel[static_cast<std::size_t>(i)] = s;
+                m_scroll[static_cast<std::size_t>(i)] = static_cast<float>(s);
+            }
+        }
+    } catch (...) {}
+}
+
+void XciFlowActivity::saveViewState() const {
+    try {
+        nlohmann::json j = {
+            {"category", static_cast<int>(m_category)},
+            {"sel", {m_sel[0], m_sel[1], m_sel[2]}},
+        };
+        cards::writeLater(kViewStateFile, j.dump());
+    } catch (...) {}
+}
+
 const cards::Game* XciFlowActivity::focusedItem() const {
     const auto& list = activeList();
     if (list.empty()) return nullptr;
@@ -174,6 +251,7 @@ void XciFlowActivity::startInitialScans() {
 
 void XciFlowActivity::startXciScan(bool forceRefresh) {
     if (m_xciScanJob.valid()) return;
+    m_xciScanWasForced = forceRefresh;
     m_xciScanJob = std::async(std::launch::async, [this, forceRefresh]() {
         pinWorkerCore();
         m_xci.rescan(forceRefresh);
@@ -283,7 +361,6 @@ void XciFlowActivity::beginMount(const cards::Game& g) {
         return;
     }
 
-    // Focus the target cartridge cleanly
     for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
         if (strcasecmp(m_lists[0][i].xciPath.c_str(), g.xciPath.c_str()) == 0) {
             m_sel[0] = static_cast<int>(i);
@@ -311,7 +388,6 @@ void XciFlowActivity::beginEject(const std::string& thenMountPath) {
     if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching)
         return;
 
-    // If the currently mounted cartridge is suspended in memory, ask to close it first.
     const std::uint64_t running = runningTitleId();
     const std::uint64_t mountedTid = m_xci.mountedTitleId();
     if (running != 0 && mountedTid != 0 && (running & ~0xFFFULL) == (mountedTid & ~0xFFFULL)) {
@@ -320,7 +396,6 @@ void XciFlowActivity::beginEject(const std::string& thenMountPath) {
         return;
     }
 
-    // Center on mounted cartridge so the user sees the physical ejection animation
     const int mountedIdx = findMountedCartridgeIndex();
     if (mountedIdx >= 0 && m_category == Category::Cartridges) {
         m_sel[0] = mountedIdx;
@@ -336,6 +411,192 @@ void XciFlowActivity::beginEject(const std::string& thenMountPath) {
         pinWorkerCore();
         return m_xci.unmount();
     });
+    app().requestRedraw();
+}
+
+XciFlowActivity::TitleUserPolicy XciFlowActivity::queryTitleUserPolicy(std::uint64_t titleId) const {
+    TitleUserPolicy policy{};
+    if (titleId == 0) {
+        policy.account = 0;
+        policy.option = 0;
+        policy.known = true;
+        return policy;
+    }
+    switchu::control_cache::Meta meta{};
+    if (switchu::control_cache::readMeta(titleId, meta)) {
+        policy.account = meta.startup_user_account;
+        policy.option = meta.startup_user_account_option;
+        policy.known = true;
+        return policy;
+    }
+#ifdef __SWITCH__
+    auto control = std::make_unique<NsApplicationControlData>();
+    u64 size = 0;
+    if (control && R_SUCCEEDED(nsGetApplicationControlData(
+            NsApplicationControlSource_Storage, titleId, control.get(), sizeof(NsApplicationControlData), &size))) {
+        switchu::control_cache::writeFromControlData(titleId, *control, size);
+        if (switchu::control_cache::fillMetaFromControlData(titleId, *control, meta)) {
+            policy.account = meta.startup_user_account;
+            policy.option = meta.startup_user_account_option;
+            policy.known = true;
+            return policy;
+        }
+        policy.account = control->nacp.startup_user_account;
+        policy.option = control->nacp.startup_user_account_option;
+        policy.known = true;
+        return policy;
+    }
+#endif
+    // Fallback when NACP is unavailable: retail 0100... defaults to requiring user; forwarders do not.
+    policy.account = ((titleId >> 56) == 0x01) ? 1 : 0;
+    policy.option = 0;
+    policy.known = false;
+    return policy;
+}
+
+void XciFlowActivity::resolveUserAndLaunch(std::uint64_t titleId, const std::string& displayName,
+                                           std::function<void(AccountUid)> launchWithUid) {
+    const TitleUserPolicy policy = queryTitleUserPolicy(titleId);
+    const bool needsInteractive = nacpRequiresInteractiveUser(policy.account, policy.option);
+
+#ifdef SWITCHU_MENU
+    DebugLog::log("[xciflow] user policy tid=%016lX acc=%u opt=%u known=%d interactive=%d",
+                  titleId, static_cast<unsigned>(policy.account),
+                  static_cast<unsigned>(policy.option), policy.known ? 1 : 0,
+                  needsInteractive ? 1 : 0);
+#endif
+
+    // 1. startup_user_account == 0 -> never ask for user (Mario Strikers, Tinfoil, forwarders, utilities).
+    if (policy.account == 0) {
+        AccountUid emptyUid{};
+        launchWithUid(emptyUid);
+        return;
+    }
+
+#ifdef __SWITCH__
+    // 2. Replicate official Switch HOME "Skip Selection Screen" setting:
+    //    If only 1 user exists and Skip Selection Screen is ON in System Settings,
+    //    accountTrySelectUserWithoutInteraction succeeds and selects it silently.
+    AccountUid silentUid{};
+    const bool networkRequired = (policy.account == 2);
+    if (R_SUCCEEDED(accountTrySelectUserWithoutInteraction(&silentUid, networkRequired)) &&
+        accountUidIsValid(&silentUid)) {
+        m_selectedUid = silentUid;
+        launchWithUid(silentUid);
+        return;
+    }
+#endif
+
+    // 3. startup_user_account == 1 && (option & 1) != 0 -> optional user selection:
+    //    Official Switch HOME does not prompt; the title picks/handles users internally.
+    if (!needsInteractive) {
+        AccountUid emptyUid{};
+        launchWithUid(emptyUid);
+        return;
+    }
+
+    // 4. Required user selection (e.g. MK8D, retail games) with multiple profiles or Skip Selection OFF:
+    //    Show the Nintendo Switch style visual User Picker before launching.
+    ensureUsersLoaded();
+    if (!m_users.empty()) {
+        openUserPicker(displayName, std::move(launchWithUid));
+        return;
+    }
+
+    launchWithUid(defaultUserUid());
+}
+
+void XciFlowActivity::ensureUsersLoaded() {
+    if (m_usersLoaded) return;
+    std::vector<cards::User> loaded;
+    if (m_usersJob.valid()) {
+        loaded = m_usersJob.get();
+    } else {
+        loaded = cards::listUsers();
+    }
+    m_users.clear();
+    m_users.reserve(loaded.size());
+    for (auto& u : loaded) {
+        UserProfile p;
+        p.uid.uid[0] = u.uid.uid[0];
+        p.uid.uid[1] = u.uid.uid[1];
+        p.name = std::move(u.name);
+        p.jpeg = std::move(u.picture);
+        if (sameUid(p.uid, m_selectedUid)) {
+            m_selectedUserName = p.name;
+        }
+        m_users.push_back(std::move(p));
+    }
+    if (m_selectedUserName.empty() && !m_users.empty()) {
+        if (!accountUidIsValid(&m_selectedUid)) {
+            m_selectedUid = m_users.front().uid;
+        }
+        for (const auto& u : m_users) {
+            if (sameUid(u.uid, m_selectedUid)) {
+                m_selectedUserName = u.name;
+                break;
+            }
+        }
+    }
+    m_usersLoaded = true;
+}
+
+void XciFlowActivity::ensureUserAvatarTextures() {
+    for (auto& u : m_users) {
+        if (u.avatarTried) continue;
+        u.avatarTried = true;
+        if (!u.jpeg.empty()) {
+            auto tex = std::make_unique<nxui::Texture>();
+            if (tex->loadFromMemory(app().gpu(), app().renderer(), u.jpeg.data(), u.jpeg.size(), 160)) {
+                u.avatarTex = std::move(tex);
+            }
+            u.jpeg.clear();
+            u.jpeg.shrink_to_fit();
+        }
+    }
+}
+
+void XciFlowActivity::saveSelectedUserPreference(AccountUid uid) const {
+    if (!accountUidIsValid(&uid)) return;
+    try {
+        nlohmann::json j = nlohmann::json::object();
+        {
+            std::ifstream in(kCardsSettings);
+            if (in) {
+                auto parsed = nlohmann::json::parse(in, nullptr, false);
+                if (parsed.is_object()) j = std::move(parsed);
+            }
+        }
+        j["user"] = formatUidHex(uid);
+        cards::writeLater(kCardsSettings, j.dump(2));
+    } catch (...) {}
+}
+
+void XciFlowActivity::openUserPicker(const std::string& subtitle, std::function<void(AccountUid)> onPicked) {
+    ensureUsersLoaded();
+    if (m_users.empty()) {
+        if (onPicked) onPicked(defaultUserUid());
+        return;
+    }
+    ensureUserAvatarTextures();
+    m_userPickerSubtitle = subtitle;
+    m_userPickerOnPick = std::move(onPicked);
+    m_userPickerSel = 0;
+    for (std::size_t i = 0; i < m_users.size(); ++i) {
+        if (sameUid(m_users[i].uid, m_selectedUid)) {
+            m_userPickerSel = static_cast<int>(i);
+            break;
+        }
+    }
+    m_userPickerOpen = true;
+    m_audio.play("open_modal");
+    app().requestRedraw();
+}
+
+void XciFlowActivity::closeUserPicker() {
+    m_userPickerOpen = false;
+    m_userPickerOnPick = nullptr;
+    m_audio.play("hide_modal");
     app().requestRedraw();
 }
 
@@ -358,18 +619,34 @@ void XciFlowActivity::launchMountedCartridge(const cards::Game& g) {
         openConfirmClose(open, copy.name, [this, copy]() { launchMountedCartridge(copy); });
         return;
     }
+
+    const cards::Game copy = g;
+    resolveUserAndLaunch(tid, copy.name, [this, copy](AccountUid chosenUid) {
+        launchMountedCartridgeWithUser(copy, chosenUid);
+    });
+#else
+    (void)tid;
+    showToast("Cartucho montado! Pulsa HOME para iniciarlo", false);
+#endif
+}
+
+void XciFlowActivity::launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid) {
+    const std::uint64_t tid = g.xciTitleId ? g.xciTitleId : m_xci.mountedTitleId();
+    if (!tid) return;
+
+#ifdef SWITCHU_MENU
     m_state = FlowState::Launching;
     m_audio.play("launch_game");
+    saveViewState();
     AppletLauncher::restoreHbmenu();
-    if (!m_launcher.requestLaunch(tid, defaultUserUid())) {
+    if (!m_launcher.requestLaunch(tid, uid)) {
         m_state = FlowState::Mounted;
         showToast("No se pudo iniciar el cartucho montado", true);
         return;
     }
     m_launcher.closeForLaunch();
 #else
-    (void)tid;
-    showToast("Cartucho montado! Pulsa HOME para iniciarlo", false);
+    (void)uid;
 #endif
 }
 
@@ -391,17 +668,16 @@ void XciFlowActivity::launchInstalledApp(const cards::Game& g, bool titleOverrid
         return;
     }
 
-    m_state = FlowState::Launching;
-    m_audio.play("launch_game");
-    // Ensure user's real sdmc:/hbmenu.nro is restored so Atmosphère R+A Title Override opens hbmenu directly.
-    AppletLauncher::restoreHbmenu();
-    // Immediate launch without slow transition so holding R stays active when Atmosphere loader reads HID.
-    if (!m_launcher.requestLaunch(g.id, defaultUserUid())) {
-        m_state = (findMountedCartridgeIndex() >= 0) ? FlowState::Mounted : FlowState::Idle;
-        showToast("No se pudo abrir la aplicacion", true);
+    // Never prompt user when holding R+A (Title Override -> hbmenu) so R stays held for loader!
+    if (titleOverride) {
+        launchInstalledAppWithUser(g, defaultUserUid(), true);
         return;
     }
-    m_launcher.closeForLaunch();
+
+    const cards::Game copy = g;
+    resolveUserAndLaunch(copy.id, copy.name, [this, copy](AccountUid chosenUid) {
+        launchInstalledAppWithUser(copy, chosenUid, false);
+    });
 #else
     (void)titleOverride;
     Result rc = appletRequestLaunchApplication(g.id, nullptr);
@@ -413,9 +689,30 @@ void XciFlowActivity::launchInstalledApp(const cards::Game& g, bool titleOverrid
 #endif
 }
 
+void XciFlowActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool /*titleOverride*/) {
+#ifdef SWITCHU_MENU
+    m_state = FlowState::Launching;
+    m_audio.play("launch_game");
+    saveViewState();
+    // Ensure user's real sdmc:/hbmenu.nro is restored so Atmosphère R+A Title Override opens hbmenu directly.
+    AppletLauncher::restoreHbmenu();
+    // Immediate launch without slow transition so holding R stays active when Atmosphere loader reads HID.
+    if (!m_launcher.requestLaunch(g.id, uid)) {
+        m_state = (findMountedCartridgeIndex() >= 0) ? FlowState::Mounted : FlowState::Idle;
+        showToast("No se pudo abrir la aplicacion", true);
+        return;
+    }
+    m_launcher.closeForLaunch();
+#else
+    (void)g;
+    (void)uid;
+#endif
+}
+
 void XciFlowActivity::launchAppletNro(const cards::Game& g) {
     if (g.path.empty()) return;
     m_audio.play("activation");
+    saveViewState();
 #ifdef SWITCHU_MENU
     if (!m_launcher.launchNroApplet(g.path)) {
         showToast("No se pudo abrir el NRO en modo applet", true);
@@ -443,7 +740,7 @@ bool XciFlowActivity::isTitleRunning(std::uint64_t tid) const {
     return open != 0 && tid != 0 && (open & ~0xFFFULL) == (tid & ~0xFFFULL);
 }
 
-void XciFlowActivity::initDefaultUser() {
+void XciFlowActivity::initDefaultUserFast() {
     m_selectedUid = {};
     m_selectedUserName.clear();
 #ifdef __SWITCH__
@@ -453,7 +750,7 @@ void XciFlowActivity::initDefaultUser() {
 
     // 1. Honor saved user preference from CardsNX settings.json if present and valid on console.
     try {
-        std::ifstream in("sdmc:/config/CardsNX/settings.json");
+        std::ifstream in(kCardsSettings);
         if (in) {
             const auto j = nlohmann::json::parse(in, nullptr, false);
             if (j.is_object() && j.contains("user") && j["user"].is_string()) {
@@ -464,7 +761,7 @@ void XciFlowActivity::initDefaultUser() {
                     parsed.uid[1] = std::strtoull(s.substr(16, 16).c_str(), nullptr, 16);
                     if (listed) {
                         for (s32 i = 0; i < count; ++i) {
-                            if (uids[i].uid[0] == parsed.uid[0] && uids[i].uid[1] == parsed.uid[1]) {
+                            if (sameUid(uids[i], parsed)) {
                                 m_selectedUid = parsed;
                                 break;
                             }
@@ -494,17 +791,6 @@ void XciFlowActivity::initDefaultUser() {
             }
         }
     }
-
-    // Resolve human-readable profile name for the quick menu.
-    if (accountUidIsValid(&m_selectedUid)) {
-        const auto users = cards::listUsers();
-        for (const auto& u : users) {
-            if (u.uid.uid[0] == m_selectedUid.uid[0] && u.uid.uid[1] == m_selectedUid.uid[1]) {
-                m_selectedUserName = u.name;
-                break;
-            }
-        }
-    }
 #endif
 }
 
@@ -524,32 +810,6 @@ AccountUid XciFlowActivity::defaultUserUid() const {
 #else
     return m_selectedUid;
 #endif
-}
-
-void XciFlowActivity::openUserPicker() {
-    const auto users = cards::listUsers();
-    if (users.empty()) {
-        showToast("No se encontraron perfiles de usuario", true);
-        return;
-    }
-    m_overlayTitle = "Seleccionar perfil";
-    m_overlayItems.clear();
-    m_overlaySel = 0;
-    for (std::size_t i = 0; i < users.size(); ++i) {
-        const auto u = users[i];
-        const bool isCurrent = (u.uid.uid[0] == m_selectedUid.uid[0] && u.uid.uid[1] == m_selectedUid.uid[1]);
-        if (isCurrent) m_overlaySel = static_cast<int>(i);
-        const std::string label = isCurrent ? (u.name + "  (activo)") : u.name;
-        m_overlayItems.push_back({label, [this, u]() {
-            m_selectedUid.uid[0] = u.uid.uid[0];
-            m_selectedUid.uid[1] = u.uid.uid[1];
-            m_selectedUserName = u.name;
-            closeOverlay();
-            showToast("Perfil activo: " + u.name);
-        }, false});
-    }
-    m_overlayOpen = true;
-    app().requestRedraw();
 }
 
 void XciFlowActivity::showToast(const std::string& msg, bool isError, float durationSec) {
@@ -585,11 +845,24 @@ void XciFlowActivity::saveFrontendAndPromptReboot(const char* styleId, const cha
 void XciFlowActivity::openQuickMenu() {
     m_overlayTitle = "XCIFlow";
     m_overlayItems.clear();
-    if (!m_selectedUserName.empty()) {
-        m_overlayItems.push_back({"Perfil: " + m_selectedUserName, [this]() {
-            openUserPicker();
-        }, false});
-    }
+    const std::string profLabel = m_selectedUserName.empty()
+        ? std::string("Cambiar perfil de usuario")
+        : ("Perfil: " + m_selectedUserName);
+    m_overlayItems.push_back({profLabel, [this]() {
+        closeOverlay();
+        openUserPicker("Perfil predeterminado", [this](AccountUid uid) {
+            m_selectedUid = uid;
+            for (const auto& u : m_users) {
+                if (sameUid(u.uid, uid)) {
+                    m_selectedUserName = u.name;
+                    break;
+                }
+            }
+            saveSelectedUserPreference(uid);
+            showToast("Perfil activo: " + m_selectedUserName);
+        });
+    }, false});
+
     m_overlayItems.push_back({"Re-escanear XCI (microSD y USB)", [this]() {
         closeOverlay();
         startXciScan(true);
@@ -666,6 +939,102 @@ void XciFlowActivity::closeOverlay() {
     app().requestRedraw();
 }
 
+void XciFlowActivity::updateUserPickerInput() {
+    auto& in = app().input();
+    using B = nxui::Button;
+    const int n = static_cast<int>(m_users.size());
+    if (n <= 0) {
+        closeUserPicker();
+        return;
+    }
+
+    if (in.isDown(B::B)) {
+        closeUserPicker();
+        return;
+    }
+    if (in.isDown(B::DLeft) || in.isDown(B::LStickL)) {
+        m_userPickerSel = (m_userPickerSel - 1 + n) % n;
+        m_audio.play("navigation");
+        app().requestRedraw();
+    } else if (in.isDown(B::DRight) || in.isDown(B::LStickR)) {
+        m_userPickerSel = (m_userPickerSel + 1) % n;
+        m_audio.play("navigation");
+        app().requestRedraw();
+    } else if (in.isDown(B::DUp) || in.isDown(B::LStickU)) {
+        const int cols = std::min(n, 4);
+        if (m_userPickerSel >= cols) {
+            m_userPickerSel -= cols;
+            m_audio.play("navigation");
+            app().requestRedraw();
+        }
+    } else if (in.isDown(B::DDown) || in.isDown(B::LStickD)) {
+        const int cols = std::min(n, 4);
+        if (m_userPickerSel + cols < n) {
+            m_userPickerSel += cols;
+            m_audio.play("navigation");
+            app().requestRedraw();
+        }
+    } else if (in.isDown(B::A)) {
+        const auto& picked = m_users[static_cast<std::size_t>(m_userPickerSel)];
+        const AccountUid uid = picked.uid;
+        m_selectedUid = uid;
+        m_selectedUserName = picked.name;
+        saveSelectedUserPreference(uid);
+        auto cb = std::move(m_userPickerOnPick);
+        m_userPickerOpen = false;
+        m_userPickerOnPick = nullptr;
+        m_audio.play("activation");
+        if (cb) cb(uid);
+        return;
+    } else if (in.touchUp()) {
+        const float tx = in.touchX();
+        const float ty = in.touchY();
+        constexpr float kAvatarSz = 136.f;
+        constexpr float kGap = 32.f;
+        const int cols = std::min(n, 4);
+        const int rows = (n + cols - 1) / cols;
+        const float gridW = cols * kAvatarSz + (cols - 1) * kGap;
+        const float rowStride = kAvatarSz + 58.f;
+        const float boxW = std::max(580.f, gridW + 96.f);
+        const float boxH = 156.f + rows * rowStride + 46.f;
+        const float boxX = (1280.f - boxW) * 0.5f;
+        const float boxY = (720.f - boxH) * 0.5f;
+        const nxui::Rect box{boxX, boxY, boxW, boxH};
+        if (!box.contains(tx, ty)) {
+            closeUserPicker();
+            return;
+        }
+        for (int i = 0; i < n; ++i) {
+            const int r = i / cols;
+            const int c = i % cols;
+            const int rowCount = std::min(cols, n - r * cols);
+            const float rowW = rowCount * kAvatarSz + (rowCount - 1) * kGap;
+            const float rx = (1280.f - rowW) * 0.5f + c * (kAvatarSz + kGap);
+            const float ry = boxY + 132.f + r * rowStride;
+            const nxui::Rect hit{rx - 10.f, ry - 10.f, kAvatarSz + 20.f, kAvatarSz + 46.f};
+            if (hit.contains(tx, ty)) {
+                if (i == m_userPickerSel) {
+                    const auto& picked = m_users[static_cast<std::size_t>(i)];
+                    const AccountUid uid = picked.uid;
+                    m_selectedUid = uid;
+                    m_selectedUserName = picked.name;
+                    saveSelectedUserPreference(uid);
+                    auto cb = std::move(m_userPickerOnPick);
+                    m_userPickerOpen = false;
+                    m_userPickerOnPick = nullptr;
+                    m_audio.play("activation");
+                    if (cb) cb(uid);
+                } else {
+                    m_userPickerSel = i;
+                    m_audio.play("navigation");
+                    app().requestRedraw();
+                }
+                return;
+            }
+        }
+    }
+}
+
 void XciFlowActivity::updateOverlayInput() {
     auto& in = app().input();
     using B = nxui::Button;
@@ -713,6 +1082,10 @@ void XciFlowActivity::updateOverlayInput() {
 }
 
 void XciFlowActivity::handleHomeButton() {
+    if (m_userPickerOpen) {
+        closeUserPicker();
+        return;
+    }
     if (m_overlayOpen) {
         closeOverlay();
         return;
@@ -788,7 +1161,7 @@ void XciFlowActivity::onUpdate(float dt) {
     pumpDaemon();
 
 #ifdef SWITCHU_MENU
-    if (!m_menuReadySent && m_time > 0.05f) {
+    if (!m_menuReadySent) {
         m_menuReadySent = true;
         switchu::menu::smi_cmd::menuReady();
     }
@@ -801,14 +1174,31 @@ void XciFlowActivity::onUpdate(float dt) {
 
     if (m_asleep) return;
 
-    m_audio.update();
+    // Deferred audio init & background scans so the first frame presents immediately (< 150 ms)
+    if (!m_audioStarted && m_time > 0.20f) {
+        m_audioStarted = true;
+        m_audio.setMusic(false, 0);
+        m_audio.setSounds(true, 80);
+        m_audio.start();
+    }
+    if (!m_initialScansStarted && m_time > 0.30f) {
+        m_initialScansStarted = true;
+        startInitialScans();
+    }
+
+    if (m_audioStarted) m_audio.update();
     if (m_introAlpha < 1.f) {
-        m_introAlpha = std::min(1.f, m_introAlpha + clampedDt * 4.5f);
+        m_introAlpha = std::min(1.f, m_introAlpha + clampedDt * 6.0f);
     }
     if (m_ledErrorTimer > 0.f) m_ledErrorTimer = std::max(0.f, m_ledErrorTimer - clampedDt);
     if (m_toastTimer > 0.f) m_toastTimer = std::max(0.f, m_toastTimer - clampedDt);
 
     // 1. Poll background jobs
+    if (!m_usersLoaded && m_usersJob.valid() &&
+        m_usersJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        ensureUsersLoaded();
+    }
+
     if (m_xciScanJob.valid() &&
         m_xciScanJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         m_xciScanJob.get();
@@ -835,7 +1225,12 @@ void XciFlowActivity::onUpdate(float dt) {
             m_sel[0] = 0;
             m_scroll[0] = 0.f;
         }
-        m_artCache.invalidateStyle(ArtStyle::Cartridge);
+        if (m_xciScanWasForced) {
+            m_artCache.invalidateStyle(ArtStyle::Cartridge);
+        } else {
+            // Keep covers already loaded from control_cache; only re-bake placeholders!
+            m_artCache.invalidateFallbackCartridges();
+        }
         syncMountedCartridgeState(/*focusIfMounted=*/m_state == FlowState::Idle);
         rebuildFilteredInstalled();
         if (m_category == Category::Cartridges) {
@@ -864,7 +1259,7 @@ void XciFlowActivity::onUpdate(float dt) {
 
     // Periodic USB hot-plug poll every 1.8s when idle/mounted
     m_hotplugTimer += clampedDt;
-    if (m_hotplugTimer >= 1.8f && !m_usbPollJob.valid() && !m_xciScanJob.valid() &&
+    if (m_initialScansStarted && m_hotplugTimer >= 1.8f && !m_usbPollJob.valid() && !m_xciScanJob.valid() &&
         (m_state == FlowState::Idle || m_state == FlowState::Mounted)) {
         m_hotplugTimer = 0.f;
         m_usbPollJob = std::async(std::launch::async, [this]() {
@@ -876,7 +1271,7 @@ void XciFlowActivity::onUpdate(float dt) {
         m_usbPollJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         if (m_usbPollJob.get()) {
             m_lists[0] = m_xci.games(cards::XciFilter::All);
-            m_artCache.invalidateStyle(ArtStyle::Cartridge);
+            m_artCache.invalidateFallbackCartridges();
             syncMountedCartridgeState(false);
             rebuildFilteredInstalled();
             if (m_category == Category::Cartridges) {
@@ -951,7 +1346,6 @@ void XciFlowActivity::onUpdate(float dt) {
             app().requestRedraw();
         }
     } else {
-        // Smoothly show/hide bottom reader slot depending on whether focused item is the mounted cartridge
         const bool showMountedSlot = (m_category == Category::Cartridges) &&
                                      (m_state == FlowState::Mounted) &&
                                      (activeSel() == findMountedCartridgeIndex());
@@ -978,16 +1372,19 @@ void XciFlowActivity::onUpdate(float dt) {
         app().requestRedraw();
     }
 
-    // 5. Handle inputs (overlay first, then main carousel)
+    // 5. Handle inputs (user picker -> overlay -> main carousel)
     auto& in = app().input();
     in.mergeRightStick();
 
+    if (m_userPickerOpen) {
+        updateUserPickerInput();
+        return;
+    }
     if (m_overlayOpen) {
         updateOverlayInput();
         return;
     }
 
-    // Lock navigation inputs while Mounting / Ejecting / Launching
     if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching) {
         return;
     }
@@ -1001,7 +1398,6 @@ void XciFlowActivity::onUpdate(float dt) {
         m_rPressedAt = m_time;
     }
 
-    // Check R+A combo BEFORE anything else when in Apps instaladas
     if (in.isDown(B::A) && in.isHeld(B::R)) {
         m_rConsumed = true;
         if (m_category == Category::InstalledApps) {
@@ -1012,14 +1408,12 @@ void XciFlowActivity::onUpdate(float dt) {
         }
     }
 
-    // L switches immediately to previous category (no conflict with Title Override)
     if (in.isDown(B::L)) {
         m_rConsumed = true;
         switchCategory(-1);
         return;
     }
 
-    // R switches to next category ONLY on clean short release (never when held for R+A!)
     if (in.isUp(B::R)) {
         const float heldDuration = m_time - m_rPressedAt;
         const bool cleanTap = m_rDown && !m_rConsumed && (heldDuration < 0.40f);
@@ -1061,7 +1455,6 @@ void XciFlowActivity::onUpdate(float dt) {
         selectIndex(activeSel() + move, true);
     }
 
-    // Action A (normal press, or R+A outside InstalledApps)
     if (in.isDown(B::A)) {
         if (m_rDown) m_rConsumed = true;
         if (const cards::Game* g = focusedItem()) {
@@ -1070,7 +1463,6 @@ void XciFlowActivity::onUpdate(float dt) {
                 if (m_xci.isMounted(copy)) {
                     launchMountedCartridge(copy);
                 } else if (m_state == FlowState::Mounted || !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0) {
-                    // Auto-eject currently mounted cartridge, then mount the newly chosen one (A2)
                     beginEject(copy.xciPath);
                 } else {
                     beginMount(copy);
@@ -1084,7 +1476,6 @@ void XciFlowActivity::onUpdate(float dt) {
         return;
     }
 
-    // Action B: eject mounted cartridge when in Cartuchos
     if (in.isDown(B::B)) {
         if (m_rDown) m_rConsumed = true;
         if (m_category == Category::Cartridges &&
@@ -1094,7 +1485,6 @@ void XciFlowActivity::onUpdate(float dt) {
         return;
     }
 
-    // X: quick rescan
     if (in.isDown(B::X)) {
         if (m_rDown) m_rConsumed = true;
         if (m_category == Category::Cartridges) {
@@ -1107,21 +1497,18 @@ void XciFlowActivity::onUpdate(float dt) {
         return;
     }
 
-    // Plus (+): minimalist quick menu (A3)
     if (in.isDown(B::Plus)) {
         if (m_rDown) m_rConsumed = true;
         openQuickMenu();
         return;
     }
 
-    // Touch controls: tap tabs, drag carousel, tap centered item
+    // Touch controls
     if (in.touchDown()) {
-        const float tx = in.touchX();
         const float ty = in.touchY();
         m_touchOnCarousel = (ty > 140.f && ty < 680.f);
         m_touchDragging = false;
         m_touchStartScroll = activeScroll();
-        (void)tx;
     }
     if (in.isTouching() && m_touchOnCarousel && !activeList().empty()) {
         const float dx = in.touchX() - in.touchStartX();
@@ -1170,11 +1557,9 @@ void XciFlowActivity::onUpdate(float dt) {
 }
 
 void XciFlowActivity::drawBackground(nxui::Renderer& r) {
-    // Clean minimalist dark slate gradient matching reference captures
     r.drawGradientRect({0.f, 0.f, 1280.f, 720.f},
                        nxui::Color(0.115f, 0.125f, 0.145f, 1.f),
                        nxui::Color(0.055f, 0.060f, 0.072f, 1.f));
-    // Very subtle radial studio spotlight behind the center carousel
     r.drawCircle({640.f, 340.f}, 420.f, nxui::Color(0.20f, 0.24f, 0.30f, 0.06f), 48);
     r.drawCircle({640.f, 340.f}, 240.f, nxui::Color(0.24f, 0.28f, 0.36f, 0.05f), 40);
 }
@@ -1217,10 +1602,94 @@ void XciFlowActivity::drawToast(nxui::Renderer& r) {
                &m_subFont, nxui::Color(0.96f, 0.97f, 1.f, a), 0.9f);
 }
 
+void XciFlowActivity::drawUserPicker(nxui::Renderer& r) {
+    if (!m_userPickerOpen || m_users.empty()) return;
+
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.02f, 0.03f, 0.05f, 0.78f));
+
+    const int n = static_cast<int>(m_users.size());
+    constexpr float kAvatarSz = 136.f;
+    constexpr float kGap = 32.f;
+    const int cols = std::min(n, 4);
+    const int rows = (n + cols - 1) / cols;
+    const float gridW = cols * kAvatarSz + (cols - 1) * kGap;
+    const float rowStride = kAvatarSz + 58.f;
+    const float boxW = std::max(580.f, gridW + 96.f);
+    const float boxH = 156.f + rows * rowStride + 46.f;
+    const float boxX = (1280.f - boxW) * 0.5f;
+    const float boxY = (720.f - boxH) * 0.5f;
+
+    const nxui::Rect box{boxX, boxY, boxW, boxH};
+    r.drawRoundedRect(box, nxui::Color(0.10f, 0.115f, 0.145f, 0.98f), 24.f);
+    r.drawRoundedRectOutline(box, nxui::Color(0.34f, 0.42f, 0.54f, 0.72f), 24.f, 1.8f);
+
+    const std::string title = "Selecciona un usuario";
+    const nxui::Vec2 tsz = m_titleFont.measure(title);
+    r.drawText(title, {boxX + (boxW - tsz.x * 0.85f) * 0.5f, boxY + 26.f}, &m_titleFont,
+               nxui::Color(0.96f, 0.97f, 1.f, 1.f), 0.85f);
+
+    if (!m_userPickerSubtitle.empty()) {
+        std::string sub = m_userPickerSubtitle;
+        if (sub.size() > 46) sub = sub.substr(0, 44) + "...";
+        const nxui::Vec2 ssz = m_subFont.measure(sub);
+        r.drawText(sub, {boxX + (boxW - ssz.x * 0.90f) * 0.5f, boxY + 68.f}, &m_subFont,
+                   nxui::Color(0.62f, 0.68f, 0.78f, 0.95f), 0.90f);
+    }
+
+    r.drawRect({boxX + 32.f, boxY + 104.f, boxW - 64.f, 1.f}, nxui::Color(0.30f, 0.34f, 0.42f, 0.45f));
+
+    for (int i = 0; i < n; ++i) {
+        const auto& u = m_users[static_cast<std::size_t>(i)];
+        const bool sel = (i == m_userPickerSel);
+        const int row = i / cols;
+        const int col = i % cols;
+        const int rowCount = std::min(cols, n - row * cols);
+        const float rowW = rowCount * kAvatarSz + (rowCount - 1) * kGap;
+        const float cx = (1280.f - rowW) * 0.5f + col * (kAvatarSz + kGap) + kAvatarSz * 0.5f;
+        const float cy = boxY + 132.f + row * rowStride + kAvatarSz * 0.5f;
+
+        const float sz = sel ? (kAvatarSz * 1.07f) : kAvatarSz;
+        const nxui::Rect avRect{cx - sz * 0.5f, cy - sz * 0.5f, sz, sz};
+
+        if (sel) {
+            r.drawRoundedRect({avRect.x - 6.f, avRect.y - 6.f, avRect.width + 12.f, avRect.height + 12.f},
+                              nxui::Color(0.16f, 0.64f, 1.f, 0.28f), 26.f);
+        }
+
+        if (u.avatarTex && u.avatarTex->valid()) {
+            r.drawTextureRounded(u.avatarTex.get(), avRect, 20.f,
+                                 sel ? nxui::Color::white() : nxui::Color(0.84f, 0.86f, 0.90f, 0.92f));
+        } else {
+            r.drawRoundedRect(avRect, nxui::Color(0.18f, 0.21f, 0.27f, 1.f), 20.f);
+            std::string initial = u.name.empty() ? "?" : u.name.substr(0, 1);
+            const nxui::Vec2 isz = m_titleFont.measure(initial);
+            r.drawText(initial, {cx - isz.x * 0.5f, cy - isz.y * 0.5f}, &m_titleFont,
+                       nxui::Color(0.90f, 0.94f, 1.f, 0.95f), 1.f);
+        }
+
+        r.drawRoundedRectOutline(avRect,
+                                 sel ? nxui::Color(0.36f, 0.82f, 1.f, 1.f)
+                                     : nxui::Color(0.38f, 0.42f, 0.50f, 0.55f),
+                                 20.f, sel ? 3.5f : 1.6f);
+
+        std::string uname = u.name.empty() ? "Usuario" : u.name;
+        if (uname.size() > 14) uname = uname.substr(0, 12) + "..";
+        const float nScale = sel ? 0.92f : 0.84f;
+        const nxui::Vec2 nsz = m_subFont.measure(uname);
+        r.drawText(uname, {cx - nsz.x * nScale * 0.5f, avRect.bottom() + 12.f}, &m_subFont,
+                   sel ? nxui::Color(0.98f, 0.99f, 1.f, 1.f) : nxui::Color(0.70f, 0.74f, 0.82f, 0.90f),
+                   nScale);
+    }
+
+    const char* footer = "[A] Iniciar   •   [B] Cancelar";
+    const nxui::Vec2 fsz = m_subFont.measure(footer);
+    r.drawText(footer, {boxX + (boxW - fsz.x * 0.84f) * 0.5f, box.bottom() - 36.f}, &m_subFont,
+               nxui::Color(0.58f, 0.64f, 0.74f, 0.92f), 0.84f);
+}
+
 void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
     if (!m_overlayOpen || m_overlayItems.empty()) return;
 
-    // Dim backdrop
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.02f, 0.03f, 0.05f, 0.72f));
 
     const int n = static_cast<int>(m_overlayItems.size());
@@ -1267,7 +1736,6 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
 
     drawBackground(r);
 
-    // Prepare focused title and optional subtle subtitle
     std::string title;
     std::string subtitle;
     const int mountedIdx = findMountedCartridgeIndex();
@@ -1287,7 +1755,6 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
 
     m_topBar.draw(r, &m_tabFont, &m_titleFont, &m_subFont, m_category, title, subtitle, m_introAlpha);
 
-    // 3D Carousel (Cartridges or Square Icons)
     const auto& list = activeList();
     if (list.empty()) {
         drawEmptyState(r);
@@ -1319,6 +1786,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
 
     drawToast(r);
     drawOverlay(r);
+    drawUserPicker(r);
 }
 
 } // namespace xciflow

@@ -1,5 +1,6 @@
 #include "CartridgeArt.hpp"
 #include <nxui/core/ImageDecode.hpp>
+#include <switchu/control_cache.hpp>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 
 namespace xciflow {
 namespace {
@@ -449,6 +451,17 @@ void CartridgeArtCache::invalidateStyle(ArtStyle style) {
     }
 }
 
+void CartridgeArtCache::invalidateFallbackCartridges() {
+    for (auto it = m_entries.begin(); it != m_entries.end();) {
+        if (it->first.style == ArtStyle::Cartridge && !it->second.hasRealCover) {
+            m_vramUsed = (m_vramUsed >= it->second.bytes) ? (m_vramUsed - it->second.bytes) : 0;
+            it = m_entries.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void CartridgeArtCache::prefetch(const std::vector<cards::Game>& items, int focusIndex, ArtStyle style) {
     if (items.empty()) return;
     const int n = static_cast<int>(items.size());
@@ -527,6 +540,7 @@ bool CartridgeArtCache::pumpUploads(nxui::GpuDevice& gpu, nxui::Renderer& ren, f
             entry.arrivedAt = nowSec;
             entry.lastTouch = ++m_touchSerial;
             entry.requested = true;
+            entry.hasRealCover = item.hasRealCover;
             m_vramUsed += entry.bytes;
             nxui::Texture::noteUploaded();
             uploadedAny = true;
@@ -578,15 +592,48 @@ void CartridgeArtCache::workerLoop() {
         if (job.style == ArtStyle::Cartridge) {
             std::vector<std::uint8_t> coverRgba;
             int cw = 0, ch = 0;
-            if (m_xci) m_xci->copyCoverRgba(job.game.xciPath, coverRgba, cw, ch);
+            bool gotCover = (m_xci && m_xci->copyCoverRgba(job.game.xciPath, coverRgba, cw, ch));
+
+            // Instant fallback while background XCI rescan is still running: read cached
+            // 256x256 JPEG from HomeNX's control_cache/<TitleID>.jpg so covers appear immediately!
+            if (!gotCover && job.game.xciTitleId != 0) {
+                const std::string jpgPath = std::string(switchu::control_cache::kCacheDir) + "/"
+                    + switchu::control_cache::formatTitleId(job.game.xciTitleId) + ".jpg";
+                std::ifstream in(jpgPath, std::ios::binary | std::ios::ate);
+                if (in) {
+                    const auto sz = in.tellg();
+                    if (sz > 0 && sz < (2 * 1024 * 1024)) {
+                        std::vector<std::uint8_t> encoded(static_cast<std::size_t>(sz));
+                        in.seekg(0);
+                        if (in.read(reinterpret_cast<char*>(encoded.data()), sz)) {
+                            int iw = 0, ih = 0, chn = 0;
+                            if (stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn) &&
+                                nxui::image::sizeAllowed(iw, ih, "xciflow-cart-cache")) {
+                                unsigned char* px = stbi_load_from_memory(
+                                    encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn, 4);
+                                if (px) {
+                                    coverRgba.assign(px, px + static_cast<std::size_t>(iw) * ih * 4);
+                                    cw = iw;
+                                    ch = ih;
+                                    gotCover = true;
+                                    stbi_image_free(px);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             done.rgba = bakeCartridgeTexture(job.game, coverRgba, cw, ch,
                                              fontSmall, fontSwitch, fontCode, fontFallback);
             done.w = kCartW;
             done.h = kCartH;
+            done.hasRealCover = gotCover;
         } else {
             done.rgba = bakeSquareIconTexture(job.game, fontFallback);
             done.w = kIconSize;
             done.h = kIconSize;
+            done.hasRealCover = true;
         }
 
         if (!m_stop.load(std::memory_order_acquire) &&

@@ -10,7 +10,7 @@ constexpr std::uint64_t kGracefulExitTimeoutNs = 15'000'000'000ULL;
 constexpr std::uint64_t kShutdownExitTimeoutNs = 5'000'000'000ULL;
 
 bool startupUserRequiresInteractiveSelection(std::uint8_t account, std::uint8_t option) {
-    return account == 2 || (account == 1 && option == 0);
+    return account == 2 || (account == 1 && (option & 1u) == 0);
 }
 
 void ensureSaveData(std::uint64_t applicationId,
@@ -244,27 +244,35 @@ Result ApplicationSession::launch(std::uint64_t titleId, AccountUid uid, bool ta
     m_lastResult = 0;
     m_lastExitReason = AppletApplicationExitReason_Normal;
 
-    // Safety fallback: titles with needs_user=1 (e.g. Mario Kart 8 Deluxe) abort in
-    // nn::account with 2168-0006 if launched without a valid PreselectedUser UID.
+    // Safety fallback ONLY for titles that strictly require an interactive user (needs_user=1,
+    // e.g. Mario Kart 8 Deluxe) so they never abort with 2168-0006 in nn::account::CloseUser.
+    // Titles with startup_user_account == 0 or optional user (option & 1 != 0) keep uid empty
+    // when launched without preselection, matching official Switch HOME behavior.
     if (!accountUidIsValid(&uid)) {
-        AccountUid fallback{};
-        if (R_SUCCEEDED(accountGetLastOpenedUser(&fallback)) && accountUidIsValid(&fallback)) {
-            uid = fallback;
-        } else {
-            AccountUid uids[8]{};
-            s32 count = 0;
-            if (R_SUCCEEDED(accountListAllUsers(uids, 8, &count))) {
-                for (s32 i = 0; i < count; ++i) {
-                    if (accountUidIsValid(&uids[i])) {
-                        uid = uids[i];
-                        break;
+        switchu::control_cache::Meta peekMeta{};
+        const bool hasMeta = switchu::control_cache::readMeta(titleId, peekMeta);
+        const bool needsRequiredUser = !hasMeta || startupUserRequiresInteractiveSelection(
+            peekMeta.startup_user_account, peekMeta.startup_user_account_option);
+        if (needsRequiredUser) {
+            AccountUid fallback{};
+            if (R_SUCCEEDED(accountGetLastOpenedUser(&fallback)) && accountUidIsValid(&fallback)) {
+                uid = fallback;
+            } else {
+                AccountUid uids[8]{};
+                s32 count = 0;
+                if (R_SUCCEEDED(accountListAllUsers(uids, 8, &count))) {
+                    for (s32 i = 0; i < count; ++i) {
+                        if (accountUidIsValid(&uids[i])) {
+                            uid = uids[i];
+                            break;
+                        }
                     }
                 }
             }
-        }
-        if (accountUidIsValid(&uid)) {
-            switchu::FileLog::log("[app] session=%lu resolved fallback user uid_valid=1",
-                                  static_cast<unsigned long>(m_sessionId));
+            if (accountUidIsValid(&uid)) {
+                switchu::FileLog::log("[app] session=%lu resolved fallback user uid_valid=1",
+                                      static_cast<unsigned long>(m_sessionId));
+            }
         }
     }
 

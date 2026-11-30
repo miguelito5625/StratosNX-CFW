@@ -11,6 +11,7 @@
 #include <nxui/Activity.hpp>
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Renderer.hpp>
+#include <nxui/core/Texture.hpp>
 #include <nxui/core/Types.hpp>
 
 #ifdef SWITCHU_MENU
@@ -22,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -65,6 +67,14 @@ private:
         bool danger = false;
     };
 
+    struct UserProfile {
+        AccountUid uid{};
+        std::string name;
+        std::vector<std::uint8_t> jpeg;
+        std::unique_ptr<nxui::Texture> avatarTex;
+        bool avatarTried = false;
+    };
+
     struct LoadedLists {
         std::vector<cards::Game> rawGames;
         std::vector<cards::Game> nroApps;
@@ -95,12 +105,30 @@ private:
     void beginMount(const cards::Game& g);
     void beginEject(const std::string& thenMountPath = {});
     void launchMountedCartridge(const cards::Game& g);
+    void launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid);
     void launchInstalledApp(const cards::Game& g, bool titleOverride);
+    void launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool titleOverride);
     void launchAppletNro(const cards::Game& g);
+
+    // Original Switch HOME style user selection (NACP startup_user_account / option)
+    struct TitleUserPolicy {
+        std::uint8_t account = 1;
+        std::uint8_t option = 0;
+        bool known = false;
+    };
+    TitleUserPolicy queryTitleUserPolicy(std::uint64_t titleId) const;
+    void resolveUserAndLaunch(std::uint64_t titleId, const std::string& displayName,
+                              std::function<void(AccountUid)> launchWithUid);
+    void ensureUsersLoaded();
+    void ensureUserAvatarTextures();
+    void openUserPicker(const std::string& subtitle, std::function<void(AccountUid)> onPicked);
+    void closeUserPicker();
+    void updateUserPickerInput();
+    void drawUserPicker(nxui::Renderer& r);
+    void saveSelectedUserPreference(AccountUid uid) const;
 
     // Quick menu (+) & confirmation overlay
     void openQuickMenu();
-    void openUserPicker();
     void openConfirmClose(std::uint64_t runningTid, const std::string& nextName,
                           std::function<void()> onClosed);
     void closeOverlay();
@@ -111,16 +139,20 @@ private:
     void drawEmptyState(nxui::Renderer& r);
     void showToast(const std::string& msg, bool isError = false, float durationSec = 3.2f);
 
+    // View persistence for instant HOME return
+    void loadViewState();
+    void saveViewState() const;
+
     // Daemon & platform helpers
     void pumpDaemon();
     void handleHomeButton();
-    void initDefaultUser();
+    void initDefaultUserFast();
     std::uint64_t runningTitleId() const;
     bool isTitleRunning(std::uint64_t tid) const;
     AccountUid defaultUserUid() const;
     void saveFrontendAndPromptReboot(const char* styleId, const char* displayName);
 
-    // Startup flags
+    // Startup flags & deferred boot tasks
     std::uint64_t m_startSuspended = 0;
     bool m_startRunning = false;
     bool m_atBoot = true;
@@ -128,6 +160,8 @@ private:
     bool m_startedOk = false;
     bool m_asleep = false;
     bool m_menuReadySent = false;
+    bool m_audioStarted = false;
+    bool m_initialScansStarted = false;
 
     // UI modules & fonts
     TopCategoryBar m_topBar;
@@ -182,9 +216,11 @@ private:
     // Background async jobs
     std::future<void> m_xciScanJob;
     std::future<LoadedLists> m_listsJob;
+    std::future<std::vector<cards::User>> m_usersJob;
     std::future<cards::XciMountResult> m_mountJob;
     std::future<std::string> m_ejectJob;
     std::future<bool> m_usbPollJob;
+    bool m_xciScanWasForced = false;
     bool m_mountResultReady = false;
     cards::XciMountResult m_mountResult{};
     bool m_ejectResultReady = false;
@@ -195,6 +231,14 @@ private:
     std::string m_overlayTitle;
     std::vector<QuickOption> m_overlayItems;
     int m_overlaySel = 0;
+
+    // Visual Nintendo Switch style User Picker overlay
+    bool m_userPickerOpen = false;
+    std::string m_userPickerSubtitle;
+    std::function<void(AccountUid)> m_userPickerOnPick;
+    int m_userPickerSel = 0;
+    std::vector<UserProfile> m_users;
+    bool m_usersLoaded = false;
 
     // Subtle toast banner
     std::string m_toastMsg;

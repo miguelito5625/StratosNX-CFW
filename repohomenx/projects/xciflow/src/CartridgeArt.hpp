@@ -54,8 +54,12 @@ public:
     // Look up a ready texture; returns nullptr while loading. Also outputs fade-in alpha (0..1).
     const nxui::Texture* find(std::uint64_t id, ArtStyle style, float nowSec, float& outFade);
 
-    // Clears cached cartridge art (e.g. after a manual XCI rescan).
+    // Clears cached cartridge art (e.g. after a forced manual XCI rescan).
     void invalidateStyle(ArtStyle style);
+
+    // Re-queues ONLY cartridge entries that were built without real cover art
+    // (avoids flickering or re-baking covers already loaded from control_cache).
+    void invalidateFallbackCartridges();
 
 private:
     struct CacheKey {
@@ -75,6 +79,7 @@ private:
         std::uint64_t lastTouch = 0;
         float arrivedAt = -10.f;
         bool requested = false;
+        bool hasRealCover = false;
     };
 
     struct Job {
@@ -91,6 +96,7 @@ private:
         int w = 0;
         int h = 0;
         int gen = 0;
+        bool hasRealCover = false;
     };
 
     void workerLoop();
