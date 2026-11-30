@@ -24,6 +24,12 @@ namespace switchu::manager {
 
 class ManagerActivity final : public nxui::Activity {
 public:
+    enum class HomeStyle {
+        HomeNX,
+        CardsNX,
+        XCIFlow,
+    };
+
     bool onCreate() override;
     void onDestroy() override;
     void onUpdate(float dt) override;
@@ -81,8 +87,8 @@ private:
     std::shared_ptr<nxui::Label> m_helpLabel;
     ButtonView m_toggleButton;
     ButtonView m_updateButton;
-    ButtonView m_styleButton;   // Home screen: HomeNX or CardsNX
-    bool m_cardsStyle = false;  // what sdmc:/config/SwitchU/frontend.txt says
+    ButtonView m_styleButton;   // Home screen: HomeNX, CardsNX or XCIFlow
+    HomeStyle m_homeStyle = HomeStyle::HomeNX; // what sdmc:/config/SwitchU/frontend.txt says
     bool m_styleChanged = false;
     ButtonView m_rebootButton;
     ButtonView m_laterButton;

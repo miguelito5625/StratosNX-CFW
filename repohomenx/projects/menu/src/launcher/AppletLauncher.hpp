@@ -40,6 +40,8 @@ public:
     // applicationOnly: never the Album (applet mode); false if that's not possible.
     bool launchNro(const std::string& path, uint64_t hostTitleId = 0, AccountUid uid = {},
                    bool applicationOnly = false);
+    // Forces opening an .nro strictly in Album/applet mode (used by XCIFlow Apps NRO).
+    bool launchNroApplet(const std::string& path);
     Result createMii();
     enum class FriendScreen { AddFriend, Requests };
     Result openFriendScreen(FriendScreen screen, AccountUid uid);

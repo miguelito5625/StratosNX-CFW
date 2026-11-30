@@ -914,8 +914,9 @@ static Result launchPendingHomeMenu() {
     std::string frontend;
     std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), frontend);
     const auto mode = g_pendingHomeMenuMode;
-    if (mode != smi::MenuStartMode::WakeUp && (frontend.rfind("cards", 0) != 0
-        || std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc)))
+    const bool keepHomebrew = (frontend.rfind("cards", 0) == 0 || frontend.rfind("xciflow", 0) == 0)
+        && !std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc);
+    if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
         closeHomebrewApp("home");
 
     const char* source = g_pendingHomeMenuSource ? g_pendingHomeMenuSource : "home";

@@ -455,6 +455,49 @@ void Renderer::drawTextureSubRounded(const Texture* tex, const Rect& src,
     }
 }
 
+void Renderer::drawQuad3D(const Texture* tex, const float mvp[16],
+                          float halfW, float halfH, float /*radius*/,
+                          const Color& leftTint, const Color& rightTint,
+                          float /*thickness*/) {
+    if (!mvp || halfW <= 0.f || halfH <= 0.f) return;
+    flush();
+    if (tex && tex->valid()) {
+        m_texturing = true;
+        m_boundTex = tex->sdlTexture();
+    } else {
+        m_texturing = false;
+        m_boundTex = nullptr;
+    }
+    auto project = [&](float lx, float ly) -> Vec2 {
+        const float cx = mvp[0] * lx + mvp[4] * ly + mvp[12];
+        const float cy = mvp[1] * lx + mvp[5] * ly + mvp[13];
+        const float cw = mvp[3] * lx + mvp[7] * ly + mvp[15];
+        const float invW = (std::abs(cw) > 1e-5f) ? (1.f / cw) : 1.f;
+        const float ndcX = cx * invW;
+        const float ndcY = cy * invW;
+        return {(ndcX * 0.5f + 0.5f) * (float)GpuDevice::FB_WIDTH,
+                (0.5f - ndcY * 0.5f) * (float)GpuDevice::FB_HEIGHT};
+    };
+    const Vec2 tl = project(-halfW,  halfH);
+    const Vec2 tr = project( halfW,  halfH);
+    const Vec2 br = project( halfW, -halfH);
+    const Vec2 bl = project(-halfW, -halfH);
+    if (m_vtxCount + 6 > GpuDevice::MAX_VERTICES) flush();
+    addVertex(tl.x, tl.y, 0.f, 0.f, leftTint);
+    addVertex(tr.x, tr.y, 1.f, 0.f, rightTint);
+    addVertex(br.x, br.y, 1.f, 1.f, rightTint);
+    addVertex(tl.x, tl.y, 0.f, 0.f, leftTint);
+    addVertex(br.x, br.y, 1.f, 1.f, rightTint);
+    addVertex(bl.x, bl.y, 0.f, 1.f, leftTint);
+    flush();
+}
+
+void Renderer::drawQuad3D(const Texture* tex, const float mvp[16],
+                          float halfW, float halfH, float radius,
+                          const Color& tint, float thickness) {
+    drawQuad3D(tex, mvp, halfW, halfH, radius, tint, tint, thickness);
+}
+
 void Renderer::drawText(const std::string& text, const Vec2& pos, Font* font,
                          const Color& color, float scale) {
     if (!font || text.empty()) return;

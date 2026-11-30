@@ -582,6 +582,16 @@ bool AppletLauncher::launchNro(const std::string& path, uint64_t hostTitleId, Ac
     return startHomebrew(*this, hostTitleId, uid, m_cb, applicationOnly);
 }
 
+bool AppletLauncher::launchNroApplet(const std::string& path) {
+    if (!installLoader()) return false;
+    std::error_code ec;
+    std::filesystem::remove("sdmc:/config/SwitchU/hbl_chained.txt", ec);
+    std::filesystem::remove("sdmc:/config/SwitchU/homebrew_application_only", ec);
+    writeLine(kLoaderNext, path);
+    launchAlbum();
+    return true;
+}
+
 Result AppletLauncher::createMii() { launchMiiEditor(); return 0; }
 // The daemon runs the friends applet (MyPage) on the requested screen.
 Result AppletLauncher::openFriendScreen(FriendScreen screen, AccountUid uid) {
@@ -683,6 +693,10 @@ bool AppletLauncher::launchNro(const std::string& path, uint64_t, AccountUid, bo
     if (R_FAILED(rc)) return false;
     if (m_cb.requestExit) m_cb.requestExit();
     return true;
+}
+
+bool AppletLauncher::launchNroApplet(const std::string& path) {
+    return launchNro(path);
 }
 
 bool AppletLauncher::installLoader() { return true; }

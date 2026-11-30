@@ -16,7 +16,9 @@ end
 
 function matches(name, rev)
     local stamp = path_of(name)
-    return rev ~= nil and os.isfile(stamp) and io.readfile(stamp):trim() == rev
+    if not os.isfile(stamp) then return false end
+    if rev == nil then return true end
+    return io.readfile(stamp):trim() == rev
 end
 
 function write(name, rev)

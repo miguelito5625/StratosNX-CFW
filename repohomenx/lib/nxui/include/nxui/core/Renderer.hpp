@@ -120,6 +120,17 @@ public:
     void drawTextureRounded(const Texture* tex, const Rect& dest, float radius, const Color& tint = Color::white());
     void drawTextureSubRounded(const Texture* tex, const Rect& src, const Rect& dest,
                                float radius, const Color& tint = Color::white());
+    // 3D perspective quad using an explicit column-major 4x4 MVP matrix.
+    // Vertices live in local space [-halfW..+halfW] x [-halfH..+halfH] (+Y up) with
+    // hardware perspective-correct UV and rounded-box SDF interpolation.
+    void drawQuad3D(const Texture* tex, const float mvp[16],
+                    float halfW, float halfH, float radius,
+                    const Color& leftTint, const Color& rightTint,
+                    float thickness = 0.f);
+    void drawQuad3D(const Texture* tex, const float mvp[16],
+                    float halfW, float halfH, float radius,
+                    const Color& tint = Color::white(),
+                    float thickness = 0.f);
     void drawText(const std::string& text, const Vec2& pos, Font* font, const Color& color, float scale = 1.f);
 
     /// GPU→CPU readback of the last presented framebuffer. See GpuDevice.

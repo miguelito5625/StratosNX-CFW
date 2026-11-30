@@ -191,8 +191,10 @@ target("SwitchU")
               "projects/cards/src/GameCard.cpp", "projects/cards/src/Mtp.cpp", "projects/cards/src/Spotify.cpp",
               "projects/cards/src/XciManager.cpp", "projects/cards/src/vgc/vgc_core.c",
               "projects/cards/src/vgc/vgc_debug.c", "projects/cards/src/vgc/vgc_v2_data.c")
+    -- XCIFlow as HOME (NXToggle > Home screen): 3D CoverFlow/WiiFlow theme with XCI Loader NX.
+    add_files("projects/xciflow/src/*.cpp")
     add_files("projects/updater/src/Catalog.cpp") -- homebrew updates, as the Homebrew Manager finds them
-    add_includedirs("projects/cards/src", "projects/cards/src/vgc", {public = false})
+    add_includedirs("projects/cards/src", "projects/cards/src/vgc", "projects/xciflow/src", {public = false})
     add_defines("HOMENX_UPDATER_SHARED_NETWORK", homenx_build_define)
     add_links("minizip")
     add_packages("nlohmann_json", "fmt", "libsdl", "libsdl_mixer", "libsdl_ttf", "zlib", "libwebp", "libcurl", "curlpp")

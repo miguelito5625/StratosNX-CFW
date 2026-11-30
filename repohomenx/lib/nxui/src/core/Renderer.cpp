@@ -887,6 +887,57 @@ void Renderer::drawTextureSubRounded(const Texture* tex, const Rect& src,
                       Rect{src.x / tw, src.y / th, src.width / tw, src.height / th});
 }
 
+void Renderer::drawQuad3D(const Texture* tex, const float mvp[16],
+                          float halfW, float halfH, float radius,
+                          const Color& leftTint, const Color& rightTint,
+                          float thickness) {
+    if (!mvp || halfW <= 0.f || halfH <= 0.f) return;
+
+    flush();
+    useShader(ShaderProgram::Basic);
+
+    if (tex && tex->valid() && tex->descriptorSlot() >= 0) {
+        bindTexture(tex->descriptorSlot());
+    } else {
+        bindTexture(-1);
+    }
+
+    if (m_vtxCount + 6 > GpuDevice::MAX_VERTICES) flush();
+
+    const int slot = m_gpu.slot();
+    auto cmd = m_gpu.cmdBuf();
+    const DkGpuAddr vsUboAddr = m_gpu.nextFsUboGpuAddr(slot);
+    cmd.pushConstants(vsUboAddr, GpuDevice::FS_UBO_SIZE, 0, sizeof(float) * 16, mvp);
+    cmd.bindUniformBuffer(DkStage_Vertex, 0, vsUboAddr, GpuDevice::FS_UBO_SIZE);
+
+    const float rad = radius > 0.f ? std::min(radius, std::min(halfW, halfH)) : 0.f;
+    m_shapeCentre = {0.f, 0.f};
+    m_shapeHalf = {halfW, halfH};
+    m_shapeRadius = rad;
+    m_shapeThickness = thickness;
+
+    // Local space: +Y is top of screen (v = 0), -Y is bottom of screen (v = 1).
+    addVertex(-halfW,  halfH, 0.f, 0.f, leftTint);
+    addVertex( halfW,  halfH, 1.f, 0.f, rightTint);
+    addVertex( halfW, -halfH, 1.f, 1.f, rightTint);
+
+    addVertex(-halfW,  halfH, 0.f, 0.f, leftTint);
+    addVertex( halfW, -halfH, 1.f, 1.f, rightTint);
+    addVertex(-halfW, -halfH, 0.f, 1.f, leftTint);
+
+    endShape();
+    flush();
+
+    // Restore standard 2D orthographic projection for subsequent draws.
+    cmd.bindUniformBuffer(DkStage_Vertex, 0, m_gpu.vsUboGpuAddr(slot), GpuDevice::VS_UBO_SIZE);
+}
+
+void Renderer::drawQuad3D(const Texture* tex, const float mvp[16],
+                          float halfW, float halfH, float radius,
+                          const Color& tint, float thickness) {
+    drawQuad3D(tex, mvp, halfW, halfH, radius, tint, tint, thickness);
+}
+
 void Renderer::drawText(const std::string& text, const Vec2& pos, Font* font,
                          const Color& color, float scale) {
     if (!font || text.empty()) return;

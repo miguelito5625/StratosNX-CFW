@@ -1,0 +1,38 @@
+#pragma once
+
+#include "CartridgeArt.hpp"
+#include "CartridgeSlotView.hpp"
+#include "Library.hpp"
+#include <nxui/core/Renderer.hpp>
+#include <functional>
+#include <vector>
+
+namespace xciflow {
+
+// 3D CoverFlow / WiiFlow horizontal perspective carousel for both
+// Nintendo Switch cartridges and rounded-square application icons.
+class FlowCarousel {
+public:
+    struct RenderParams {
+        ArtStyle style = ArtStyle::Cartridge;
+        float scroll = 0.f;
+        int focusIndex = 0;
+        int mountedIndex = -1;     // Index of mounted cartridge (or -1)
+        float slotVis = 0.f;       // 0..1 visibility of bottom reader slot
+        float insertT = 0.f;       // 0..1 vertical insertion depth of focused cartridge
+        SlotLedMode ledMode = SlotLedMode::Off;
+        float nowSec = 0.f;
+        float alpha = 1.f;
+    };
+
+    void draw(nxui::Renderer& r,
+              const std::vector<cards::Game>& items,
+              CartridgeArtCache& artCache,
+              const CartridgeSlotView& slotView,
+              const RenderParams& params) const;
+
+    // Hit-test for touch taps: returns item index (or -1).
+    int hitTest(float x, float y, int itemCount, float scroll, ArtStyle style) const;
+};
+
+} // namespace xciflow

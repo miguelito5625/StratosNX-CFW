@@ -7,6 +7,7 @@
 #include <nxui/core/GpuDevice.hpp>
 #include <fmt/format.h>
 #include "CardsActivity.hpp"
+#include "XciFlowActivity.hpp"
 #include <nxui/core/Renderer.hpp>
 #include <filesystem>
 #include <fstream>
@@ -352,11 +353,14 @@ int main(int argc, char* argv[]) {
         std::string hbHomeStyle;
         std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), hbHomeStyle);
         std::error_code cardsEc;
-        const bool hbUseCards = hbHomeStyle.rfind("cards", 0) == 0
+        const bool hbUseXciFlow = hbHomeStyle.rfind("xciflow", 0) == 0;
+        const bool hbUseCards = !hbUseXciFlow && hbHomeStyle.rfind("cards", 0) == 0
             && std::filesystem::exists("sdmc:/switch/SwitchU/cards/fonts/Inter-500.ttf", cardsEc);
         AppConfig startupConfig;
         startupConfig.load();
-        if (hbUseCards)
+        if (hbUseXciFlow)
+            app.setActivity(std::make_unique<xciflow::XciFlowActivity>());
+        else if (hbUseCards)
             app.setActivity(std::make_unique<cards::CardsActivity>());
         else if (startupConfig.tutorialCompleted)
             app.setActivity(makeMenuActivity(false));
@@ -385,13 +389,27 @@ int main(int argc, char* argv[]) {
         };
         AppConfig startupConfig;
         startupConfig.load();
-        // NXToggle's Home screen choice: CardsNX's card row instead of HomeNX's.
+        // NXToggle's Home screen choice: XCIFlow (3D CoverFlow), CardsNX (card row), or HomeNX.
         std::string homeStyle;
         std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), homeStyle);
+        bool useXciFlow = homeStyle.rfind("xciflow", 0) == 0;
+        if (useXciFlow) {
+            const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
+            int starts = 0;
+            std::ifstream(xciflow::kXciFlowStarting) >> starts;
+            if (atBoot) starts = 0;
+            useXciFlow = starts < 2;
+            if (useXciFlow) {
+                std::ofstream(xciflow::kXciFlowStarting) << starts + 1;
+            } else {
+                DebugLog::log("[menu] XCIFlow stopped %d times just after starting: HomeNX's HOME instead (frontend.txt=\"%s\", start mode %d)",
+                              starts, homeStyle.c_str(), (int)startMode);
+            }
+        }
         // A CardsNX start that crashes is followed by a safe one; if that crashes too, HomeNX's
         // HOME until the console restarts, not a black screen that flickers for ever.
         // (The count is cleared once CardsNX has run a moment.)
-        bool useCards = homeStyle.rfind("cards", 0) == 0;
+        bool useCards = !useXciFlow && homeStyle.rfind("cards", 0) == 0;
         if (useCards) {
             const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
             std::error_code ec;
@@ -418,7 +436,14 @@ int main(int argc, char* argv[]) {
                               starts, homeStyle.c_str(), (int)startMode);
             }
         }
-        if (useCards) {
+        if (useXciFlow) {
+            auto activity = std::make_unique<xciflow::XciFlowActivity>(
+                sysStatus.suspended_app_id, sysStatus.app_running,
+                startMode == switchu::smi::MenuStartMode::StartupBoot,
+                startMode == switchu::smi::MenuStartMode::AppletReturn);
+            app.setActivity(std::move(activity));
+        }
+        else if (useCards) {
             auto activity = std::make_unique<cards::CardsActivity>(sysStatus.suspended_app_id, sysStatus.app_running,
                 startMode == switchu::smi::MenuStartMode::StartupBoot,
                 startMode == switchu::smi::MenuStartMode::AppletReturn);

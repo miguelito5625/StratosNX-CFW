@@ -1,0 +1,282 @@
+#include "FlowCarousel.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace xciflow {
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+
+struct Mat4 {
+    float m[16]{};
+
+    static Mat4 identity() {
+        Mat4 r{};
+        r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.f;
+        return r;
+    }
+
+    static Mat4 multiply(const Mat4& a, const Mat4& b) {
+        Mat4 r{};
+        for (int col = 0; col < 4; ++col) {
+            for (int row = 0; row < 4; ++row) {
+                r.m[col * 4 + row] =
+                    a.m[0 * 4 + row] * b.m[col * 4 + 0] +
+                    a.m[1 * 4 + row] * b.m[col * 4 + 1] +
+                    a.m[2 * 4 + row] * b.m[col * 4 + 2] +
+                    a.m[3 * 4 + row] * b.m[col * 4 + 3];
+            }
+        }
+        return r;
+    }
+
+    // Standard right-handed OpenGL/deko3d perspective projection (camera looks down -Z).
+    static Mat4 perspective(float fovYDeg, float aspect, float zNear, float zFar) {
+        const float f = 1.f / std::tan(fovYDeg * 0.5f * kPi / 180.f);
+        Mat4 r{};
+        r.m[0]  = f / aspect;
+        r.m[5]  = f;
+        r.m[10] = (zFar + zNear) / (zNear - zFar);
+        r.m[11] = -1.f;
+        r.m[14] = (2.f * zFar * zNear) / (zNear - zFar);
+        return r;
+    }
+
+    static Mat4 translate(float x, float y, float z) {
+        Mat4 r = identity();
+        r.m[12] = x;
+        r.m[13] = y;
+        r.m[14] = z;
+        return r;
+    }
+
+    static Mat4 rotateY(float deg) {
+        const float rad = deg * kPi / 180.f;
+        const float c = std::cos(rad);
+        const float s = std::sin(rad);
+        Mat4 r = identity();
+        r.m[0]  =  c;
+        r.m[8]  =  s;
+        r.m[2]  = -s;
+        r.m[10] =  c;
+        return r;
+    }
+
+    static Mat4 scale(float sx, float sy, float sz = 1.f) {
+        Mat4 r = identity();
+        r.m[0] = sx;
+        r.m[5] = sy;
+        r.m[10] = sz;
+        return r;
+    }
+};
+
+inline float smoothstep(float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+inline float easeInOutCubic(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return t < 0.5f ? (4.f * t * t * t) : (1.f - std::pow(-2.f * t + 2.f, 3.f) * 0.5f);
+}
+
+struct ItemPose {
+    float x = 0.f;
+    float y = 0.f;
+    float z = 0.f;
+    float rotYDeg = 0.f;
+    float scale = 1.f;
+    float shadeL = 1.f;
+    float shadeR = 1.f;
+    float alpha = 1.f;
+};
+
+ItemPose computePose(float d, ArtStyle style, float insertT, bool isMountedFocus) {
+    ItemPose p;
+    const float ad = std::abs(d);
+    const float sign = (d < 0.f) ? -1.f : 1.f;
+    const float sideMix = smoothstep(0.f, 1.0f, ad);
+
+    if (style == ArtStyle::Cartridge) {
+        // Matches reference images 1 & 2: prominent front-facing center cartridge,
+        // angled neighbors fanning out cleanly to both sides.
+        const float baseGap = 258.f;
+        const float extraStep = 148.f;
+        p.x = (ad <= 1.f) ? (d * baseGap)
+                          : (sign * (baseGap + (ad - 1.f) * extraStep));
+        p.y = -48.f; // Slightly below vertical screen center to leave clean room for header + title
+        p.z = -185.f * sideMix - 78.f * std::max(0.f, ad - 1.f);
+        p.rotYDeg = -sign * (42.f * sideMix + 6.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
+        p.scale = 1.0f - 0.16f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
+
+        if (isMountedFocus && insertT > 0.f) {
+            const float ie = easeInOutCubic(insertT);
+            // Smoothly lowers the focused cartridge into the bottom reader slot
+            p.y -= 176.f * ie;
+            p.scale *= (1.0f - 0.06f * ie);
+        }
+    } else {
+        // Matches reference image 3: crisp rounded square icons in the same 3D perspective.
+        const float baseGap = 310.f;
+        const float extraStep = 180.f;
+        p.x = (ad <= 1.f) ? (d * baseGap)
+                          : (sign * (baseGap + (ad - 1.f) * extraStep));
+        p.y = -38.f;
+        p.z = -195.f * sideMix - 84.f * std::max(0.f, ad - 1.f);
+        p.rotYDeg = -sign * (40.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
+        p.scale = 1.0f - 0.14f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
+    }
+
+    // Subtle directional lighting: inner edge brighter, outer recessed edge gently shaded
+    const float baseShade = std::clamp(1.0f - 0.14f * sideMix - 0.10f * std::max(0.f, ad - 1.f), 0.36f, 1.0f);
+    if (ad < 0.05f) {
+        p.shadeL = p.shadeR = 1.0f;
+    } else if (d < 0.f) {
+        p.shadeL = baseShade * 0.80f;
+        p.shadeR = baseShade * 1.00f;
+    } else {
+        p.shadeL = baseShade * 1.00f;
+        p.shadeR = baseShade * 0.80f;
+    }
+
+    p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.2f) * 0.55f, 0.f, 1.f);
+    return p;
+}
+
+} // namespace
+
+void FlowCarousel::draw(nxui::Renderer& r,
+                        const std::vector<cards::Game>& items,
+                        CartridgeArtCache& artCache,
+                        const CartridgeSlotView& slotView,
+                        const RenderParams& params) const {
+    const int n = static_cast<int>(items.size());
+    if (n <= 0 || params.alpha <= 0.01f) return;
+
+    // Camera positioned at (0, 0, +1040) looking down -Z toward origin.
+    // At z = 0, visible vertical half-height = 1040 * tan(20 deg) ~= 378.5 units (~1.05x logical px).
+    constexpr float kCamZ = 1040.f;
+    const Mat4 proj = Mat4::perspective(40.f, 1280.f / 720.f, 20.f, 4000.f);
+    const Mat4 view = Mat4::translate(0.f, 0.f, -kCamZ);
+    const Mat4 vp = Mat4::multiply(proj, view);
+
+    const float halfW = (params.style == ArtStyle::Cartridge) ? 168.f : 162.f;
+    const float halfH = (params.style == ArtStyle::Cartridge) ? 235.f : 162.f;
+    const float cornerRad = (params.style == ArtStyle::Cartridge) ? 24.f : 26.f;
+
+    // Collect visible items within [-4.5 .. +4.5] and sort back-to-front (Painter's Algorithm).
+    std::vector<int> drawOrder;
+    drawOrder.reserve(11);
+    const int center = std::clamp(static_cast<int>(std::lround(params.scroll)), 0, n - 1);
+    for (int i = std::max(0, center - 5); i <= std::min(n - 1, center + 5); ++i) {
+        if (std::abs(static_cast<float>(i) - params.scroll) <= 4.6f) {
+            drawOrder.push_back(i);
+        }
+    }
+    std::sort(drawOrder.begin(), drawOrder.end(), [&](int a, int b) {
+        return std::abs(static_cast<float>(a) - params.scroll) >
+               std::abs(static_cast<float>(b) - params.scroll);
+    });
+
+    const bool showSlot = (params.style == ArtStyle::Cartridge) && (params.slotVis > 0.005f);
+    bool slotDrawn = false;
+
+    for (int idx : drawOrder) {
+        const float d = static_cast<float>(idx) - params.scroll;
+        const bool isCenter = (idx == params.focusIndex && std::abs(d) < 0.65f);
+        const bool isInsertedItem = showSlot && isCenter && (params.insertT > 0.001f);
+
+        // Draw slot back immediately before the center cartridge
+        if (showSlot && isCenter && !slotDrawn) {
+            slotView.drawBack(r, params.slotVis);
+        }
+
+        const ItemPose pose = computePose(d, params.style, params.insertT, isInsertedItem);
+        if (pose.alpha <= 0.01f) continue;
+
+        const float a = pose.alpha * params.alpha;
+
+        // Clip lower portion of center cartridge at the slot mouth while inserting/mounted
+        const bool clipForSlot = isInsertedItem && (params.slotVis > 0.05f);
+        if (clipForSlot) {
+            const float mouthY = slotView.slotMouthY(params.slotVis);
+            r.pushClipRect({0.f, 0.f, 1280.f, mouthY});
+        }
+
+        const Mat4 modelBase = Mat4::multiply(
+            Mat4::translate(pose.x, pose.y, pose.z),
+            Mat4::multiply(Mat4::rotateY(pose.rotYDeg), Mat4::scale(pose.scale, pose.scale, 1.f)));
+
+        // Subtle 3D thickness edge (recessed dark backplate slightly shifted along -Z)
+        if (std::abs(pose.rotYDeg) > 3.f) {
+            const float edgeShiftX = (d < 0.f) ? -10.f : 10.f;
+            const Mat4 backModel = Mat4::multiply(
+                Mat4::translate(pose.x + edgeShiftX, pose.y, pose.z - 14.f),
+                Mat4::multiply(Mat4::rotateY(pose.rotYDeg), Mat4::scale(pose.scale, pose.scale, 1.f)));
+            const Mat4 backMvp = Mat4::multiply(vp, backModel);
+            const nxui::Color edgeCol(0.14f * pose.shadeL, 0.15f * pose.shadeL, 0.18f * pose.shadeL, 0.96f * a);
+            r.drawQuad3D(nullptr, backMvp.m, halfW, halfH, cornerRad, edgeCol);
+        }
+
+        const Mat4 mvp = Mat4::multiply(vp, modelBase);
+        const cards::Game& item = items[static_cast<std::size_t>(idx)];
+        float texFade = 0.f;
+        const nxui::Texture* tex = artCache.find(item.id, params.style, params.nowSec, texFade);
+
+        // Always draw dark rounded placeholder shell underneath while texture fades in
+        if (!tex || texFade < 0.99f) {
+            const nxui::Color phL(0.13f * pose.shadeL, 0.14f * pose.shadeL, 0.17f * pose.shadeL, a);
+            const nxui::Color phR(0.13f * pose.shadeR, 0.14f * pose.shadeR, 0.17f * pose.shadeR, a);
+            r.drawQuad3D(nullptr, mvp.m, halfW, halfH, cornerRad, phL, phR);
+        }
+
+        if (tex) {
+            const float ta = a * texFade;
+            const nxui::Color cL(pose.shadeL, pose.shadeL, pose.shadeL, ta);
+            const nxui::Color cR(pose.shadeR, pose.shadeR, pose.shadeR, ta);
+            r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
+        }
+
+        // Crisp subtle rim outline (stronger on focused tile, teal accent on mounted cartridge)
+        if (params.style == ArtStyle::SquareIcon || idx == params.mountedIndex || isCenter) {
+            nxui::Color borderCol(0.46f, 0.50f, 0.58f, (isCenter ? 0.42f : 0.22f) * a);
+            float thick = isCenter ? 2.2f : 1.4f;
+            if (idx == params.mountedIndex && params.style == ArtStyle::Cartridge) {
+                borderCol = nxui::Color(0.24f, 0.88f, 0.86f, (isCenter ? 0.65f : 0.48f) * a);
+                thick = 2.6f;
+            }
+            r.drawQuad3D(nullptr, mvp.m, halfW, halfH, cornerRad, borderCol, thick);
+        }
+
+        if (clipForSlot) {
+            r.popClipRect();
+        }
+
+        // Draw slot front lip over the inserted center cartridge
+        if (showSlot && isCenter && !slotDrawn) {
+            slotView.drawFront(r, params.slotVis, params.ledMode, params.nowSec);
+            slotDrawn = true;
+        }
+    }
+
+    // Fallback if slot is visible while center was out of range
+    if (showSlot && !slotDrawn) {
+        slotView.drawBack(r, params.slotVis);
+        slotView.drawFront(r, params.slotVis, params.ledMode, params.nowSec);
+    }
+}
+
+int FlowCarousel::hitTest(float x, float y, int itemCount, float scroll, ArtStyle style) const {
+    if (itemCount <= 0 || y < 170.f || y > 680.f) return -1;
+    const int center = std::clamp(static_cast<int>(std::lround(scroll)), 0, itemCount - 1);
+    const float centerHalfW = (style == ArtStyle::Cartridge) ? 165.f : 165.f;
+    if (std::abs(x - 640.f) <= centerHalfW) return center;
+    const float step = (style == ArtStyle::Cartridge) ? 155.f : 185.f;
+    const float delta = (x - 640.f) / step;
+    const int pick = std::clamp(static_cast<int>(std::lround(scroll + delta)), 0, itemCount - 1);
+    return pick;
+}
+
+} // namespace xciflow
