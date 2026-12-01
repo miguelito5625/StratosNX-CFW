@@ -228,7 +228,14 @@ static int  g_menuRelaunchCooldown = 0;
 static int  g_menuFastExitCount = 0;
 static int  g_menuStartupRetryCount = 0;
 static constexpr uint64_t kMenuStartupWatchdogNs = 5'000'000'000ULL;
+static constexpr uint64_t kMenuBootWatchdogNs = 12'000'000'000ULL;
 static constexpr uint64_t kMenuHomeRecoverWaitNs = 2'500'000'000ULL;
+
+static uint64_t activeMenuStartupWatchdogNs() {
+    return daemon::menu_la::lastStartMode() == smi::MenuStartMode::StartupBoot
+        ? kMenuBootWatchdogNs
+        : kMenuStartupWatchdogNs;
+}
 static s32      g_lastRecordCount = 0;
 static uint64_t g_lastRecordTids[1024] = {};
 static uint32_t g_lastViewFlags[1024]  = {};
@@ -2388,12 +2395,13 @@ static void mainLoop() {
         g_menuExitExpectedAt = 0;
     }
 
-    // Startup watchdog: if PhotoViewer (menu) never reaches MenuReady within 5 s
-    // after appletHolderStart, recover instead of freezing on the suspended app frame.
+    // Startup watchdog: if PhotoViewer (menu) never reaches MenuReady within the
+    // deadline (12 s on StartupBoot, 5 s on HOME return), recover automatically.
     if (daemon::menu_la::hasHolder() && daemon::menu_la::isActive() &&
         !daemon::menu_la::isReady() && !menuExitExpected() && !g_foregroundAppletActive) {
         const uint64_t startedAt = daemon::menu_la::startedAtTick();
-        if (startedAt != 0 && armTicksToNs(armGetSystemTick() - startedAt) > kMenuStartupWatchdogNs) {
+        const uint64_t watchdogNs = activeMenuStartupWatchdogNs();
+        if (startedAt != 0 && armTicksToNs(armGetSystemTick() - startedAt) > watchdogNs) {
             switchu::FileLog::logCommit(
                 "[watchdog] menu never reached MenuReady after %lums (sysFg=%d retries=%d); recovering",
                 static_cast<unsigned long>(armTicksToNs(armGetSystemTick() - startedAt) / 1'000'000ULL),
@@ -2527,7 +2535,7 @@ static u64 mainLoopTimeoutNs() {
         !daemon::menu_la::isReady() && !menuExitExpected() && !g_foregroundAppletActive) {
         const uint64_t startedAt = daemon::menu_la::startedAtTick();
         if (startedAt != 0)
-            until(startedAt + armNsToTicks(kMenuStartupWatchdogNs));
+            until(startedAt + armNsToTicks(activeMenuStartupWatchdogNs()));
     }
     // Control-cache refresh held back while a game is in front (no fast tick then).
     if (g_controlCacheRefreshPending.load()) {

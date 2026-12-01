@@ -21,6 +21,7 @@ static LibAppletExitReason g_lastExitReason = LibAppletExitReason_Normal;
 static uint64_t g_startedAtTick = 0;
 static uint64_t g_lastRuntimeNs = 0;
 static bool g_readyReceived = false;
+static smi::MenuStartMode g_lastStartMode = smi::MenuStartMode::MainMenu;
 
 inline bool hasHolder() {
     return g_holderCreated;
@@ -40,6 +41,10 @@ inline bool isReady() {
 
 inline uint64_t startedAtTick() {
     return g_startedAtTick;
+}
+
+inline smi::MenuStartMode lastStartMode() {
+    return g_lastStartMode;
 }
 
 inline Event* stateChangedEvent() {
@@ -186,6 +191,7 @@ inline Result startPrepared(smi::MenuStartMode mode, const smi::SystemStatus& st
 
     g_active = true;
     g_readyReceived = false;
+    g_lastStartMode = mode;
     g_startedAtTick = armGetSystemTick();
     switchu::FileLog::log("[menu_la] started (mode=%u holderActive=%d)",
                           static_cast<u32>(mode),
