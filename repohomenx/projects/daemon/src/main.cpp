@@ -226,6 +226,9 @@ static constexpr int kViewPollIntervalTicks = 200;
 static constexpr int kViewPollAttempts = 6;
 static int  g_menuRelaunchCooldown = 0;
 static int  g_menuFastExitCount = 0;
+static int  g_menuStartupRetryCount = 0;
+static constexpr uint64_t kMenuStartupWatchdogNs = 5'000'000'000ULL;
+static constexpr uint64_t kMenuHomeRecoverWaitNs = 2'500'000'000ULL;
 static s32      g_lastRecordCount = 0;
 static uint64_t g_lastRecordTids[1024] = {};
 static uint32_t g_lastViewFlags[1024]  = {};
@@ -1149,6 +1152,20 @@ static void openMenuFromHome(const char* source) {
     }
 
     if (daemon::menu_la::isActive()) {
+        const uint64_t startedAt = daemon::menu_la::startedAtTick();
+        const uint64_t elapsedNs = startedAt != 0 ? armTicksToNs(armGetSystemTick() - startedAt) : 0;
+        if (!daemon::menu_la::isReady() && elapsedNs >= kMenuHomeRecoverWaitNs) {
+            switchu::FileLog::logCommit(
+                "[%s] HOME recovery: menu stalled before MenuReady (%lums); terminating and relaunching",
+                source, static_cast<unsigned long>(elapsedNs / 1'000'000ULL));
+            daemon::menu_la::terminateWithin(1'500'000'000ULL);
+            appletRequestToGetForeground();
+            Result menuRc = daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+            switchu::FileLog::logCommit("[%s] HOME recovery relaunch rc=0x%X", source, menuRc);
+            if (R_SUCCEEDED(menuRc))
+                armCatalogHold(kCatalogHoldAfterMenuLaunchNs);
+            return;
+        }
         switchu::FileLog::log("[%s] HOME forwarding HomeRequest to active menu", source);
         pushNotification(smi::MenuMessage::HomeRequest);
     } else if (g_foregroundAppletActive) {
@@ -1989,6 +2006,8 @@ static bool handleMenuCommand() {
 
     case smi::SystemMessage::MenuReady:
         switchu::FileLog::log("[smi] menu ready");
+        daemon::menu_la::markReady();
+        g_menuStartupRetryCount = 0;
         g_lastOperationFailure = {};
         g_batteryRefreshPending.store(true);
         // The menu is up: the catch-up view polls behind a game's record event
@@ -2369,6 +2388,36 @@ static void mainLoop() {
         g_menuExitExpectedAt = 0;
     }
 
+    // Startup watchdog: if PhotoViewer (menu) never reaches MenuReady within 5 s
+    // after appletHolderStart, recover instead of freezing on the suspended app frame.
+    if (daemon::menu_la::hasHolder() && daemon::menu_la::isActive() &&
+        !daemon::menu_la::isReady() && !menuExitExpected() && !g_foregroundAppletActive) {
+        const uint64_t startedAt = daemon::menu_la::startedAtTick();
+        if (startedAt != 0 && armTicksToNs(armGetSystemTick() - startedAt) > kMenuStartupWatchdogNs) {
+            switchu::FileLog::logCommit(
+                "[watchdog] menu never reached MenuReady after %lums (sysFg=%d retries=%d); recovering",
+                static_cast<unsigned long>(armTicksToNs(armGetSystemTick() - startedAt) / 1'000'000ULL),
+                g_systemHasForeground ? 1 : 0, g_menuStartupRetryCount);
+            daemon::menu_la::terminateWithin(1'500'000'000ULL);
+            if (g_menuStartupRetryCount < 2) {
+                ++g_menuStartupRetryCount;
+                appletRequestToGetForeground();
+                const Result retryRc = daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+                switchu::FileLog::logCommit("[watchdog] menu relaunch attempt=%d rc=0x%X",
+                                            g_menuStartupRetryCount, retryRc);
+            } else {
+                g_menuStartupRetryCount = 0;
+                if (daemon::app::isRunning()) {
+                    const Result resRc = daemon::app::resume();
+                    switchu::FileLog::logCommit("[watchdog] retries exhausted; resumed suspended app rc=0x%X", resRc);
+                } else {
+                    g_menuRelaunchCooldown = 200;
+                }
+            }
+            didWork = true;
+        }
+    }
+
     didWork |= consumeOneAction();
 
     if (daemon::app::checkFinished()) {
@@ -2473,6 +2522,13 @@ static u64 mainLoopTimeoutNs() {
     // A menu that should be closing: closed by the watchdog after 5 s.
     if (g_menuExitExpectedAt != 0)
         until(g_menuExitExpectedAt + armNsToTicks(5'000'000'000ULL));
+    // A menu still starting up: recover by watchdog if MenuReady never arrives.
+    if (daemon::menu_la::hasHolder() && daemon::menu_la::isActive() &&
+        !daemon::menu_la::isReady() && !menuExitExpected() && !g_foregroundAppletActive) {
+        const uint64_t startedAt = daemon::menu_la::startedAtTick();
+        if (startedAt != 0)
+            until(startedAt + armNsToTicks(kMenuStartupWatchdogNs));
+    }
     // Control-cache refresh held back while a game is in front (no fast tick then).
     if (g_controlCacheRefreshPending.load()) {
         const uint64_t holdStart = g_controlCacheHoldStartTick.load();

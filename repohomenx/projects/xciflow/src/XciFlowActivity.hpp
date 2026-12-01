@@ -25,6 +25,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace xciflow {
@@ -80,6 +81,20 @@ private:
         std::vector<cards::Game> nroApps;
     };
 
+    struct UsbEnterAnim {
+        float delay = 0.f;
+        float elapsed = 0.f;
+        float duration = 0.38f;
+    };
+
+    struct UsbExitAnim {
+        std::uint64_t id = 0;
+        float relD = 0.f;
+        float delay = 0.f;
+        float elapsed = 0.f;
+        float duration = 0.34f;
+    };
+
     // Lists & selection
     static constexpr int kCatCount = static_cast<int>(Category::Count);
     std::vector<cards::Game>& activeList() { return m_lists[static_cast<std::size_t>(m_category)]; }
@@ -98,9 +113,11 @@ private:
     void startInitialScans();
     void startXciScan(bool forceRefresh);
     void startInstalledRefresh();
+    void applyCartridgeListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
     void rebuildFilteredInstalled();
     void syncMountedCartridgeState(bool focusIfMounted);
     int findMountedCartridgeIndex() const;
+    int findRunningInstalledIndex() const;
 
     void beginMount(const cards::Game& g);
     void beginEject(const std::string& thenMountPath = {});
@@ -123,6 +140,7 @@ private:
     void ensureUserAvatarTextures();
     void openUserPicker(const std::string& subtitle, std::function<void(AccountUid)> onPicked);
     void closeUserPicker();
+    void confirmUserPickerSelection(int idx);
     void updateUserPickerInput();
     void drawUserPicker(nxui::Renderer& r);
     void saveSelectedUserPreference(AccountUid uid) const;
@@ -131,9 +149,11 @@ private:
     void openQuickMenu();
     void openConfirmClose(std::uint64_t runningTid, const std::string& nextName,
                           std::function<void()> onClosed);
+    void openConfirmCloseOnly(std::uint64_t runningTid, const std::string& appName);
     void closeOverlay();
     void updateOverlayInput();
     void drawOverlay(nxui::Renderer& r);
+    void drawRunningBadgeAndGuide(nxui::Renderer& r, int runningIdx);
     void drawBackground(nxui::Renderer& r);
     void drawToast(nxui::Renderer& r);
     void drawEmptyState(nxui::Renderer& r);
@@ -232,13 +252,22 @@ private:
     std::vector<QuickOption> m_overlayItems;
     int m_overlaySel = 0;
 
-    // Visual Nintendo Switch style User Picker overlay
+    // Visual Nintendo Switch style User Picker overlay (with smooth zoom + fade animation)
     bool m_userPickerOpen = false;
+    bool m_userPickerClosing = false;
+    bool m_userPickerConfirmPending = false;
+    AccountUid m_userPickerConfirmUid{};
+    float m_userPickerAnim = 0.f;
     std::string m_userPickerSubtitle;
     std::function<void(AccountUid)> m_userPickerOnPick;
     int m_userPickerSel = 0;
     std::vector<UserProfile> m_users;
     bool m_usersLoaded = false;
+
+    // USB hot-plug cartridge enter/exit animations
+    bool m_hasUsbBaseline = false;
+    std::unordered_map<std::string, UsbEnterAnim> m_usbEnterAnims;
+    std::vector<UsbExitAnim> m_usbExitingCarts;
 
     // Subtle toast banner
     std::string m_toastMsg;

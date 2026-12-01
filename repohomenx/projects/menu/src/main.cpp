@@ -147,15 +147,17 @@ extern "C" void __appInit(void) {
     rc = smInitialize();
     if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, 500));
 
-    rc = fsInitialize();
-    if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, 501));
-
+    // Complete AM library-applet handoff before opening fsp-srv sessions so the
+    // foreground transition (ChangeIntoBackground in qlaunch) never stalls on FS.
     rc = appletInitialize();
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-menu] appletInitialize FAIL", 37);
         diagAbortWithResult(MAKERESULT(Module_Libnx, 502));
     }
     svcOutputDebugString("[SwitchU-menu] appletInitialize OK", 34);
+
+    rc = fsInitialize();
+    if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, 501));
 
     rc = hidInitialize();
     if (R_FAILED(rc)) svcOutputDebugString("[SwitchU-menu] hidInitialize FAIL", 33);
@@ -214,7 +216,6 @@ extern "C" void __appExit(void) {
     plExit();
 
     hidExit();
-    appletExit();
 
     setExit();
     setsysExit();
@@ -222,6 +223,7 @@ extern "C" void __appExit(void) {
 
     fsdevUnmountAll();
     fsExit();
+    appletExit();
     smExit();
 }
 

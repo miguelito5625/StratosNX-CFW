@@ -82,6 +82,17 @@ inline float easeInOutCubic(float t) {
     return t < 0.5f ? (4.f * t * t * t) : (1.f - std::pow(-2.f * t + 2.f, 3.f) * 0.5f);
 }
 
+inline float easeOutCubic(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    const float inv = 1.f - t;
+    return 1.f - inv * inv * inv;
+}
+
+inline float easeInCubic(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return t * t * t;
+}
+
 struct ItemPose {
     float x = 0.f;
     float y = 0.f;
@@ -153,7 +164,8 @@ void FlowCarousel::draw(nxui::Renderer& r,
                         const CartridgeSlotView& slotView,
                         const RenderParams& params) const {
     const int n = static_cast<int>(items.size());
-    if (n <= 0 || params.alpha <= 0.01f) return;
+    const bool hasExiting = (params.exitingItems != nullptr && !params.exitingItems->empty());
+    if ((n <= 0 && !hasExiting) || params.alpha <= 0.01f) return;
 
     // Camera positioned at (0, 0, +1040) looking down -Z toward origin.
     // At z = 0, visible vertical half-height = 1040 * tan(20 deg) ~= 378.5 units (~1.05x logical px).
@@ -165,6 +177,61 @@ void FlowCarousel::draw(nxui::Renderer& r,
     const float halfW = (params.style == ArtStyle::Cartridge) ? 168.f : 162.f;
     const float halfH = (params.style == ArtStyle::Cartridge) ? 235.f : 162.f;
     const float cornerRad = (params.style == ArtStyle::Cartridge) ? 24.f : 26.f;
+
+    // Render any USB-disconnecting ghost cartridges sliding downward + fading out
+    if (hasExiting && params.style == ArtStyle::Cartridge) {
+        const auto& exList = *params.exitingItems;
+        std::vector<std::size_t> exOrder;
+        exOrder.reserve(exList.size());
+        for (std::size_t i = 0; i < exList.size(); ++i) {
+            if (exList[i].progress < 0.999f) exOrder.push_back(i);
+        }
+        std::sort(exOrder.begin(), exOrder.end(), [&](std::size_t a, std::size_t b) {
+            return std::abs(exList[a].relD) > std::abs(exList[b].relD);
+        });
+        for (std::size_t eiIdx : exOrder) {
+            const auto& ex = exList[eiIdx];
+            ItemPose pose = computePose(ex.relD, ArtStyle::Cartridge, 0.f, false);
+            const float p = std::clamp(ex.progress, 0.f, 1.f);
+            const float ei = easeInCubic(p);
+            pose.y -= 195.f * ei;
+            pose.scale *= (1.0f - 0.10f * ei);
+            pose.alpha *= (1.0f - std::clamp(p * 1.15f, 0.f, 1.f));
+            const float a = pose.alpha * params.alpha;
+            if (a <= 0.01f) continue;
+
+            const Mat4 modelBase = Mat4::multiply(
+                Mat4::translate(pose.x, pose.y, pose.z - 22.f * ei),
+                Mat4::multiply(Mat4::rotateY(pose.rotYDeg), Mat4::scale(pose.scale, pose.scale, 1.f)));
+
+            if (std::abs(pose.rotYDeg) > 3.f) {
+                const float edgeShiftX = (ex.relD < 0.f) ? -10.f : 10.f;
+                const Mat4 backModel = Mat4::multiply(
+                    Mat4::translate(pose.x + edgeShiftX, pose.y, pose.z - 22.f * ei - 14.f),
+                    Mat4::multiply(Mat4::rotateY(pose.rotYDeg), Mat4::scale(pose.scale, pose.scale, 1.f)));
+                const Mat4 backMvp = Mat4::multiply(vp, backModel);
+                const nxui::Color edgeCol(0.14f * pose.shadeL, 0.15f * pose.shadeL, 0.18f * pose.shadeL, 0.90f * a);
+                r.drawQuad3D(nullptr, backMvp.m, halfW, halfH, cornerRad, edgeCol);
+            }
+
+            const Mat4 mvp = Mat4::multiply(vp, modelBase);
+            float texFade = 0.f;
+            const nxui::Texture* tex = artCache.find(ex.id, ArtStyle::Cartridge, params.nowSec, texFade);
+            if (!tex || texFade < 0.99f) {
+                const nxui::Color phL(0.13f * pose.shadeL, 0.14f * pose.shadeL, 0.17f * pose.shadeL, a);
+                const nxui::Color phR(0.13f * pose.shadeR, 0.14f * pose.shadeR, 0.17f * pose.shadeR, a);
+                r.drawQuad3D(nullptr, mvp.m, halfW, halfH, cornerRad, phL, phR);
+            }
+            if (tex) {
+                const float ta = a * texFade;
+                const nxui::Color cL(pose.shadeL, pose.shadeL, pose.shadeL, ta);
+                const nxui::Color cR(pose.shadeR, pose.shadeR, pose.shadeR, ta);
+                r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
+            }
+        }
+    }
+
+    if (n <= 0) return;
 
     // Collect visible items within [-4.5 .. +4.5] and sort back-to-front (Painter's Algorithm).
     std::vector<int> drawOrder;
@@ -187,13 +254,24 @@ void FlowCarousel::draw(nxui::Renderer& r,
         const float d = static_cast<float>(idx) - params.scroll;
         const bool isCenter = (idx == params.focusIndex && std::abs(d) < 0.65f);
         const bool isInsertedItem = showSlot && isCenter && (params.insertT > 0.001f);
+        const bool isRunning = (idx == params.runningIndex);
 
         // Draw slot back immediately before the center cartridge
         if (showSlot && isCenter && !slotDrawn) {
             slotView.drawBack(r, params.slotVis);
         }
 
-        const ItemPose pose = computePose(d, params.style, params.insertT, isInsertedItem);
+        ItemPose pose = computePose(d, params.style, params.insertT, isInsertedItem);
+        if (params.enterProgress && idx >= 0 &&
+            static_cast<std::size_t>(idx) < params.enterProgress->size()) {
+            const float ep = std::clamp((*params.enterProgress)[static_cast<std::size_t>(idx)], 0.f, 1.f);
+            if (ep < 0.999f) {
+                const float ee = easeOutCubic(ep);
+                pose.y -= 195.f * (1.f - ee);
+                pose.scale *= (0.90f + 0.10f * ee);
+                pose.alpha *= std::clamp(ep * 1.45f, 0.f, 1.f);
+            }
+        }
         if (pose.alpha <= 0.01f) continue;
 
         const float a = pose.alpha * params.alpha;
@@ -221,6 +299,16 @@ void FlowCarousel::draw(nxui::Renderer& r,
         }
 
         const Mat4 mvp = Mat4::multiply(vp, modelBase);
+
+        // Luminous emerald outer glow behind a currently running application icon
+        if (isRunning) {
+            const float pulse = 0.80f + 0.20f * std::sin(params.nowSec * 3.6f);
+            const nxui::Color outerGlow(0.10f, 0.88f, 0.48f, (isCenter ? 0.28f : 0.16f) * pulse * a);
+            const nxui::Color innerGlow(0.20f, 0.96f, 0.56f, (isCenter ? 0.40f : 0.22f) * pulse * a);
+            r.drawQuad3D(nullptr, mvp.m, halfW + 10.f, halfH + 10.f, cornerRad + 8.f, outerGlow);
+            r.drawQuad3D(nullptr, mvp.m, halfW + 4.5f, halfH + 4.5f, cornerRad + 4.f, innerGlow);
+        }
+
         const cards::Game& item = items[static_cast<std::size_t>(idx)];
         float texFade = 0.f;
         const nxui::Texture* tex = artCache.find(item.id, params.style, params.nowSec, texFade);
@@ -239,11 +327,14 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
         }
 
-        // Crisp subtle rim outline (stronger on focused tile, teal accent on mounted cartridge)
-        if (params.style == ArtStyle::SquareIcon || idx == params.mountedIndex || isCenter) {
+        // Crisp rim outline (luminous green on running app, teal on mounted cartridge, subtle silver on focused)
+        if (isRunning || params.style == ArtStyle::SquareIcon || idx == params.mountedIndex || isCenter) {
             nxui::Color borderCol(0.46f, 0.50f, 0.58f, (isCenter ? 0.42f : 0.22f) * a);
             float thick = isCenter ? 2.2f : 1.4f;
-            if (idx == params.mountedIndex && params.style == ArtStyle::Cartridge) {
+            if (isRunning) {
+                borderCol = nxui::Color(0.24f, 0.98f, 0.58f, (isCenter ? 0.98f : 0.78f) * a);
+                thick = isCenter ? 3.8f : 2.6f;
+            } else if (idx == params.mountedIndex && params.style == ArtStyle::Cartridge) {
                 borderCol = nxui::Color(0.24f, 0.88f, 0.86f, (isCenter ? 0.65f : 0.48f) * a);
                 thick = 2.6f;
             }
