@@ -225,8 +225,9 @@ bool XciFlowActivity::onCreate() {
 
 #ifdef SWITCHU_MENU
     const float ms = static_cast<float>(armTicksToNs(armGetSystemTick() - tStart)) / 1e6f;
-    DebugLog::log("[xciflow] onCreate ready in %.1f ms (atBoot=%d xci_quick=%zu apps=%zu nro=%zu)",
-                  ms, m_atBoot ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size());
+    DebugLog::log("[xciflow] onCreate ready in %.1f ms (atBoot=%d xci_quick=%zu apps=%zu nro=%zu glow=%d)",
+                  ms, m_atBoot ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size(),
+                  m_ambientGlowTex.valid() ? 1 : 0);
 #endif
     return true;
 }
@@ -476,21 +477,19 @@ void XciFlowActivity::updateSystemStatus(bool requestRedrawOnChange) {
 }
 
 void XciFlowActivity::initAmbientGlowTexture() {
-    constexpr int S = 128;
+    constexpr int S = 256;
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(S) * S * 4, 255);
-    const float expEdge = std::exp(-4.0f);
-    const float norm = 1.0f / (1.0f - expEdge);
     const float half = (S - 1) * 0.5f;
 
     for (int y = 0; y < S; ++y) {
         const float dy = (static_cast<float>(y) - half) / half;
         for (int x = 0; x < S; ++x) {
             const float dx = (static_cast<float>(x) - half) / half;
-            const float d2 = dx * dx + dy * dy;
+            const float d = std::sqrt(dx * dx + dy * dy);
             float a = 0.f;
-            if (d2 < 1.0f) {
-                a = std::clamp((std::exp(-4.0f * d2) - expEdge) * norm, 0.f, 1.f);
-                a = a * a * (3.f - 2.f * a);
+            if (d < 1.0f) {
+                const float u = std::clamp((d - 0.34f) / 0.66f, 0.f, 1.f);
+                a = std::pow(1.0f - u, 1.90f);
             }
             const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
             pixels[idx + 0] = 255;
@@ -1997,10 +1996,10 @@ void XciFlowActivity::drawBackground(nxui::Renderer& r) {
     // Subtle radial ambient glow behind active center item, fading smoothly into #000000
     if (m_ambientGlowTex.valid() && m_glowCurrent.a > 0.005f) {
         constexpr float cx = 640.f;
-        constexpr float cy = 408.f;
-        constexpr float w  = 700.f;
-        constexpr float h  = 620.f;
-        const float opacity = 0.36f * m_glowCurrent.a * m_introAlpha;
+        constexpr float cy = 420.f;
+        constexpr float w  = 960.f;
+        constexpr float h  = 640.f;
+        const float opacity = 0.80f * m_glowCurrent.a * m_introAlpha;
         r.drawTexture(&m_ambientGlowTex,
                       {cx - w * 0.5f, cy - h * 0.5f, w, h},
                       nxui::Color(m_glowCurrent.r, m_glowCurrent.g, m_glowCurrent.b, opacity));

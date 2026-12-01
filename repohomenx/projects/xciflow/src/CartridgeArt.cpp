@@ -306,8 +306,8 @@ nxui::Color extractDominantAccentColor(const std::uint8_t* rgba, int w, int h) {
     float outH = 0.f, outS = 0.f, outV = 0.f;
     rgbToHsv(avgR, avgG, avgB, outH, outS, outV);
     if (outS < 0.06f) return fallback;
-    outS = std::clamp(std::max(outS, 0.48f), 0.f, 0.92f);
-    outV = std::clamp(outV, 0.58f, 0.92f);
+    outS = std::clamp(std::max(outS, 0.58f), 0.f, 0.95f);
+    outV = std::clamp(std::max(outV, 0.78f), 0.78f, 0.98f);
     return hsvToColor(outH, outS, outV);
 }
 
