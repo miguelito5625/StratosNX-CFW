@@ -115,6 +115,202 @@ void fillCircle(std::uint8_t* buf, int W, int H, float cx, float cy, float r,
     }
 }
 
+void drawLineCapsule(std::uint8_t* buf, int W, int H,
+                     float x0, float y0, float x1, float y1, float radius,
+                     std::uint8_t cr, std::uint8_t cg, std::uint8_t cb, std::uint8_t ca) {
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float lenSq = dx * dx + dy * dy;
+    const int minX = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - radius - 1.f)));
+    const int maxX = std::min(W - 1, static_cast<int>(std::ceil(std::max(x0, x1) + radius + 1.f)));
+    const int minY = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - radius - 1.f)));
+    const int maxY = std::min(H - 1, static_cast<int>(std::ceil(std::max(y0, y1) + radius + 1.f)));
+    for (int py = minY; py <= maxY; ++py) {
+        for (int px = minX; px <= maxX; ++px) {
+            const float cx = px + 0.5f;
+            const float cy = py + 0.5f;
+            const float t = (lenSq > 1e-6f)
+                ? std::clamp(((cx - x0) * dx + (cy - y0) * dy) / lenSq, 0.f, 1.f)
+                : 0.f;
+            const float qx = cx - (x0 + dx * t);
+            const float qy = cy - (y0 + dy * t);
+            const float d = std::sqrt(qx * qx + qy * qy) - radius;
+            if (d > 0.75f) continue;
+            const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+            blendPixel(buf + (static_cast<std::size_t>(py) * W + px) * 4,
+                       cr, cg, cb, static_cast<std::uint8_t>(std::lround(ca * cov)));
+        }
+    }
+}
+
+void fillTriangle(std::uint8_t* buf, int W, int H,
+                  float x0, float y0, float x1, float y1, float x2, float y2,
+                  std::uint8_t cr, std::uint8_t cg, std::uint8_t cb, std::uint8_t ca) {
+    const int minX = std::max(0, static_cast<int>(std::floor(std::min({x0, x1, x2}) - 1.f)));
+    const int maxX = std::min(W - 1, static_cast<int>(std::ceil(std::max({x0, x1, x2}) + 1.f)));
+    const int minY = std::max(0, static_cast<int>(std::floor(std::min({y0, y1, y2}) - 1.f)));
+    const int maxY = std::min(H - 1, static_cast<int>(std::ceil(std::max({y0, y1, y2}) + 1.f)));
+    auto edgeDist = [](float ax, float ay, float bx, float by, float px, float py) -> float {
+        const float ex = bx - ax;
+        const float ey = by - ay;
+        const float len = std::sqrt(ex * ex + ey * ey);
+        if (len < 1e-6f) return 0.f;
+        return ((px - ax) * ey - (py - ay) * ex) / len;
+    };
+    const float sign = (edgeDist(x0, y0, x1, y1, x2, y2) >= 0.f) ? 1.f : -1.f;
+    for (int py = minY; py <= maxY; ++py) {
+        for (int px = minX; px <= maxX; ++px) {
+            const float cx = px + 0.5f;
+            const float cy = py + 0.5f;
+            const float d0 = sign * edgeDist(x0, y0, x1, y1, cx, cy);
+            const float d1 = sign * edgeDist(x1, y1, x2, y2, cx, cy);
+            const float d2 = sign * edgeDist(x2, y2, x0, y0, cx, cy);
+            const float sd = -std::min({d0, d1, d2});
+            if (sd > 0.75f) continue;
+            const float cov = std::clamp(0.5f - sd, 0.f, 1.f);
+            blendPixel(buf + (static_cast<std::size_t>(py) * W + px) * 4,
+                       cr, cg, cb, static_cast<std::uint8_t>(std::lround(ca * cov)));
+        }
+    }
+}
+
+void drawStorageBadge(std::uint8_t* buf, int W, int H, float bx, float by, bool isUsb) {
+    constexpr float bw = 26.f;
+    constexpr float bh = 24.f;
+    constexpr float br = 7.f;
+
+    fillRoundedRect(buf, W, H, bx, by, bw, bh, br, 14, 18, 28, 220);
+    strokeRoundedRect(buf, W, H, bx, by, bw, bh, br, 1.2f,
+                      isUsb ? 80 : 195, isUsb ? 205 : 215, isUsb ? 255 : 230, 215);
+
+    const float cx = bx + bw * 0.5f;
+    const float cy = by + bh * 0.5f;
+
+    if (isUsb) {
+        // Minimalist USB trident icon (cyan-white)
+        const std::uint8_t r = 130, g = 226, b = 255, a = 255;
+        fillCircle(buf, W, H, cx, cy + 5.6f, 2.0f, r, g, b, a);
+        drawLineCapsule(buf, W, H, cx, cy + 4.8f, cx, cy - 4.6f, 0.85f, r, g, b, a);
+        fillTriangle(buf, W, H, cx, cy - 8.2f, cx - 2.6f, cy - 4.2f, cx + 2.6f, cy - 4.2f, r, g, b, a);
+        // Left branch + circle
+        drawLineCapsule(buf, W, H, cx, cy + 2.2f, cx - 4.2f, cy - 0.5f, 0.75f, r, g, b, a);
+        drawLineCapsule(buf, W, H, cx - 4.2f, cy - 0.5f, cx - 4.2f, cy - 3.0f, 0.75f, r, g, b, a);
+        fillCircle(buf, W, H, cx - 4.2f, cy - 3.6f, 1.45f, r, g, b, a);
+        // Right branch + square
+        drawLineCapsule(buf, W, H, cx, cy + 0.9f, cx + 4.2f, cy - 1.8f, 0.75f, r, g, b, a);
+        drawLineCapsule(buf, W, H, cx + 4.2f, cy - 1.8f, cx + 4.2f, cy - 4.0f, 0.75f, r, g, b, a);
+        fillRoundedRect(buf, W, H, cx + 2.8f, cy - 6.0f, 2.8f, 2.8f, 0.5f, r, g, b, a);
+    } else {
+        // Minimalist microSD card icon (clean white)
+        constexpr float mw = 11.f;
+        constexpr float mh = 14.f;
+        const float x0 = cx - mw * 0.5f;
+        const float y0 = cy - mh * 0.5f;
+        fillRoundedRect(buf, W, H, x0, y0, mw, mh, 1.8f, 240, 246, 255, 255);
+        // Top-right clipped corner cutout
+        fillTriangle(buf, W, H, x0 + mw - 3.6f, y0 - 0.4f, x0 + mw + 0.4f, y0 - 0.4f,
+                     x0 + mw + 0.4f, y0 + 3.6f, 14, 18, 28, 255);
+        // Right-edge side notch cutout
+        fillRoundedRect(buf, W, H, x0 + mw - 1.6f, y0 + 6.2f, 2.0f, 2.4f, 0.4f, 14, 18, 28, 255);
+        // Three tiny top contact slits
+        for (int i = 0; i < 3; ++i) {
+            fillRoundedRect(buf, W, H, x0 + 1.8f + i * 2.1f, y0 + 1.7f, 1.1f, 3.2f, 0.3f, 14, 18, 28, 255);
+        }
+    }
+}
+
+void rgbToHsv(float r, float g, float b, float& hDeg, float& s, float& v) {
+    const float maxC = std::max({r, g, b});
+    const float minC = std::min({r, g, b});
+    const float delta = maxC - minC;
+    v = maxC;
+    s = (maxC > 1e-5f) ? (delta / maxC) : 0.f;
+    if (delta < 1e-5f) {
+        hDeg = 0.f;
+        return;
+    }
+    if (maxC == r) {
+        hDeg = 60.f * std::fmod((g - b) / delta, 6.f);
+    } else if (maxC == g) {
+        hDeg = 60.f * ((b - r) / delta + 2.f);
+    } else {
+        hDeg = 60.f * ((r - g) / delta + 4.f);
+    }
+    if (hDeg < 0.f) hDeg += 360.f;
+}
+
+nxui::Color hsvToColor(float hDeg, float s, float v) {
+    const float c = v * s;
+    const float hh = std::fmod(std::max(0.f, hDeg), 360.f) / 60.f;
+    const float x = c * (1.f - std::abs(std::fmod(hh, 2.f) - 1.f));
+    const float m = v - c;
+    float r = 0.f, g = 0.f, b = 0.f;
+    if (hh < 1.f)      { r = c; g = x; }
+    else if (hh < 2.f) { r = x; g = c; }
+    else if (hh < 3.f) { g = c; b = x; }
+    else if (hh < 4.f) { g = x; b = c; }
+    else if (hh < 5.f) { r = x; b = c; }
+    else               { r = c; b = x; }
+    return nxui::Color(r + m, g + m, b + m, 1.f);
+}
+
+nxui::Color extractDominantAccentColor(const std::uint8_t* rgba, int w, int h) {
+    const nxui::Color fallback(0.18f, 0.58f, 0.90f, 1.f);
+    if (!rgba || w <= 0 || h <= 0) return fallback;
+
+    constexpr int kBins = 24;
+    double binWeight[kBins]{};
+    double binR[kBins]{};
+    double binG[kBins]{};
+    double binB[kBins]{};
+    double totalWeight = 0.0;
+
+    const int step = std::max(1, std::min(w, h) / 64);
+    for (int py = 0; py < h; py += step) {
+        for (int px = 0; px < w; px += step) {
+            const std::uint8_t* p = rgba + (static_cast<std::size_t>(py) * w + px) * 4;
+            if (p[3] < 128) continue;
+            const float r = static_cast<float>(p[0]) / 255.f;
+            const float g = static_cast<float>(p[1]) / 255.f;
+            const float b = static_cast<float>(p[2]) / 255.f;
+            float hue = 0.f, sat = 0.f, val = 0.f;
+            rgbToHsv(r, g, b, hue, sat, val);
+
+            const float lumWeight = (val > 0.14f && val < 0.96f) ? 1.0f : 0.25f;
+            const float wgt = (sat * sat + 0.06f) * lumWeight;
+            const int bin = std::clamp(static_cast<int>(hue / 15.f), 0, kBins - 1);
+            binWeight[bin] += wgt;
+            binR[bin] += r * wgt;
+            binG[bin] += g * wgt;
+            binB[bin] += b * wgt;
+            totalWeight += wgt;
+        }
+    }
+
+    if (totalWeight < 1e-4) return fallback;
+
+    int bestBin = 0;
+    for (int i = 1; i < kBins; ++i) {
+        if (binWeight[i] > binWeight[bestBin]) bestBin = i;
+    }
+
+    const int prevBin = (bestBin - 1 + kBins) % kBins;
+    const int nextBin = (bestBin + 1) % kBins;
+    const double sumW = binWeight[prevBin] * 0.55 + binWeight[bestBin] + binWeight[nextBin] * 0.55;
+    if (sumW < 1e-5) return fallback;
+
+    const float avgR = static_cast<float>((binR[prevBin] * 0.55 + binR[bestBin] + binR[nextBin] * 0.55) / sumW);
+    const float avgG = static_cast<float>((binG[prevBin] * 0.55 + binG[bestBin] + binG[nextBin] * 0.55) / sumW);
+    const float avgB = static_cast<float>((binB[prevBin] * 0.55 + binB[bestBin] + binB[nextBin] * 0.55) / sumW);
+
+    float outH = 0.f, outS = 0.f, outV = 0.f;
+    rgbToHsv(avgR, avgG, avgB, outH, outS, outV);
+    if (outS < 0.06f) return fallback;
+    outS = std::clamp(std::max(outS, 0.48f), 0.f, 0.92f);
+    outV = std::clamp(outV, 0.58f, 0.92f);
+    return hsvToColor(outH, outS, outV);
+}
+
 // Draws the iconic Nintendo Switch twin Joy-Con mark in white on the red header.
 void drawSwitchLogo(std::uint8_t* buf, int W, int H, float x, float y, float size) {
     const float halfW = size * 0.44f;
@@ -291,12 +487,8 @@ std::vector<std::uint8_t> bakeCartridgeTexture(const cards::Game& g,
     drawTextRgba(out.data(), W, H, fontSmall, "N I N T E N D O", lblX + 94.f, lblY + 28.f, 255, 255, 255, 245, true);
     drawTextRgba(out.data(), W, H, fontSwitch, "SWITCH", lblX + 92.f, lblY + 54.f, 255, 255, 255, 255, true);
 
-    // Discrete USB badge on top-right of red header only when game is stored on USB
-    if (g.xciIsUsb) {
-        fillRoundedRect(out.data(), W, H, lblX + lblW - 50.f, lblY + 8.f, 42.f, 18.f, 9.f, 16, 22, 34, 215);
-        strokeRoundedRect(out.data(), W, H, lblX + lblW - 50.f, lblY + 8.f, 42.f, 18.f, 9.f, 1.2f, 80, 195, 255, 220);
-        drawTextRgba(out.data(), W, H, fontSmall, "USB", lblX + lblW - 29.f, lblY + 17.f, 140, 225, 255, 255);
-    }
+    // Minimalist microSD / USB icon badge on top-right of red header for ALL cartridges
+    drawStorageBadge(out.data(), W, H, lblX + lblW - 34.f, lblY + 8.f, g.xciIsUsb);
 
     // 4. Central game artwork area (square-ish 284x256 under red band)
     constexpr float artY = lblY + headerH;
@@ -541,6 +733,7 @@ bool CartridgeArtCache::pumpUploads(nxui::GpuDevice& gpu, nxui::Renderer& ren, f
             entry.lastTouch = ++m_touchSerial;
             entry.requested = true;
             entry.hasRealCover = item.hasRealCover;
+            entry.accentColor = item.accentColor;
             m_vramUsed += entry.bytes;
             nxui::Texture::noteUploaded();
             uploadedAny = true;
@@ -559,6 +752,16 @@ const nxui::Texture* CartridgeArtCache::find(std::uint64_t id, ArtStyle style, f
     it->second.lastTouch = ++m_touchSerial;
     outFade = std::clamp((nowSec - it->second.arrivedAt) / 0.18f, 0.f, 1.f);
     return it->second.tex.get();
+}
+
+bool CartridgeArtCache::findAccentColor(std::uint64_t id, ArtStyle style, nxui::Color& outColor) const {
+    const CacheKey key{id, style};
+    auto it = m_entries.find(key);
+    if (it == m_entries.end() || !it->second.tex || !it->second.tex->valid()) {
+        return false;
+    }
+    outColor = it->second.accentColor;
+    return true;
 }
 
 void CartridgeArtCache::workerLoop() {
@@ -629,11 +832,15 @@ void CartridgeArtCache::workerLoop() {
             done.w = kCartW;
             done.h = kCartH;
             done.hasRealCover = gotCover;
+            done.accentColor = (gotCover && !coverRgba.empty())
+                ? extractDominantAccentColor(coverRgba.data(), cw, ch)
+                : nxui::Color(0.16f, 0.56f, 0.90f, 1.f);
         } else {
             done.rgba = bakeSquareIconTexture(job.game, fontFallback);
             done.w = kIconSize;
             done.h = kIconSize;
             done.hasRealCover = true;
+            done.accentColor = extractDominantAccentColor(done.rgba.data(), kIconSize, kIconSize);
         }
 
         if (!m_stop.load(std::memory_order_acquire) &&

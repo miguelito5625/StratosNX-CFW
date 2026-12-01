@@ -38,11 +38,22 @@ public:
         std::string spanishDate;
     };
 
+    struct SystemStatus {
+        int batteryPercent = -1;     // 0..100, -1 = unknown
+        bool charging = false;
+        bool wifiConnected = false;
+        bool isEthernet = false;
+        bool airplaneMode = false;
+        int wifiStrength = 0;        // 0..3
+        bool valid = false;
+    };
+
     struct FocusedMeta {
         std::string title;
         std::string versionTag;        // e.g. "v1.3.2"
         std::string latestVersionTag;  // e.g. "v4.0.1" when hasAvailableUpdate is true
         bool hasAvailableUpdate = false;
+        bool hasDlc = false;
         bool useUpdatePrefix = true;   // true -> "Update v1.3.2", false -> "v1.3.2"
         std::uint64_t sizeBytes = 0;   // > 0 renders glowing cyan storage-size pill
         bool isRunning = false;
@@ -55,6 +66,7 @@ public:
         int totalCount = 0;
         cards::XciStorageSummary storage{};
         ClockState clock{};
+        SystemStatus sysStatus{};
         FocusedMeta focused{};
         float nowSec = 0.f;
         float alpha = 1.f;

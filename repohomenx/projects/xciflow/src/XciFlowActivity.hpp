@@ -115,6 +115,8 @@ private:
     void startInstalledRefresh();
     void startStorageRefresh();
     void updateLocalClock(bool requestRedrawOnChange);
+    void updateSystemStatus(bool requestRedrawOnChange);
+    void initAmbientGlowTexture();
     void applyCartridgeListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
     void rebuildFilteredInstalled();
     void syncMountedCartridgeState(bool focusIfMounted);
@@ -248,10 +250,18 @@ private:
     bool m_ejectResultReady = false;
     std::string m_ejectStatus;
 
-    // Live header telemetry (clock + microSD/USB storage)
+    // Live header telemetry (clock + battery/network + microSD/USB storage)
     TopCategoryBar::ClockState m_clock{};
     float m_clockTimer = 0.f;
+    bool m_nifmReady = false;
+    TopCategoryBar::SystemStatus m_sysStatus{};
+    float m_sysStatusTimer = 0.f;
     cards::XciStorageSummary m_storageSummary{};
+
+    // Dynamic ambient radial glow behind active center cartridge
+    nxui::Texture m_ambientGlowTex;
+    nxui::Color m_glowCurrent{0.16f, 0.56f, 0.90f, 0.f};
+    nxui::Color m_glowTarget{0.16f, 0.56f, 0.90f, 0.f};
 
     // Overlay (Plus quick menu / confirmation dialog)
     bool m_overlayOpen = false;

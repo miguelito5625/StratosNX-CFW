@@ -262,8 +262,103 @@ void drawSevenSegDigit(nxui::Renderer& r, float x, float y, float w, float h, fl
     drawSevenSegBarH(r, hx, midY,                 hLen, thick, (mask & 0x40u) ? colOn : colOff);
 }
 
+void drawWifiArc(nxui::Renderer& r, float cx, float cy, float radius, float thickness, const nxui::Color& col) {
+    constexpr int kSegs = 10;
+    constexpr float kDegToRad = 3.14159265f / 180.f;
+    constexpr float kStart = -135.f * kDegToRad;
+    constexpr float kEnd   = -45.f * kDegToRad;
+    for (int i = 0; i < kSegs; ++i) {
+        const float a0 = kStart + (kEnd - kStart) * (static_cast<float>(i) / kSegs);
+        const float a1 = kStart + (kEnd - kStart) * (static_cast<float>(i + 1) / kSegs);
+        r.drawLine({cx + std::cos(a0) * radius, cy + std::sin(a0) * radius},
+                   {cx + std::cos(a1) * radius, cy + std::sin(a1) * radius},
+                   col, thickness);
+    }
+}
+
+void drawNetworkIcon(nxui::Renderer& r, float cx, float cy,
+                     const TopCategoryBar::SystemStatus& sys, float alpha) {
+    const nxui::Color whiteOn(0.95f, 0.97f, 1.0f, 0.96f * alpha);
+    const nxui::Color whiteDim(0.95f, 0.97f, 1.0f, 0.24f * alpha);
+
+    if (sys.airplaneMode) {
+        // Minimalist white airplane silhouette
+        r.drawLine({cx - 8.f, cy}, {cx + 8.f, cy}, whiteOn, 2.2f);
+        r.drawTriangle({cx + 2.5f, cy}, {cx - 2.5f, cy - 7.5f}, {cx - 0.5f, cy}, whiteOn);
+        r.drawTriangle({cx + 2.5f, cy}, {cx - 2.5f, cy + 7.5f}, {cx - 0.5f, cy}, whiteOn);
+        r.drawTriangle({cx - 5.5f, cy}, {cx - 8.0f, cy - 3.6f}, {cx - 7.0f, cy}, whiteOn);
+        r.drawTriangle({cx - 5.5f, cy}, {cx - 8.0f, cy + 3.6f}, {cx - 7.0f, cy}, whiteOn);
+        return;
+    }
+
+    if (sys.wifiConnected && sys.isEthernet) {
+        // Minimalist white wired/LAN icon
+        r.drawRoundedRectOutline({cx - 7.f, cy - 6.f, 14.f, 9.5f}, whiteOn, 2.f, 1.6f);
+        r.drawLine({cx, cy + 3.5f}, {cx, cy + 7.f}, whiteOn, 1.8f);
+        r.drawLine({cx - 5.5f, cy + 7.f}, {cx + 5.5f, cy + 7.f}, whiteOn, 1.8f);
+        return;
+    }
+
+    const float originY = cy + 6.5f;
+    static constexpr float kRadii[3] = {5.5f, 9.2f, 13.0f};
+    if (sys.wifiConnected) {
+        const int activeBars = std::clamp(sys.wifiStrength, 1, 3);
+        r.drawCircle({cx, originY}, 1.7f, whiteOn, 12);
+        for (int i = 0; i < 3; ++i) {
+            drawWifiArc(r, cx, originY, kRadii[i], 1.7f, (i < activeBars) ? whiteOn : whiteDim);
+        }
+    } else {
+        const nxui::Color dimOff(0.95f, 0.97f, 1.0f, 0.30f * alpha);
+        r.drawCircle({cx, originY}, 1.7f, dimOff, 12);
+        for (int i = 0; i < 3; ++i) {
+            drawWifiArc(r, cx, originY, kRadii[i], 1.6f, dimOff);
+        }
+        r.drawLine({cx - 7.5f, cy + 6.5f}, {cx + 7.5f, cy - 6.5f}, whiteOn, 1.7f);
+    }
+}
+
+void drawBatteryIcon(nxui::Renderer& r, float x0, float cy, int percent, bool charging, float alpha) {
+    constexpr float bw = 24.f;
+    constexpr float bh = 13.f;
+    const float y0 = cy - bh * 0.5f;
+    const nxui::Color borderCol(0.95f, 0.97f, 1.0f, 0.94f * alpha);
+
+    r.drawRoundedRectOutline({x0, y0, bw, bh}, borderCol, 2.6f, 1.5f);
+    r.drawRoundedRect({x0 + bw + 0.5f, cy - 2.8f, 2.4f, 5.6f}, borderCol, 1.0f);
+
+    if (percent >= 0) {
+        const float frac = std::clamp(static_cast<float>(percent) / 100.f, 0.f, 1.f);
+        const float maxInnerW = bw - 5.f;
+        const float fw = maxInnerW * frac;
+        if (fw >= 1.f) {
+            nxui::Color fillCol(0.96f, 0.98f, 1.0f, 0.96f * alpha);
+            if (charging) {
+                fillCol = nxui::Color(0.36f, 0.95f, 0.60f, 0.98f * alpha);
+            } else if (percent <= 15) {
+                fillCol = nxui::Color(0.98f, 0.34f, 0.34f, 0.98f * alpha);
+            }
+            r.drawRoundedRect({x0 + 2.5f, cy - 4.0f, fw, 8.0f}, fillCol, 1.2f);
+        }
+    }
+
+    if (charging) {
+        // Minimalist crisp charging bolt centered across the battery
+        const float bx = x0 + bw * 0.5f;
+        const nxui::Color boltCol(1.0f, 1.0f, 1.0f, alpha);
+        const nxui::Color boltEdge(0.05f, 0.10f, 0.14f, 0.75f * alpha);
+        r.drawLine({bx + 1.5f, cy - 5.5f}, {bx - 2.2f, cy + 0.4f}, boltEdge, 2.8f);
+        r.drawLine({bx - 2.2f, cy + 0.4f}, {bx + 1.8f, cy + 0.4f}, boltEdge, 2.8f);
+        r.drawLine({bx + 1.8f, cy + 0.4f}, {bx - 1.5f, cy + 5.5f}, boltEdge, 2.8f);
+
+        r.drawLine({bx + 1.5f, cy - 5.5f}, {bx - 2.2f, cy + 0.4f}, boltCol, 1.6f);
+        r.drawLine({bx - 2.2f, cy + 0.4f}, {bx + 1.8f, cy + 0.4f}, boltCol, 1.6f);
+        r.drawLine({bx + 1.8f, cy + 0.4f}, {bx - 1.5f, cy + 5.5f}, boltCol, 1.6f);
+    }
+}
+
 void drawClockAndDate(nxui::Renderer& r, nxui::Font* subFont,
-                      const TopCategoryBar::ClockState& clk, float alpha) {
+                      const TopCategoryBar::ClockState& clk,
+                      const TopCategoryBar::SystemStatus& sys, float alpha) {
     if (!clk.valid) return;
 
     const float rightEdge = kCardX + kCardW - 4.f; // Aligned cleanly with right edge of storage card
@@ -284,6 +379,32 @@ void drawClockAndDate(nxui::Renderer& r, nxui::Font* subFont,
     const float ampmGap = 7.f;
 
     const float digitsX = rightEdge - ampmW - ampmGap - digitsW;
+    const float clockCy = clockY + dh * 0.5f;
+
+    // Minimalist white Network + Battery % + Battery icon aligned horizontally to the left of the clock
+    if (sys.valid) {
+        float cursorX = digitsX - 14.f;
+        if (sys.batteryPercent >= 0) {
+            constexpr float kBatTotalW = 26.5f;
+            const float batX = cursorX - kBatTotalW;
+            drawBatteryIcon(r, batX, clockCy, sys.batteryPercent, sys.charging, alpha);
+            cursorX = batX - 7.f;
+
+            if (subFont) {
+                char pctBuf[16]{};
+                std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", std::clamp(sys.batteryPercent, 0, 100));
+                constexpr float pctScale = 0.74f;
+                const nxui::Vec2 psz = subFont->measure(pctBuf);
+                const float pctW = psz.x * pctScale;
+                const float pctX = cursorX - pctW;
+                const float pctY = clockCy - psz.y * pctScale * 0.5f;
+                r.drawText(pctBuf, {pctX, pctY}, subFont,
+                           nxui::Color(0.95f, 0.97f, 1.0f, 0.95f * alpha), pctScale);
+                cursorX = pctX - 13.f;
+            }
+        }
+        drawNetworkIcon(r, cursorX - 9.f, clockCy, sys, alpha);
+    }
 
     const nxui::Color segOn(0.40f, 0.84f, 0.98f, 0.98f * alpha);
     const nxui::Color segOff(0.11f, 0.21f, 0.28f, 0.44f * alpha);
@@ -356,6 +477,11 @@ void drawUpRightArrow(nxui::Renderer& r, float x0, float cy, float w, const nxui
     r.drawLine({ax1, ay1}, {ax1, ay1 + 4.6f}, col, 1.8f);
 }
 
+void drawCheckmarkIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color& col) {
+    r.drawLine({cx - 4.6f, cy + 0.4f}, {cx - 1.2f, cy + 3.9f}, col, 2.0f);
+    r.drawLine({cx - 1.2f, cy + 3.9f}, {cx + 4.8f, cy - 3.8f}, col, 2.0f);
+}
+
 void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* subFont,
                            const TopCategoryBar::FocusedMeta& meta, float nowSec, float alpha) {
     if (!subFont) return;
@@ -383,10 +509,11 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
 
     const bool showVer = !meta.versionTag.empty();
     const bool hasUpdAlert = showVer && meta.hasAvailableUpdate && !meta.latestVersionTag.empty();
+    const bool showDlc = meta.hasDlc;
     const bool showSize = (meta.sizeBytes > 0);
     const bool showRunning = meta.isRunning;
 
-    if (!showVer && !showSize && !showRunning) return;
+    if (!showVer && !showDlc && !showSize && !showRunning) return;
 
     // 1. Measure Update / Version badge
     std::string updLabel;
@@ -410,6 +537,16 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         } else {
             updW = std::clamp(updTextW + 30.f, 108.f, 240.f);
         }
+    }
+
+    // 1b. Measure DLC ✓ badge (only if file contains DLC)
+    float dlcW = 0.f;
+    float dlcTextW = 0.f;
+    constexpr float kCkGap = 6.f;
+    constexpr float kCkW   = 10.5f;
+    if (showDlc) {
+        dlcTextW = boldFont->measure("DLC").x * boldScale;
+        dlcW = dlcTextW + kCkGap + kCkW + 26.f;
     }
 
     // 2. Measure Size badge
@@ -438,6 +575,7 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
     float totalW = 0.f;
     int count = 0;
     if (showVer)     { totalW += updW;  ++count; }
+    if (showDlc)     { totalW += dlcW;  ++count; }
     if (showSize)    { totalW += sizeW; ++count; }
     if (showRunning) { totalW += runW;  ++count; }
     if (count > 1) totalW += gap * static_cast<float>(count - 1);
@@ -483,6 +621,24 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
                        subFont, nxui::Color(0.86f, 0.90f, 0.95f, alpha), textScale);
         }
         curX += updW + gap;
+    }
+
+    // Draw Badge 1b: Conditional "DLC ✓" pill (right between Update and Size badges)
+    if (showDlc) {
+        const nxui::Rect pill{curX, pillY, dlcW, pillH};
+        r.drawRoundedRect({pill.x - 4.0f, pill.y - 4.0f, pill.width + 8.f, pill.height + 8.f},
+                          nxui::Color(0.09f, 0.80f, 1.0f, 0.22f * pulse * alpha), pillR + 4.0f);
+        r.drawRoundedRect(pill, nxui::Color(0.08f, 0.72f, 1.0f, 0.98f * alpha), pillR);
+        r.drawRoundedRectOutline(pill, nxui::Color(0.66f, 0.95f, 1.0f, 0.95f * alpha), pillR, 1.5f);
+
+        const float innerW = dlcTextW + kCkGap + kCkW;
+        const float x0 = curX + (dlcW - innerW) * 0.5f;
+        const nxui::Vec2 dsz = boldFont->measure("DLC");
+        r.drawText("DLC", {x0, pillY + (pillH - dsz.y * boldScale) * 0.5f},
+                   boldFont, nxui::Color(1.0f, 1.0f, 1.0f, alpha), boldScale);
+        drawCheckmarkIcon(r, x0 + dlcTextW + kCkGap + kCkW * 0.5f, pillCy,
+                          nxui::Color(1.0f, 1.0f, 1.0f, alpha));
+        curX += dlcW + gap;
     }
 
     // Draw Badge 2: Glowing cyan-blue size capsule with storage drive icon
@@ -625,14 +781,14 @@ void TopCategoryBar::draw(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* ti
                    subFont, nxui::Color(0.56f, 0.60f, 0.66f, 0.92f * alpha), totScale);
     }
 
-    // 4. Top-right storage card + compact 12h 7-segment digital clock + Spanish date
+    // 4. Top-right storage card + status icons + compact 12h 7-segment digital clock + Spanish date
     drawStorageCard(r, subFont, params.storage, alpha);
-    drawClockAndDate(r, subFont, params.clock, alpha);
+    drawClockAndDate(r, subFont, params.clock, params.sysStatus, alpha);
 
-    // 5. Selected game title centered above the carousel (maxW keeps clear margin from clock/date)
+    // 5. Selected game title centered above the carousel (maxW keeps clear margin from status/clock/date)
     if (titleFont && !params.focused.title.empty()) {
         std::string display = params.focused.title;
-        constexpr float kMaxTitleW = 740.f;
+        constexpr float kMaxTitleW = 700.f;
         const float scale = 0.94f;
         nxui::Vec2 sz = titleFont->measure(display);
         if (sz.x * scale > kMaxTitleW && display.size() > 10) {

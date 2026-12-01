@@ -54,6 +54,9 @@ public:
     // Look up a ready texture; returns nullptr while loading. Also outputs fade-in alpha (0..1).
     const nxui::Texture* find(std::uint64_t id, ArtStyle style, float nowSec, float& outFade);
 
+    // Look up the extracted dominant accent color for a cached item (returns false if not ready).
+    bool findAccentColor(std::uint64_t id, ArtStyle style, nxui::Color& outColor) const;
+
     // Clears cached cartridge art (e.g. after a forced manual XCI rescan).
     void invalidateStyle(ArtStyle style);
 
@@ -80,6 +83,7 @@ private:
         float arrivedAt = -10.f;
         bool requested = false;
         bool hasRealCover = false;
+        nxui::Color accentColor{0.16f, 0.56f, 0.90f, 1.f};
     };
 
     struct Job {
@@ -97,6 +101,7 @@ private:
         int h = 0;
         int gen = 0;
         bool hasRealCover = false;
+        nxui::Color accentColor{0.16f, 0.56f, 0.90f, 1.f};
     };
 
     void workerLoop();

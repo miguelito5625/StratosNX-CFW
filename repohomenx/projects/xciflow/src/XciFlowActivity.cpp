@@ -176,11 +176,17 @@ bool XciFlowActivity::onCreate() {
     // Fast IPC-only user initialization (< 1 ms; full profiles + avatars load on worker thread)
     initDefaultUserFast();
 
+#ifdef __SWITCH__
+    m_nifmReady = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
+#endif
+    initAmbientGlowTexture();
+
     // Instant cached lists for frame 0 (no synchronous SD/USB scan on the UI thread)
     m_xci.init();
     m_lists[0] = m_xci.loadQuickList(cards::XciFilter::All);
     m_storageSummary = m_xci.summary();
     updateLocalClock(false);
+    updateSystemStatus(false);
     startStorageRefresh();
 
     std::vector<cards::Game> cachedGames, cachedHb;
@@ -238,9 +244,17 @@ void XciFlowActivity::onDestroy() {
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
 
     m_users.clear();
+    m_ambientGlowTex = nxui::Texture{};
     m_xci.shutdown();
     m_audio.stop();
     cards::flushWrites();
+
+#ifdef __SWITCH__
+    if (m_nifmReady) {
+        nifmExit();
+        m_nifmReady = false;
+    }
+#endif
 
 #ifdef SWITCHU_MENU
     if (!m_startedOk) {
@@ -263,6 +277,11 @@ bool XciFlowActivity::wantsFullRate() const {
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
     if (m_touchDragging) return true;
     if (std::abs(activeScroll() - static_cast<float>(activeSel())) > 0.002f) return true;
+    if (std::abs(m_glowCurrent.r - m_glowTarget.r) +
+        std::abs(m_glowCurrent.g - m_glowTarget.g) +
+        std::abs(m_glowCurrent.b - m_glowTarget.b) +
+        std::abs(m_glowCurrent.a - m_glowTarget.a) > 0.004f)
+        return true;
 
     const bool wantSlot = (m_category == Category::Cartridges) &&
                           (m_state == FlowState::Mounted) &&
@@ -409,6 +428,78 @@ void XciFlowActivity::updateLocalClock(bool requestRedrawOnChange) {
     if (changed && requestRedrawOnChange) {
         app().requestRedraw();
     }
+}
+
+void XciFlowActivity::updateSystemStatus(bool requestRedrawOnChange) {
+    TopCategoryBar::SystemStatus next{};
+
+#ifdef __SWITCH__
+    u32 charge = 0;
+    if (R_SUCCEEDED(psmGetBatteryChargePercentage(&charge))) {
+        next.batteryPercent = std::clamp(static_cast<int>(charge), 0, 100);
+    }
+    PsmChargerType charger = PsmChargerType_Unconnected;
+    if (R_SUCCEEDED(psmGetChargerType(&charger))) {
+        next.charging = (charger != PsmChargerType_Unconnected);
+    }
+    if (m_nifmReady) {
+        NifmInternetConnectionType type{};
+        u32 strength = 0;
+        NifmInternetConnectionStatus status{};
+        if (R_SUCCEEDED(nifmGetInternetConnectionStatus(&type, &strength, &status)) &&
+            status == NifmInternetConnectionStatus_Connected) {
+            next.wifiConnected = true;
+            next.isEthernet = (type == NifmInternetConnectionType_Ethernet);
+            next.wifiStrength = std::clamp(static_cast<int>(strength), 0, 3);
+        }
+    }
+    if (!next.wifiConnected) {
+        bool airplane = false;
+        if (cards::readAirplaneMode(airplane)) {
+            next.airplaneMode = airplane;
+        }
+    }
+    next.valid = (next.batteryPercent >= 0) || m_nifmReady;
+#endif
+
+    const bool changed = (next.valid != m_sysStatus.valid ||
+                          next.batteryPercent != m_sysStatus.batteryPercent ||
+                          next.charging != m_sysStatus.charging ||
+                          next.wifiConnected != m_sysStatus.wifiConnected ||
+                          next.isEthernet != m_sysStatus.isEthernet ||
+                          next.airplaneMode != m_sysStatus.airplaneMode ||
+                          next.wifiStrength != m_sysStatus.wifiStrength);
+    m_sysStatus = next;
+    if (changed && requestRedrawOnChange) {
+        app().requestRedraw();
+    }
+}
+
+void XciFlowActivity::initAmbientGlowTexture() {
+    constexpr int S = 128;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(S) * S * 4, 255);
+    const float expEdge = std::exp(-4.0f);
+    const float norm = 1.0f / (1.0f - expEdge);
+    const float half = (S - 1) * 0.5f;
+
+    for (int y = 0; y < S; ++y) {
+        const float dy = (static_cast<float>(y) - half) / half;
+        for (int x = 0; x < S; ++x) {
+            const float dx = (static_cast<float>(x) - half) / half;
+            const float d2 = dx * dx + dy * dy;
+            float a = 0.f;
+            if (d2 < 1.0f) {
+                a = std::clamp((std::exp(-4.0f * d2) - expEdge) * norm, 0.f, 1.f);
+                a = a * a * (3.f - 2.f * a);
+            }
+            const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
+            pixels[idx + 0] = 255;
+            pixels[idx + 1] = 255;
+            pixels[idx + 2] = 255;
+            pixels[idx + 3] = static_cast<std::uint8_t>(std::lround(a * 255.f));
+        }
+    }
+    m_ambientGlowTex.loadFromPixels(app().gpu(), app().renderer(), pixels.data(), S, S);
 }
 
 void XciFlowActivity::applyCartridgeListUpdate(std::vector<cards::Game> newList,
@@ -1471,6 +1562,12 @@ void XciFlowActivity::onUpdate(float dt) {
         updateLocalClock(true);
     }
 
+    m_sysStatusTimer += clampedDt;
+    if (m_sysStatusTimer >= 1.5f) {
+        m_sysStatusTimer = 0.f;
+        updateSystemStatus(true);
+    }
+
     // Advance User Picker enter/exit zoom + fade animation
     if (m_userPickerOpen) {
         if (m_userPickerClosing) {
@@ -1684,6 +1781,25 @@ void XciFlowActivity::onUpdate(float dt) {
         app().requestRedraw();
     }
 
+    // 4b. Smooth ambient glow color interpolation toward focused item's dominant cover accent
+    if (const cards::Game* cur = focusedItem()) {
+        const ArtStyle style = (m_category == Category::Cartridges)
+            ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+        nxui::Color accent;
+        if (m_artCache.findAccentColor(cur->id, style, accent)) {
+            m_glowTarget = nxui::Color(accent.r, accent.g, accent.b, 1.f);
+        } else if (m_glowTarget.a < 0.01f) {
+            m_glowTarget = nxui::Color(0.16f, 0.56f, 0.90f, 0.45f);
+        }
+    } else {
+        m_glowTarget.a = 0.f;
+    }
+    const float gk = 1.f - std::exp(-5.5f * clampedDt);
+    m_glowCurrent.r += (m_glowTarget.r - m_glowCurrent.r) * gk;
+    m_glowCurrent.g += (m_glowTarget.g - m_glowCurrent.g) * gk;
+    m_glowCurrent.b += (m_glowTarget.b - m_glowCurrent.b) * gk;
+    m_glowCurrent.a += (m_glowTarget.a - m_glowCurrent.a) * gk;
+
     // 5. Handle inputs (user picker -> overlay -> main carousel)
     auto& in = app().input();
     in.mergeRightStick();
@@ -1875,8 +1991,20 @@ void XciFlowActivity::onUpdate(float dt) {
 }
 
 void XciFlowActivity::drawBackground(nxui::Renderer& r) {
-    // Solid pure black background (#000000), completely clean without gradients or bottom bar
+    // Solid pure black background (#000000), completely clean without bottom bar
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
+
+    // Subtle radial ambient glow behind active center item, fading smoothly into #000000
+    if (m_ambientGlowTex.valid() && m_glowCurrent.a > 0.005f) {
+        constexpr float cx = 640.f;
+        constexpr float cy = 408.f;
+        constexpr float w  = 700.f;
+        constexpr float h  = 620.f;
+        const float opacity = 0.36f * m_glowCurrent.a * m_introAlpha;
+        r.drawTexture(&m_ambientGlowTex,
+                      {cx - w * 0.5f, cy - h * 0.5f, w, h},
+                      nxui::Color(m_glowCurrent.r, m_glowCurrent.g, m_glowCurrent.b, opacity));
+    }
 }
 
 void XciFlowActivity::drawEmptyState(nxui::Renderer& r) {
@@ -2086,6 +2214,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         : (std::clamp(activeSel(), 0, hdr.totalCount - 1) + 1);
     hdr.storage = m_storageSummary;
     hdr.clock = m_clock;
+    hdr.sysStatus = m_sysStatus;
     hdr.nowSec = m_time;
     hdr.alpha = m_introAlpha;
 
@@ -2095,6 +2224,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
             hdr.focused.versionTag = normalizeVersionTag(cur->version.empty() ? "v1.0.0" : cur->version);
             hdr.focused.latestVersionTag = cur->xciLatestVersion;
             hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
+            hdr.focused.hasDlc = cur->xciHasDlc;
             hdr.focused.useUpdatePrefix = true;
             hdr.focused.sizeBytes = cur->xciSizeBytes;
         } else if (m_category == Category::InstalledApps) {
