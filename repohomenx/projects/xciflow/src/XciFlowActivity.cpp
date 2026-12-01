@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -84,6 +85,47 @@ std::string toLowerAscii(const std::string& s) {
     return out;
 }
 
+std::string normalizeVersionTag(const std::string& raw) {
+    std::size_t s = 0;
+    while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+    std::size_t e = raw.size();
+    while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    if (e <= s) return {};
+    std::string trimmed = raw.substr(s, e - s);
+    if (trimmed[0] == 'v' || trimmed[0] == 'V') {
+        trimmed[0] = 'v';
+        return trimmed;
+    }
+    return "v" + trimmed;
+}
+
+void enrichInstalledAndNroMetadata(std::vector<cards::Game>& installed, std::vector<cards::Game>& nros) {
+    if (!installed.empty()) {
+        std::vector<VgcV2VersionQuery> queries(installed.size());
+        for (std::size_t i = 0; i < installed.size(); ++i) {
+            queries[i].title_id = installed[i].id;
+            std::snprintf(queries[i].current_version, sizeof(queries[i].current_version), "%s",
+                          installed[i].version.c_str());
+            queries[i].latest_version[0] = '\0';
+            queries[i].has_available_update = false;
+        }
+        vgcV2CheckVersionsDbBatch(queries.data(), queries.size());
+        for (std::size_t i = 0; i < installed.size(); ++i) {
+            installed[i].xciHasAvailableUpdate = queries[i].has_available_update;
+            installed[i].xciLatestVersion = queries[i].latest_version;
+        }
+    }
+
+    std::error_code ec;
+    for (auto& app : nros) {
+        if (app.xciSizeBytes == 0 && !app.path.empty()) {
+            const auto sz = std::filesystem::file_size(app.path, ec);
+            if (!ec && sz > 0) app.xciSizeBytes = static_cast<std::uint64_t>(sz);
+            ec.clear();
+        }
+    }
+}
+
 } // namespace
 
 XciFlowActivity::XciFlowActivity(std::uint64_t suspendedId, bool appRunning,
@@ -137,6 +179,9 @@ bool XciFlowActivity::onCreate() {
     // Instant cached lists for frame 0 (no synchronous SD/USB scan on the UI thread)
     m_xci.init();
     m_lists[0] = m_xci.loadQuickList(cards::XciFilter::All);
+    m_storageSummary = m_xci.summary();
+    updateLocalClock(false);
+    startStorageRefresh();
 
     std::vector<cards::Game> cachedGames, cachedHb;
     if (cards::loadLists(cachedGames, cachedHb)) {
@@ -188,6 +233,7 @@ void XciFlowActivity::onDestroy() {
     if (m_ejectJob.valid()) m_ejectJob.wait();
     if (m_xciScanJob.valid()) m_xciScanJob.wait();
     if (m_listsJob.valid()) m_listsJob.wait();
+    if (m_storageJob.valid()) m_storageJob.wait();
     if (m_usersJob.valid()) m_usersJob.wait();
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
 
@@ -285,8 +331,84 @@ void XciFlowActivity::startInstalledRefresh() {
         out.rawGames = cards::listGames();
         out.nroApps = filterAppletNroApps(cards::listHomebrew());
         cards::saveLists(out.rawGames, out.nroApps);
+        enrichInstalledAndNroMetadata(out.rawGames, out.nroApps);
         return out;
     });
+}
+
+void XciFlowActivity::startStorageRefresh() {
+    if (m_storageJob.valid() || m_xciScanJob.valid()) return;
+    m_storageJob = std::async(std::launch::async, [this]() {
+        pinWorkerCore();
+        m_xci.refreshStorageStats();
+        return m_xci.summary();
+    });
+}
+
+void XciFlowActivity::updateLocalClock(bool requestRedrawOnChange) {
+    static constexpr const char* kMonthsEs[12] = {
+        "enero", "febrero", "marzo", "abril", "mayo", "junio",
+        "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+    };
+
+    int year = 2026, month = 1, day = 1, hour24 = 0, minute = 0, second = 0;
+    bool ok = false;
+
+#ifdef __SWITCH__
+    u64 posixTs = 0;
+    TimeCalendarTime cal{};
+    if ((R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posixTs)) ||
+         R_SUCCEEDED(timeGetCurrentTime(TimeType_LocalSystemClock, &posixTs))) &&
+        R_SUCCEEDED(timeToCalendarTimeWithMyRule(posixTs, &cal, nullptr))) {
+        year   = static_cast<int>(cal.year);
+        month  = static_cast<int>(cal.month);
+        day    = static_cast<int>(cal.day);
+        hour24 = static_cast<int>(cal.hour);
+        minute = static_cast<int>(cal.minute);
+        second = static_cast<int>(cal.second);
+        ok = (month >= 1 && month <= 12 && day >= 1 && day <= 31);
+    }
+#endif
+
+    if (!ok) {
+        const std::time_t now = std::time(nullptr);
+        std::tm lt{};
+        if (localtime_r(&now, &lt)) {
+            year   = lt.tm_year + 1900;
+            month  = lt.tm_mon + 1;
+            day    = lt.tm_mday;
+            hour24 = lt.tm_hour;
+            minute = lt.tm_min;
+            second = lt.tm_sec;
+            ok = (month >= 1 && month <= 12 && day >= 1 && day <= 31);
+        }
+    }
+    if (!ok) return;
+
+    const bool isPm = (hour24 >= 12);
+    int hour12 = hour24 % 12;
+    if (hour12 == 0) hour12 = 12;
+
+    char dateBuf[64]{};
+    std::snprintf(dateBuf, sizeof(dateBuf), "%d de %s de %d",
+                  day, kMonthsEs[month - 1], year);
+
+    const bool changed = (!m_clock.valid ||
+                          m_clock.hour12 != hour12 ||
+                          m_clock.minute != minute ||
+                          m_clock.second != second ||
+                          m_clock.isPm != isPm ||
+                          m_clock.spanishDate != dateBuf);
+    m_clock.hour12 = hour12;
+    m_clock.minute = minute;
+    m_clock.second = second;
+    m_clock.isPm = isPm;
+    m_clock.spanishDate = dateBuf;
+    m_clock.valid = true;
+
+    if (changed && requestRedrawOnChange) {
+        app().requestRedraw();
+    }
 }
 
 void XciFlowActivity::applyCartridgeListUpdate(std::vector<cards::Game> newList,
@@ -1343,6 +1465,12 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_ledErrorTimer > 0.f) m_ledErrorTimer = std::max(0.f, m_ledErrorTimer - clampedDt);
     if (m_toastTimer > 0.f) m_toastTimer = std::max(0.f, m_toastTimer - clampedDt);
 
+    m_clockTimer += clampedDt;
+    if (m_clockTimer >= 0.35f) {
+        m_clockTimer = 0.f;
+        updateLocalClock(true);
+    }
+
     // Advance User Picker enter/exit zoom + fade animation
     if (m_userPickerOpen) {
         if (m_userPickerClosing) {
@@ -1387,6 +1515,12 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     // 1. Poll background jobs
+    if (m_storageJob.valid() &&
+        m_storageJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        m_storageSummary = m_storageJob.get();
+        app().requestRedraw();
+    }
+
     if (!m_usersLoaded && m_usersJob.valid() &&
         m_usersJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         ensureUsersLoaded();
@@ -1395,6 +1529,7 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_xciScanJob.valid() &&
         m_xciScanJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         m_xciScanJob.get();
+        m_storageSummary = m_xci.summary();
         applyCartridgeListUpdate(m_xci.games(cards::XciFilter::All),
                                  /*animateUsbDelta=*/m_hasUsbBaseline,
                                  /*preserveFocus=*/true);
@@ -1444,6 +1579,7 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_usbPollJob.valid() &&
         m_usbPollJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         if (m_usbPollJob.get()) {
+            m_storageSummary = m_xci.summary();
             applyCartridgeListUpdate(m_xci.games(cards::XciFilter::All),
                                      /*animateUsbDelta=*/true,
                                      /*preserveFocus=*/true);
@@ -1709,6 +1845,8 @@ void XciFlowActivity::onUpdate(float dt) {
             const int tabHit = m_topBar.hitTestTab(tx, ty);
             if (tabHit >= 0) {
                 setCategory(static_cast<Category>(tabHit));
+            } else if (const int arrowDir = m_carousel.hitTestArrow(tx, ty); arrowDir != 0 && !activeList().empty()) {
+                selectIndex(activeSel() + arrowDir, true);
             } else if (m_touchOnCarousel && !activeList().empty()) {
                 const ArtStyle style = (m_category == Category::Cartridges)
                     ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
@@ -1737,11 +1875,8 @@ void XciFlowActivity::onUpdate(float dt) {
 }
 
 void XciFlowActivity::drawBackground(nxui::Renderer& r) {
-    r.drawGradientRect({0.f, 0.f, 1280.f, 720.f},
-                       nxui::Color(0.115f, 0.125f, 0.145f, 1.f),
-                       nxui::Color(0.055f, 0.060f, 0.072f, 1.f));
-    r.drawCircle({640.f, 340.f}, 420.f, nxui::Color(0.20f, 0.24f, 0.30f, 0.06f), 48);
-    r.drawCircle({640.f, 340.f}, 240.f, nxui::Color(0.24f, 0.28f, 0.36f, 0.05f), 40);
+    // Solid pure black background (#000000), completely clean without gradients or bottom bar
+    r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
 }
 
 void XciFlowActivity::drawEmptyState(nxui::Renderer& r) {
@@ -1934,89 +2069,57 @@ void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
     }
 }
 
-void XciFlowActivity::drawRunningBadgeAndGuide(nxui::Renderer& r, int runningIdx) {
-    if (m_category != Category::InstalledApps || runningIdx < 0) return;
-    if (runningIdx != activeSel()) return;
-
-    const float a = m_introAlpha;
-    if (a <= 0.01f) return;
-
-    // 1. Luminous green status pill "● En ejecución" directly under the focused title
-    {
-        const std::string label = "En ejecución";
-        const float scale = 0.80f;
-        const nxui::Vec2 tsz = m_subFont.measure(label);
-        const float dotR = 5.0f;
-        const float dotGap = 10.f;
-        const float padX = 18.f;
-        const float pillW = padX * 2.f + dotR * 2.f + dotGap + tsz.x * scale;
-        const float pillH = 32.f;
-        const float pillX = (1280.f - pillW) * 0.5f;
-        const float pillY = 158.f;
-        const nxui::Rect pill{pillX, pillY, pillW, pillH};
-
-        // Soft emerald outer halo + crisp glass badge
-        r.drawRoundedRect({pill.x - 4.f, pill.y - 4.f, pill.width + 8.f, pill.height + 8.f},
-                          nxui::Color(0.12f, 0.88f, 0.48f, 0.20f * a), (pillH + 8.f) * 0.5f);
-        r.drawRoundedRect(pill, nxui::Color(0.06f, 0.24f, 0.14f, 0.94f * a), pillH * 0.5f);
-        r.drawRoundedRectOutline(pill, nxui::Color(0.24f, 0.98f, 0.58f, 0.92f * a), pillH * 0.5f, 1.8f);
-
-        const float dotX = pillX + padX + dotR;
-        const float dotY = pillY + pillH * 0.5f;
-        r.drawCircle({dotX, dotY}, dotR + 3.f, nxui::Color(0.24f, 1.0f, 0.58f, 0.30f * a), 20);
-        r.drawCircle({dotX, dotY}, dotR, nxui::Color(0.30f, 1.0f, 0.62f, a), 20);
-
-        const float textX = dotX + dotR + dotGap;
-        const float textY = pillY + (pillH - tsz.y * scale) * 0.5f;
-        r.drawText(label, {textX, textY}, &m_subFont, nxui::Color(0.94f, 1.0f, 0.96f, a), scale);
-    }
-
-    // 2. Clean bottom action guide "[A]/[HOME] Reanudar · [B] Cerrar" (hidden while toast/modal is shown)
-    if (m_toastTimer <= 0.f && !m_overlayOpen && !m_userPickerOpen) {
-        const std::string guide = "[A] / [HOME] Reanudar   ·   [B] Cerrar";
-        const float scale = 0.84f;
-        const nxui::Vec2 gsz = m_subFont.measure(guide);
-        const float padX = 24.f;
-        const float w = gsz.x * scale + padX * 2.f;
-        const float h = 40.f;
-        const nxui::Rect box{(1280.f - w) * 0.5f, 616.f, w, h};
-
-        r.drawRoundedRect(box, nxui::Color(0.09f, 0.115f, 0.145f, 0.90f * a), h * 0.5f);
-        r.drawRoundedRectOutline(box, nxui::Color(0.26f, 0.90f, 0.56f, 0.56f * a), h * 0.5f, 1.5f);
-        r.drawText(guide,
-                   {box.x + (box.width - gsz.x * scale) * 0.5f, box.y + (box.height - gsz.y * scale) * 0.5f},
-                   &m_subFont, nxui::Color(0.92f, 0.96f, 0.94f, 0.95f * a), scale);
-    }
-}
-
 void XciFlowActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
     drawBackground(r);
 
-    std::string title;
-    std::string subtitle;
+    const auto& list = activeList();
     const int mountedIdx = findMountedCartridgeIndex();
     const int runningInstalledIdx = (m_category == Category::InstalledApps) ? findRunningInstalledIndex() : -1;
+
+    TopCategoryBar::DrawParams hdr{};
+    hdr.active = m_category;
+    hdr.totalCount = static_cast<int>(list.size());
+    hdr.currentIndex = list.empty()
+        ? 0
+        : (std::clamp(activeSel(), 0, hdr.totalCount - 1) + 1);
+    hdr.storage = m_storageSummary;
+    hdr.clock = m_clock;
+    hdr.nowSec = m_time;
+    hdr.alpha = m_introAlpha;
+
     if (const cards::Game* cur = focusedItem()) {
-        title = cur->name;
+        hdr.focused.title = cur->name;
+        if (m_category == Category::Cartridges) {
+            hdr.focused.versionTag = normalizeVersionTag(cur->version.empty() ? "v1.0.0" : cur->version);
+            hdr.focused.latestVersionTag = cur->xciLatestVersion;
+            hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
+            hdr.focused.useUpdatePrefix = true;
+            hdr.focused.sizeBytes = cur->xciSizeBytes;
+        } else if (m_category == Category::InstalledApps) {
+            hdr.focused.versionTag = normalizeVersionTag(cur->version);
+            hdr.focused.latestVersionTag = cur->xciLatestVersion;
+            hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
+            hdr.focused.useUpdatePrefix = true;
+            hdr.focused.isRunning = (runningInstalledIdx >= 0 && runningInstalledIdx == activeSel());
+        } else {
+            hdr.focused.versionTag = normalizeVersionTag(cur->version);
+            hdr.focused.useUpdatePrefix = false;
+            hdr.focused.sizeBytes = cur->xciSizeBytes;
+        }
     }
 
     if (m_category == Category::Cartridges) {
         if (m_state == FlowState::Mounting) {
-            subtitle = "Montando cartucho virtual...";
+            hdr.focused.statusNote = "Montando cartucho virtual...";
         } else if (m_state == FlowState::Ejecting) {
-            subtitle = "Desmontando cartucho...";
-        } else if (m_state == FlowState::Mounted && mountedIdx >= 0 && mountedIdx != activeSel()) {
-            subtitle = "Montado: " + m_lists[0][static_cast<std::size_t>(mountedIdx)].name;
+            hdr.focused.statusNote = "Desmontando cartucho...";
         }
-    } else if (m_category == Category::InstalledApps && runningInstalledIdx >= 0 && runningInstalledIdx != activeSel()) {
-        subtitle = "En ejecución: " + m_lists[1][static_cast<std::size_t>(runningInstalledIdx)].name;
     }
 
-    m_topBar.draw(r, &m_tabFont, &m_titleFont, &m_subFont, m_category, title, subtitle, m_introAlpha);
+    m_topBar.draw(r, &m_tabFont, &m_titleFont, &m_subFont, hdr);
 
-    const auto& list = activeList();
     std::vector<float> enterProgress;
     std::vector<FlowCarousel::ExitingItem> exitingItems;
     if (m_category == Category::Cartridges) {
@@ -2071,7 +2174,6 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         m_carousel.draw(r, list, m_artCache, m_slotView, params);
     }
 
-    drawRunningBadgeAndGuide(r, runningInstalledIdx);
     drawToast(r);
     drawOverlay(r);
     drawUserPicker(r);

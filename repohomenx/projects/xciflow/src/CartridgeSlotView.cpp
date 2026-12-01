@@ -5,10 +5,10 @@
 namespace xciflow {
 namespace {
 
-constexpr float kSlotW       = 476.f;
-constexpr float kSlotH       = 190.f;
+constexpr float kSlotW       = 440.f;
+constexpr float kSlotH       = 176.f;
 constexpr float kSlotX       = (1280.f - kSlotW) * 0.5f;
-constexpr float kSlotShownY  = 548.f;
+constexpr float kSlotShownY  = 564.f;
 constexpr float kSlotHiddenY = 740.f;
 
 inline float easeOutCubic(float t) {
@@ -46,7 +46,7 @@ void CartridgeSlotView::drawBack(nxui::Renderer& r, float vis) const {
     r.drawRoundedRectOutline(bay, nxui::Color(0.28f, 0.30f, 0.35f, 0.55f * e), 16.f, 1.4f);
 
     // Dark recessed cartridge mouth cavity
-    const float mouthW = 352.f;
+    const float mouthW = 306.f;
     const float mouthX = (1280.f - mouthW) * 0.5f;
     r.drawRoundedRect({mouthX, y + 48.f, mouthW, 44.f},
                       nxui::Color(0.03f, 0.03f, 0.04f, e), 8.f);

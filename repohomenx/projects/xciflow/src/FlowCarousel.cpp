@@ -111,37 +111,37 @@ ItemPose computePose(float d, ArtStyle style, float insertT, bool isMountedFocus
     const float sideMix = smoothstep(0.f, 1.0f, ad);
 
     if (style == ArtStyle::Cartridge) {
-        // Matches reference images 1 & 2: prominent front-facing center cartridge,
-        // angled neighbors fanning out cleanly to both sides.
-        const float baseGap = 258.f;
-        const float extraStep = 148.f;
+        // Classic 3D CoverFlow: centered front cartridge (~378px tall) with 4 angled
+        // cartridges fanning cleanly to each side and generous top/bottom black margins.
+        const float baseGap = 232.f;
+        const float extraStep = 136.f;
         p.x = (ad <= 1.f) ? (d * baseGap)
                           : (sign * (baseGap + (ad - 1.f) * extraStep));
-        p.y = -48.f; // Slightly below vertical screen center to leave clean room for header + title
-        p.z = -185.f * sideMix - 78.f * std::max(0.f, ad - 1.f);
+        p.y = -48.f;
+        p.z = -175.f * sideMix - 74.f * std::max(0.f, ad - 1.f);
         p.rotYDeg = -sign * (42.f * sideMix + 6.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
-        p.scale = 1.0f - 0.16f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
+        p.scale = 1.0f - 0.15f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
 
         if (isMountedFocus && insertT > 0.f) {
             const float ie = easeInOutCubic(insertT);
             // Smoothly lowers the focused cartridge into the bottom reader slot
-            p.y -= 176.f * ie;
+            p.y -= 152.f * ie;
             p.scale *= (1.0f - 0.06f * ie);
         }
     } else {
-        // Matches reference image 3: crisp rounded square icons in the same 3D perspective.
-        const float baseGap = 310.f;
-        const float extraStep = 180.f;
+        // Crisp rounded square icons in the same balanced 3D perspective.
+        const float baseGap = 278.f;
+        const float extraStep = 162.f;
         p.x = (ad <= 1.f) ? (d * baseGap)
                           : (sign * (baseGap + (ad - 1.f) * extraStep));
-        p.y = -38.f;
-        p.z = -195.f * sideMix - 84.f * std::max(0.f, ad - 1.f);
+        p.y = -48.f;
+        p.z = -185.f * sideMix - 78.f * std::max(0.f, ad - 1.f);
         p.rotYDeg = -sign * (40.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
         p.scale = 1.0f - 0.14f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
     }
 
     // Subtle directional lighting: inner edge brighter, outer recessed edge gently shaded
-    const float baseShade = std::clamp(1.0f - 0.14f * sideMix - 0.10f * std::max(0.f, ad - 1.f), 0.36f, 1.0f);
+    const float baseShade = std::clamp(1.0f - 0.14f * sideMix - 0.10f * std::max(0.f, ad - 1.f), 0.34f, 1.0f);
     if (ad < 0.05f) {
         p.shadeL = p.shadeR = 1.0f;
     } else if (d < 0.f) {
@@ -152,8 +152,21 @@ ItemPose computePose(float d, ArtStyle style, float insertT, bool isMountedFocus
         p.shadeR = baseShade * 0.80f;
     }
 
-    p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.2f) * 0.55f, 0.f, 1.f);
+    p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.65f) * 0.65f, 0.f, 1.f);
     return p;
+}
+
+void drawMinimalNavArrow(nxui::Renderer& r, float cx, float cy, bool pointRight, float alpha) {
+    if (alpha <= 0.01f) return;
+    const float hw = 7.5f;
+    const float hh = 11.5f;
+    const nxui::Vec2 tip{pointRight ? (cx + hw) : (cx - hw), cy};
+    const nxui::Vec2 top{pointRight ? (cx - hw) : (cx + hw), cy - hh};
+    const nxui::Vec2 bot{pointRight ? (cx - hw) : (cx + hw), cy + hh};
+    const nxui::Color col(0.78f, 0.82f, 0.88f, alpha);
+    r.drawLine(tip, top, col, 1.7f);
+    r.drawLine(tip, bot, col, 1.7f);
+    r.drawLine(top, bot, col, 1.5f);
 }
 
 } // namespace
@@ -174,9 +187,9 @@ void FlowCarousel::draw(nxui::Renderer& r,
     const Mat4 view = Mat4::translate(0.f, 0.f, -kCamZ);
     const Mat4 vp = Mat4::multiply(proj, view);
 
-    const float halfW = (params.style == ArtStyle::Cartridge) ? 168.f : 162.f;
-    const float halfH = (params.style == ArtStyle::Cartridge) ? 235.f : 162.f;
-    const float cornerRad = (params.style == ArtStyle::Cartridge) ? 24.f : 26.f;
+    const float halfW = (params.style == ArtStyle::Cartridge) ? 142.f : 142.f;
+    const float halfH = (params.style == ArtStyle::Cartridge) ? 198.f : 142.f;
+    const float cornerRad = (params.style == ArtStyle::Cartridge) ? 20.f : 24.f;
 
     // Render any USB-disconnecting ghost cartridges sliding downward + fading out
     if (hasExiting && params.style == ArtStyle::Cartridge) {
@@ -357,17 +370,32 @@ void FlowCarousel::draw(nxui::Renderer& r,
         slotView.drawBack(r, params.slotVis);
         slotView.drawFront(r, params.slotVis, params.ledMode, params.nowSec);
     }
+
+    // Minimalist hollow triangular navigation arrows (< and >) on left & right screen edges
+    if (n > 1) {
+        const float leftAlpha  = (params.focusIndex > 0)     ? (0.76f * params.alpha) : (0.20f * params.alpha);
+        const float rightAlpha = (params.focusIndex < n - 1) ? (0.76f * params.alpha) : (0.20f * params.alpha);
+        drawMinimalNavArrow(r, 32.f,   405.f, false, leftAlpha);
+        drawMinimalNavArrow(r, 1248.f, 405.f, true,  rightAlpha);
+    }
 }
 
 int FlowCarousel::hitTest(float x, float y, int itemCount, float scroll, ArtStyle style) const {
-    if (itemCount <= 0 || y < 170.f || y > 680.f) return -1;
+    if (itemCount <= 0 || y < 200.f || y > 620.f) return -1;
     const int center = std::clamp(static_cast<int>(std::lround(scroll)), 0, itemCount - 1);
-    const float centerHalfW = (style == ArtStyle::Cartridge) ? 165.f : 165.f;
+    const float centerHalfW = (style == ArtStyle::Cartridge) ? 140.f : 142.f;
     if (std::abs(x - 640.f) <= centerHalfW) return center;
-    const float step = (style == ArtStyle::Cartridge) ? 155.f : 185.f;
+    const float step = (style == ArtStyle::Cartridge) ? 142.f : 165.f;
     const float delta = (x - 640.f) / step;
     const int pick = std::clamp(static_cast<int>(std::lround(scroll + delta)), 0, itemCount - 1);
     return pick;
+}
+
+int FlowCarousel::hitTestArrow(float x, float y) const {
+    if (y < 340.f || y > 470.f) return 0;
+    if (x <= 72.f) return -1;
+    if (x >= 1208.f) return +1;
+    return 0;
 }
 
 } // namespace xciflow

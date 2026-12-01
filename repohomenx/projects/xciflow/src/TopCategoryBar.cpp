@@ -1,6 +1,8 @@
 #include "TopCategoryBar.hpp"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace xciflow {
 namespace {
@@ -11,26 +13,515 @@ constexpr const char* kTabLabels[TopCategoryBar::kTabCount] = {
     "Apps NRO",
 };
 
-constexpr float kBarY     = 28.f;
-constexpr float kBarH     = 52.f;
-constexpr float kTabW     = 196.f;
-constexpr float kBarW     = kTabW * TopCategoryBar::kTabCount;
-constexpr float kBarX     = (1280.f - kBarW) * 0.5f;
-constexpr float kBadgeW   = 32.f;
-constexpr float kBadgeH   = 28.f;
-constexpr float kBadgeGap = 20.f;
+// Top-center segmented pill geometry (1280x720 logical space)
+constexpr float kBarY     = 20.f;
+constexpr float kBarH     = 44.f;
+constexpr float kTabW     = 158.f;
+constexpr float kBarW     = kTabW * TopCategoryBar::kTabCount; // 474 px
+constexpr float kBarX     = (1280.f - kBarW) * 0.5f;           // 403 px
+constexpr float kBadgeW   = 28.f;
+constexpr float kBadgeH   = 24.f;
+constexpr float kBadgeGap = 18.f;
+
+// Top-right storage card geometry
+constexpr float kCardW    = 296.f;
+constexpr float kCardH    = 84.f;
+constexpr float kCardX    = 1280.f - kCardW - 20.f;            // 964 px
+constexpr float kCardY    = 14.f;
+constexpr float kCardR    = 12.f;
+
+void popUtf8Char(std::string& s) {
+    while (!s.empty()) {
+        const unsigned char c = static_cast<unsigned char>(s.back());
+        s.pop_back();
+        if ((c & 0xC0u) != 0x80u) break;
+    }
+}
+
+std::string formatPillSize(std::uint64_t bytes) {
+    char buf[32]{};
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    constexpr double kMiB = 1024.0 * 1024.0;
+    if (bytes >= static_cast<std::uint64_t>(kGiB)) {
+        std::snprintf(buf, sizeof(buf), "%.1f GB", static_cast<double>(bytes) / kGiB);
+    } else {
+        double mb = static_cast<double>(bytes) / kMiB;
+        if (mb < 1.0 && bytes > 0) mb = 1.0;
+        std::snprintf(buf, sizeof(buf), "%.0f MB", mb);
+    }
+    return buf;
+}
+
+std::string formatStorageRowLabel(const char* prefix, bool connected, bool hasSpace,
+                                  std::uint64_t usedBytes, std::uint64_t totalBytes) {
+    char buf[64]{};
+    if (!connected) {
+        std::snprintf(buf, sizeof(buf), "%s: Desconectado", prefix);
+        return buf;
+    }
+    if (!hasSpace || totalBytes == 0) {
+        std::snprintf(buf, sizeof(buf), "%s: Conectado", prefix);
+        return buf;
+    }
+    constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    if (totalBytes >= kGiB) {
+        unsigned long long totGb  = static_cast<unsigned long long>((totalBytes + kGiB / 2ULL) / kGiB);
+        unsigned long long usedGb = static_cast<unsigned long long>((usedBytes  + kGiB / 2ULL) / kGiB);
+        if (totGb == 0) totGb = 1;
+        if (usedGb > totGb) usedGb = totGb;
+        std::snprintf(buf, sizeof(buf), "%s: %llu GB de %llu GB", prefix, usedGb, totGb);
+    } else {
+        unsigned long long totMb  = static_cast<unsigned long long>((totalBytes + kMiB / 2ULL) / kMiB);
+        unsigned long long usedMb = static_cast<unsigned long long>((usedBytes  + kMiB / 2ULL) / kMiB);
+        if (totMb == 0) totMb = 1;
+        if (usedMb > totMb) usedMb = totMb;
+        std::snprintf(buf, sizeof(buf), "%s: %llu MB de %llu MB", prefix, usedMb, totMb);
+    }
+    return buf;
+}
 
 void drawShoulderBadge(nxui::Renderer& r, nxui::Font* font, float cx, float cy,
                        const char* text, float alpha) {
     const nxui::Rect box{cx - kBadgeW * 0.5f, cy - kBadgeH * 0.5f, kBadgeW, kBadgeH};
-    r.drawRoundedRect(box, nxui::Color(0.11f, 0.12f, 0.15f, 0.85f * alpha), 7.f);
-    r.drawRoundedRectOutline(box, nxui::Color(0.75f, 0.80f, 0.88f, 0.72f * alpha), 7.f, 1.8f);
+    r.drawRoundedRect(box, nxui::Color(0.06f, 0.08f, 0.11f, 0.94f * alpha), 6.f);
+    r.drawRoundedRectOutline(box, nxui::Color(0.44f, 0.50f, 0.58f, 0.78f * alpha), 6.f, 1.4f);
     if (font) {
-        const float scale = 0.72f;
+        const float scale = 0.66f;
         const nxui::Vec2 sz = font->measure(text);
         const float tx = cx - sz.x * scale * 0.5f;
         const float ty = cy - sz.y * scale * 0.5f;
-        r.drawText(text, {tx, ty}, font, nxui::Color(0.92f, 0.94f, 0.98f, 0.92f * alpha), scale);
+        r.drawText(text, {tx, ty}, font, nxui::Color(0.88f, 0.92f, 0.97f, 0.94f * alpha), scale);
+    }
+}
+
+void drawMicroSdIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color& col, const nxui::Color& cutoutCol) {
+    const float w = 14.f;
+    const float h = 18.f;
+    const float x0 = cx - w * 0.5f;
+    const float y0 = cy - h * 0.5f;
+
+    // Main card body + clipped top-right corner
+    r.drawRoundedRect({x0, y0, w, h}, col, 2.2f);
+    r.drawTriangle({x0 + w - 4.5f, y0 - 0.5f},
+                   {x0 + w + 0.5f, y0 - 0.5f},
+                   {x0 + w + 0.5f, y0 + 4.5f},
+                   cutoutCol);
+    // Side notch on right edge
+    r.drawRect({x0 + w - 2.0f, y0 + 8.0f, 2.5f, 3.0f}, cutoutCol);
+    // 3 tiny top contact slits
+    for (int i = 0; i < 3; ++i) {
+        r.drawRect({x0 + 2.4f + i * 2.6f, y0 + 2.0f, 1.3f, 4.0f}, cutoutCol);
+    }
+}
+
+void drawUsbIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color& col) {
+    // Bottom circle + central vertical shaft + top arrowhead
+    r.drawCircle({cx, cy + 7.2f}, 2.4f, col, 16);
+    r.drawLine({cx, cy + 6.0f}, {cx, cy - 6.6f}, col, 1.8f);
+    r.drawTriangle({cx, cy - 10.2f}, {cx - 3.0f, cy - 5.8f}, {cx + 3.0f, cy - 5.8f}, col);
+
+    // Left branch -> small circle
+    r.drawLine({cx, cy + 3.0f}, {cx - 5.0f, cy - 0.2f}, col, 1.6f);
+    r.drawLine({cx - 5.0f, cy - 0.2f}, {cx - 5.0f, cy - 3.6f}, col, 1.6f);
+    r.drawCircle({cx - 5.0f, cy - 4.2f}, 1.7f, col, 14);
+
+    // Right branch -> small square
+    r.drawLine({cx, cy + 1.4f}, {cx + 5.0f, cy - 1.8f}, col, 1.6f);
+    r.drawLine({cx + 5.0f, cy - 1.8f}, {cx + 5.0f, cy - 4.6f}, col, 1.6f);
+    r.drawRoundedRect({cx + 3.3f, cy - 7.0f, 3.4f, 3.4f}, col, 0.5f);
+}
+
+void drawStorageCard(nxui::Renderer& r, nxui::Font* subFont, const cards::XciStorageSummary& st, float alpha) {
+    const nxui::Rect card{kCardX, kCardY, kCardW, kCardH};
+    const nxui::Color cardBg(0.052f, 0.074f, 0.110f, 0.96f * alpha);
+    r.drawRoundedRect(card, cardBg, kCardR);
+    r.drawRoundedRectOutline(card, nxui::Color(0.24f, 0.38f, 0.52f, 0.78f * alpha), kCardR, 1.3f);
+
+    const float rowH = kCardH * 0.5f;
+    r.drawLine({kCardX + 12.f, kCardY + rowH}, {kCardX + kCardW - 12.f, kCardY + rowH},
+               nxui::Color(0.18f, 0.27f, 0.38f, 0.55f * alpha), 1.f);
+
+    const float iconCx   = kCardX + 24.f;
+    const float contentX = kCardX + 44.f;
+    const float barW     = kCardW - 58.f;
+    const float barH     = 7.0f;
+    const float barR     = barH * 0.5f;
+
+    const nxui::Color iconOn(0.20f, 0.78f, 1.0f, alpha);
+    const nxui::Color iconOff(0.40f, 0.46f, 0.54f, 0.85f * alpha);
+    const nxui::Color textOn(0.88f, 0.93f, 0.98f, 0.96f * alpha);
+    const nxui::Color textOff(0.50f, 0.56f, 0.64f, 0.90f * alpha);
+    const nxui::Color trackOn(0.13f, 0.18f, 0.25f, 0.95f * alpha);
+    const nxui::Color trackOff(0.11f, 0.14f, 0.19f, 0.85f * alpha);
+    const nxui::Color fillCol(0.18f, 0.78f, 1.0f, alpha);
+    const nxui::Color glowCol(0.14f, 0.74f, 1.0f, 0.28f * alpha);
+
+    // Row 1: microSD
+    {
+        const float ry = kCardY;
+        const bool sdConn = st.sdConnected;
+        const bool sdOk = sdConn && st.sdHasSpace && st.sdTotalBytes > 0;
+        const std::uint64_t sdUsed = st.sdUsedBytes > 0 ? st.sdUsedBytes
+            : (st.sdTotalBytes > st.sdFreeBytes ? st.sdTotalBytes - st.sdFreeBytes : 0ULL);
+        const float sdRatio = sdOk
+            ? std::clamp(st.sdUsedRatio > 0.f ? st.sdUsedRatio
+                                              : static_cast<float>(static_cast<double>(sdUsed) /
+                                                                   static_cast<double>(st.sdTotalBytes)),
+                         0.f, 1.f)
+            : 0.f;
+
+        drawMicroSdIcon(r, iconCx, ry + rowH * 0.5f, sdConn ? iconOn : iconOff, cardBg);
+
+        if (subFont) {
+            const std::string lbl = formatStorageRowLabel("microSD", sdConn, st.sdHasSpace, sdUsed, st.sdTotalBytes);
+            r.drawText(lbl, {contentX, ry + 6.f}, subFont, sdConn ? textOn : textOff, 0.72f);
+        }
+
+        const float by = ry + 27.f;
+        r.drawRoundedRect({contentX, by, barW, barH}, sdConn ? trackOn : trackOff, barR);
+        if (sdOk && sdRatio > 0.002f) {
+            const float fw = std::clamp(barW * sdRatio, barH, barW);
+            r.drawRoundedRect({contentX - 1.5f, by - 1.5f, fw + 3.f, barH + 3.f}, glowCol, barR + 1.5f);
+            r.drawRoundedRect({contentX, by, fw, barH}, fillCol, barR);
+        }
+    }
+
+    // Row 2: USB
+    {
+        const float ry = kCardY + rowH;
+        const bool usbConn = st.usbConnected;
+        const bool usbOk = usbConn && st.usbHasSpace && st.usbTotalBytes > 0;
+        const std::uint64_t usbUsed = st.usbUsedBytes > 0 ? st.usbUsedBytes
+            : (st.usbTotalBytes > st.usbFreeBytes ? st.usbTotalBytes - st.usbFreeBytes : 0ULL);
+        const float usbRatio = usbOk
+            ? std::clamp(st.usbUsedRatio > 0.f ? st.usbUsedRatio
+                                               : static_cast<float>(static_cast<double>(usbUsed) /
+                                                                    static_cast<double>(st.usbTotalBytes)),
+                         0.f, 1.f)
+            : 0.f;
+
+        drawUsbIcon(r, iconCx, ry + rowH * 0.5f, usbConn ? iconOn : iconOff);
+
+        if (subFont) {
+            const std::string lbl = formatStorageRowLabel("USB", usbConn, st.usbHasSpace, usbUsed, st.usbTotalBytes);
+            r.drawText(lbl, {contentX, ry + 6.f}, subFont, usbConn ? textOn : textOff, 0.72f);
+        }
+
+        const float by = ry + 27.f;
+        r.drawRoundedRect({contentX, by, barW, barH}, usbConn ? trackOn : trackOff, barR);
+        if (usbOk && usbRatio > 0.002f) {
+            const float fw = std::clamp(barW * usbRatio, barH, barW);
+            r.drawRoundedRect({contentX - 1.5f, by - 1.5f, fw + 3.f, barH + 3.f}, glowCol, barR + 1.5f);
+            r.drawRoundedRect({contentX, by, fw, barH}, fillCol, barR);
+        }
+    }
+}
+
+void drawSevenSegBarH(nxui::Renderer& r, float x0, float yMid, float len, float thick, const nxui::Color& col) {
+    const float ht = thick * 0.5f;
+    const float bev = std::min(ht, len * 0.35f);
+    if (len > bev * 2.f) {
+        r.drawRect({x0 + bev, yMid - ht, len - bev * 2.f, thick}, col);
+    }
+    r.drawTriangle({x0, yMid}, {x0 + bev, yMid - ht}, {x0 + bev, yMid + ht}, col);
+    r.drawTriangle({x0 + len, yMid}, {x0 + len - bev, yMid - ht}, {x0 + len - bev, yMid + ht}, col);
+}
+
+void drawSevenSegBarV(nxui::Renderer& r, float xMid, float y0, float len, float thick, const nxui::Color& col) {
+    const float ht = thick * 0.5f;
+    const float bev = std::min(ht, len * 0.35f);
+    if (len > bev * 2.f) {
+        r.drawRect({xMid - ht, y0 + bev, thick, len - bev * 2.f}, col);
+    }
+    r.drawTriangle({xMid, y0}, {xMid - ht, y0 + bev}, {xMid + ht, y0 + bev}, col);
+    r.drawTriangle({xMid, y0 + len}, {xMid - ht, y0 + len - bev}, {xMid + ht, y0 + len - bev}, col);
+}
+
+void drawSevenSegDigit(nxui::Renderer& r, float x, float y, float w, float h, float thick,
+                       int digit, const nxui::Color& colOn, const nxui::Color& colOff) {
+    // Bits: 0=A(top), 1=B(top-R), 2=C(bot-R), 3=D(bot), 4=E(bot-L), 5=F(top-L), 6=G(mid)
+    static constexpr std::uint8_t kSegLut[10] = {
+        0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+    };
+    const std::uint8_t mask = (digit >= 0 && digit <= 9) ? kSegLut[digit] : 0;
+    const float gap = thick * 0.34f;
+    const float hLen = w - thick - gap * 2.f;
+    const float vLen = (h - thick) * 0.5f - gap * 2.f;
+    const float hx = x + thick * 0.5f + gap;
+    const float midY = y + h * 0.5f;
+    const float leftX = x + thick * 0.5f;
+    const float rightX = x + w - thick * 0.5f;
+
+    drawSevenSegBarH(r, hx, y + thick * 0.5f,     hLen, thick, (mask & 0x01u) ? colOn : colOff);
+    drawSevenSegBarV(r, rightX, y + thick * 0.5f + gap, vLen, thick, (mask & 0x02u) ? colOn : colOff);
+    drawSevenSegBarV(r, rightX, midY + gap,       vLen, thick, (mask & 0x04u) ? colOn : colOff);
+    drawSevenSegBarH(r, hx, y + h - thick * 0.5f, hLen, thick, (mask & 0x08u) ? colOn : colOff);
+    drawSevenSegBarV(r, leftX,  midY + gap,       vLen, thick, (mask & 0x10u) ? colOn : colOff);
+    drawSevenSegBarV(r, leftX,  y + thick * 0.5f + gap, vLen, thick, (mask & 0x20u) ? colOn : colOff);
+    drawSevenSegBarH(r, hx, midY,                 hLen, thick, (mask & 0x40u) ? colOn : colOff);
+}
+
+void drawClockAndDate(nxui::Renderer& r, nxui::Font* subFont,
+                      const TopCategoryBar::ClockState& clk, float alpha) {
+    if (!clk.valid) return;
+
+    const float rightEdge = kCardX + kCardW - 4.f; // Aligned cleanly with right edge of storage card
+    const float clockY = kCardY + kCardH + 16.f;   // 114 px
+
+    // Compact 7-segment digits + AM/PM
+    const float dw = 16.5f;
+    const float dh = 28.f;
+    const float thick = 3.2f;
+    const float dgap = 5.5f;
+    const float cgap = 10.f;
+    const float digitsW = dw * 4.f + dgap * 2.f + cgap;
+
+    const char* ampm = clk.isPm ? "PM" : "AM";
+    const float ampmScale = 0.78f;
+    const nxui::Vec2 ampmSz = subFont ? subFont->measure(ampm) : nxui::Vec2{26.f, 16.f};
+    const float ampmW = ampmSz.x * ampmScale;
+    const float ampmGap = 7.f;
+
+    const float digitsX = rightEdge - ampmW - ampmGap - digitsW;
+
+    const nxui::Color segOn(0.40f, 0.84f, 0.98f, 0.98f * alpha);
+    const nxui::Color segOff(0.11f, 0.21f, 0.28f, 0.44f * alpha);
+    const nxui::Color colonCol = ((clk.second & 1) == 0)
+        ? segOn
+        : nxui::Color(0.20f, 0.42f, 0.52f, 0.55f * alpha);
+
+    const int h1 = (clk.hour12 / 10) % 10;
+    const int h2 = clk.hour12 % 10;
+    const int m1 = (clk.minute / 10) % 10;
+    const int m2 = clk.minute % 10;
+
+    drawSevenSegDigit(r, digitsX,             clockY, dw, dh, thick, h1, segOn, segOff);
+    drawSevenSegDigit(r, digitsX + dw + dgap, clockY, dw, dh, thick, h2, segOn, segOff);
+
+    const float colonCx = digitsX + dw * 2.f + dgap + cgap * 0.5f;
+    const float dotSz = 3.4f;
+    r.drawRoundedRect({colonCx - dotSz * 0.5f, clockY + dh * 0.28f - dotSz * 0.5f, dotSz, dotSz}, colonCol, 0.8f);
+    r.drawRoundedRect({colonCx - dotSz * 0.5f, clockY + dh * 0.72f - dotSz * 0.5f, dotSz, dotSz}, colonCol, 0.8f);
+
+    const float mx0 = digitsX + dw * 2.f + dgap + cgap;
+    drawSevenSegDigit(r, mx0,             clockY, dw, dh, thick, m1, segOn, segOff);
+    drawSevenSegDigit(r, mx0 + dw + dgap, clockY, dw, dh, thick, m2, segOn, segOff);
+
+    if (subFont) {
+        const float ampmX = rightEdge - ampmW;
+        const float ampmY = clockY + dh - ampmSz.y * ampmScale + 1.f;
+        r.drawText(ampm, {ampmX, ampmY}, subFont, nxui::Color(0.46f, 0.84f, 0.98f, 0.95f * alpha), ampmScale);
+
+        if (!clk.spanishDate.empty()) {
+            const float dateScale = 0.72f;
+            const nxui::Vec2 dsz = subFont->measure(clk.spanishDate);
+            const float dateX = rightEdge - dsz.x * dateScale;
+            const float dateY = clockY + dh + 7.f;
+            r.drawText(clk.spanishDate, {dateX, dateY}, subFont,
+                       nxui::Color(0.66f, 0.70f, 0.76f, 0.92f * alpha), dateScale);
+        }
+    }
+}
+
+void drawDriveIcon(nxui::Renderer& r, float x0, float cy, float alpha) {
+    // Compact white drive/storage icon inside the cyan size capsule (matches reference & XCI Loader NX)
+    const float dy0 = cy - 5.2f;
+    const nxui::Color lid(0.86f, 0.97f, 1.0f, 0.92f * alpha);
+    const nxui::Color body(1.0f, 1.0f, 1.0f, alpha);
+    const nxui::Color led(0.08f, 0.66f, 0.96f, alpha);
+
+    r.drawRoundedRect({x0 + 1.5f, dy0, 12.f, 3.8f}, lid, 1.4f);
+    r.drawRoundedRect({x0, dy0 + 3.4f, 15.f, 7.2f}, body, 2.0f);
+    r.drawCircle({x0 + 11.4f, dy0 + 7.0f}, 1.3f, led, 12);
+}
+
+void drawWarningTriangleIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color& triCol, float alpha) {
+    const float tTop = cy - 6.4f;
+    const float tBot = cy + 5.8f;
+    const float hw = 7.2f;
+    r.drawTriangle({cx, tTop}, {cx - hw, tBot}, {cx + hw, tBot}, triCol);
+    const nxui::Color white(1.f, 1.f, 1.f, alpha);
+    r.drawLine({cx, cy - 2.4f}, {cx, cy + 1.4f}, white, 1.8f);
+    r.drawCircle({cx, cy + 3.7f}, 1.05f, white, 10);
+}
+
+void drawUpRightArrow(nxui::Renderer& r, float x0, float cy, float w, const nxui::Color& col) {
+    const float ax0 = x0 + 1.f;
+    const float ay0 = cy + 4.2f;
+    const float ax1 = x0 + w - 1.f;
+    const float ay1 = cy - 4.2f;
+    r.drawLine({ax0, ay0}, {ax1, ay1}, col, 1.8f);
+    r.drawLine({ax1, ay1}, {ax1 - 4.6f, ay1}, col, 1.8f);
+    r.drawLine({ax1, ay1}, {ax1, ay1 + 4.6f}, col, 1.8f);
+}
+
+void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* subFont,
+                           const TopCategoryBar::FocusedMeta& meta, float nowSec, float alpha) {
+    if (!subFont) return;
+
+    const float pillH = 31.f;
+    const float pillR = pillH * 0.5f;
+    const float pillY = 154.f;
+    const float pillCy = pillY + pillH * 0.5f;
+    const float gap = 12.f;
+    const float textScale = 0.78f;
+
+    // Transient status pill (e.g. "Montando cartucho virtual...") replaces metadata row while busy
+    if (!meta.statusNote.empty()) {
+        const nxui::Vec2 ssz = subFont->measure(meta.statusNote);
+        const float w = ssz.x * textScale + 32.f;
+        const float x = (1280.f - w) * 0.5f;
+        const nxui::Rect pill{x, pillY, w, pillH};
+        r.drawRoundedRect(pill, nxui::Color(0.06f, 0.14f, 0.22f, 0.94f * alpha), pillR);
+        r.drawRoundedRectOutline(pill, nxui::Color(0.24f, 0.76f, 1.0f, 0.85f * alpha), pillR, 1.4f);
+        r.drawText(meta.statusNote,
+                   {x + (w - ssz.x * textScale) * 0.5f, pillY + (pillH - ssz.y * textScale) * 0.5f},
+                   subFont, nxui::Color(0.74f, 0.93f, 1.0f, alpha), textScale);
+        return;
+    }
+
+    const bool showVer = !meta.versionTag.empty();
+    const bool hasUpdAlert = showVer && meta.hasAvailableUpdate && !meta.latestVersionTag.empty();
+    const bool showSize = (meta.sizeBytes > 0);
+    const bool showRunning = meta.isRunning;
+
+    if (!showVer && !showSize && !showRunning) return;
+
+    // 1. Measure Update / Version badge
+    std::string updLabel;
+    float updW = 0.f;
+    float updTextW = 0.f;
+    float latestTextW = 0.f;
+    constexpr float kWarnIcoW = 15.f;
+    constexpr float kWarnGap  = 7.f;
+    constexpr float kArrW     = 10.f;
+    constexpr float kArrGap   = 6.f;
+    nxui::Font* boldFont = tabFont ? tabFont : subFont;
+    const float boldScale = tabFont ? 0.68f : 0.80f;
+
+    if (showVer) {
+        updLabel = meta.useUpdatePrefix ? ("Update " + meta.versionTag) : meta.versionTag;
+        updTextW = subFont->measure(updLabel).x * textScale;
+        if (hasUpdAlert) {
+            latestTextW = boldFont->measure(meta.latestVersionTag).x * boldScale;
+            const float innerW = kWarnIcoW + kWarnGap + updTextW + kArrGap + kArrW + kArrGap + latestTextW;
+            updW = std::clamp(innerW + 28.f, 176.f, 380.f);
+        } else {
+            updW = std::clamp(updTextW + 30.f, 108.f, 240.f);
+        }
+    }
+
+    // 2. Measure Size badge
+    std::string sizeLabel;
+    float sizeW = 0.f;
+    float sizeTextW = 0.f;
+    constexpr float kDriveIcoW = 15.f;
+    constexpr float kDriveGap  = 7.f;
+    if (showSize) {
+        sizeLabel = formatPillSize(meta.sizeBytes);
+        sizeTextW = boldFont->measure(sizeLabel).x * boldScale;
+        sizeW = kDriveIcoW + kDriveGap + sizeTextW + 28.f;
+    }
+
+    // 3. Measure Running badge (InstalledApps when app is currently open)
+    const std::string runLabel = "En ejecución";
+    float runW = 0.f;
+    float runTextW = 0.f;
+    constexpr float kDotR = 4.5f;
+    constexpr float kDotGap = 8.f;
+    if (showRunning) {
+        runTextW = subFont->measure(runLabel).x * textScale;
+        runW = kDotR * 2.f + kDotGap + runTextW + 28.f;
+    }
+
+    float totalW = 0.f;
+    int count = 0;
+    if (showVer)     { totalW += updW;  ++count; }
+    if (showSize)    { totalW += sizeW; ++count; }
+    if (showRunning) { totalW += runW;  ++count; }
+    if (count > 1) totalW += gap * static_cast<float>(count - 1);
+
+    float curX = (1280.f - totalW) * 0.5f;
+    const float pulse = 0.88f + 0.12f * std::sin(nowSec * 3.0f);
+
+    // Draw Badge 1: Update / Version (or Amber Update-Available warning just like XCI Loader NX)
+    if (showVer) {
+        const nxui::Rect pill{curX, pillY, updW, pillH};
+        if (hasUpdAlert) {
+            r.drawRoundedRect({pill.x - 4.f, pill.y - 4.f, pill.width + 8.f, pill.height + 8.f},
+                              nxui::Color(0.98f, 0.68f, 0.19f, 0.22f * pulse * alpha), pillR + 4.f);
+            r.drawRoundedRect(pill, nxui::Color(0.24f, 0.17f, 0.08f, 0.96f * alpha), pillR);
+            r.drawRoundedRectOutline(pill, nxui::Color(0.97f, 0.71f, 0.27f, 0.92f * alpha), pillR, 1.5f);
+
+            const float innerW = kWarnIcoW + kWarnGap + updTextW + kArrGap + kArrW + kArrGap + latestTextW;
+            float x = curX + (updW - innerW) * 0.5f;
+
+            drawWarningTriangleIcon(r, x + kWarnIcoW * 0.5f, pillCy,
+                                    nxui::Color(1.0f, 0.73f, 0.23f, alpha), alpha);
+            x += kWarnIcoW + kWarnGap;
+
+            const nxui::Vec2 usz = subFont->measure(updLabel);
+            r.drawText(updLabel, {x, pillY + (pillH - usz.y * textScale) * 0.5f},
+                       subFont, nxui::Color(1.0f, 0.91f, 0.73f, alpha), textScale);
+            x += updTextW + kArrGap;
+
+            const nxui::Color goldCol(1.0f, 0.78f, 0.35f, alpha);
+            drawUpRightArrow(r, x, pillCy, kArrW, goldCol);
+            x += kArrW + kArrGap;
+
+            const nxui::Vec2 lsz = boldFont->measure(meta.latestVersionTag);
+            r.drawText(meta.latestVersionTag, {x, pillY + (pillH - lsz.y * boldScale) * 0.5f},
+                       boldFont, goldCol, boldScale);
+        } else {
+            r.drawRoundedRect(pill, nxui::Color(0.085f, 0.105f, 0.145f, 0.96f * alpha), pillR);
+            r.drawRoundedRectOutline(pill, nxui::Color(0.38f, 0.44f, 0.54f, 0.78f * alpha), pillR, 1.4f);
+
+            const nxui::Vec2 usz = subFont->measure(updLabel);
+            r.drawText(updLabel,
+                       {curX + (updW - usz.x * textScale) * 0.5f, pillY + (pillH - usz.y * textScale) * 0.5f},
+                       subFont, nxui::Color(0.86f, 0.90f, 0.95f, alpha), textScale);
+        }
+        curX += updW + gap;
+    }
+
+    // Draw Badge 2: Glowing cyan-blue size capsule with storage drive icon
+    if (showSize) {
+        const nxui::Rect pill{curX, pillY, sizeW, pillH};
+        r.drawRoundedRect({pill.x - 4.5f, pill.y - 4.5f, pill.width + 9.f, pill.height + 9.f},
+                          nxui::Color(0.10f, 0.76f, 1.0f, 0.22f * pulse * alpha), pillR + 4.5f);
+        r.drawRoundedRect({pill.x - 1.5f, pill.y - 1.5f, pill.width + 3.f, pill.height + 3.f},
+                          nxui::Color(0.24f, 0.85f, 1.0f, 0.34f * pulse * alpha), pillR + 1.5f);
+        r.drawRoundedRect(pill, nxui::Color(0.11f, 0.67f, 0.98f, 0.98f * alpha), pillR);
+        r.drawRoundedRectOutline(pill, nxui::Color(0.64f, 0.94f, 1.0f, 0.95f * alpha), pillR, 1.5f);
+
+        const float innerW = kDriveIcoW + kDriveGap + sizeTextW;
+        const float x0 = curX + (sizeW - innerW) * 0.5f;
+        drawDriveIcon(r, x0, pillCy, alpha);
+
+        const nxui::Vec2 ssz = boldFont->measure(sizeLabel);
+        r.drawText(sizeLabel,
+                   {x0 + kDriveIcoW + kDriveGap, pillY + (pillH - ssz.y * boldScale) * 0.5f},
+                   boldFont, nxui::Color(1.0f, 1.0f, 1.0f, alpha), boldScale);
+        curX += sizeW + gap;
+    }
+
+    // Draw Badge 3 (only if an installed app is currently running)
+    if (showRunning) {
+        const nxui::Rect pill{curX, pillY, runW, pillH};
+        r.drawRoundedRect({pill.x - 3.5f, pill.y - 3.5f, pill.width + 7.f, pill.height + 7.f},
+                          nxui::Color(0.12f, 0.88f, 0.48f, 0.20f * alpha), pillR + 3.5f);
+        r.drawRoundedRect(pill, nxui::Color(0.06f, 0.24f, 0.14f, 0.95f * alpha), pillR);
+        r.drawRoundedRectOutline(pill, nxui::Color(0.24f, 0.98f, 0.58f, 0.92f * alpha), pillR, 1.5f);
+
+        const float innerW = kDotR * 2.f + kDotGap + runTextW;
+        const float x0 = curX + (runW - innerW) * 0.5f;
+        r.drawCircle({x0 + kDotR, pillCy}, kDotR + 2.5f, nxui::Color(0.24f, 1.0f, 0.58f, 0.28f * alpha), 16);
+        r.drawCircle({x0 + kDotR, pillCy}, kDotR, nxui::Color(0.30f, 1.0f, 0.62f, alpha), 16);
+
+        const nxui::Vec2 rsz = subFont->measure(runLabel);
+        r.drawText(runLabel, {x0 + kDotR * 2.f + kDotGap, pillY + (pillH - rsz.y * textScale) * 0.5f},
+                   subFont, nxui::Color(0.94f, 1.0f, 0.96f, alpha), textScale);
     }
 }
 
@@ -48,82 +539,116 @@ bool TopCategoryBar::isAnimating() const {
 }
 
 void TopCategoryBar::draw(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* titleFont, nxui::Font* subFont,
-                          Category active, const std::string& focusedTitle, const std::string& subtitle,
-                          float alpha) {
+                          const DrawParams& params) {
+    const float alpha = params.alpha;
     if (alpha <= 0.01f) return;
 
     const float barCenterY = kBarY + kBarH * 0.5f;
 
-    // [L] and [R] shoulder indicators flanking the segmented pill
+    // 1. Top-left branding: "XCI" in white + "Flow" in sky/cyan accent
+    if (titleFont) {
+        const float brandScale = 0.84f;
+        const std::string leftPart = "XCI ";
+        const std::string rightPart = "Flow";
+        const nxui::Vec2 lsz = titleFont->measure(leftPart);
+        const float bx = 26.f;
+        const float by = barCenterY - lsz.y * brandScale * 0.5f;
+        r.drawText(leftPart, {bx, by}, titleFont, nxui::Color(0.96f, 0.98f, 1.0f, alpha), brandScale);
+        r.drawText(rightPart, {bx + lsz.x * brandScale, by}, titleFont,
+                   nxui::Color(0.20f, 0.72f, 1.0f, alpha), brandScale);
+    }
+
+    // 2. Top-center bumpers [L] [R] & segmented category pill
     drawShoulderBadge(r, tabFont, kBarX - kBadgeGap - kBadgeW * 0.5f, barCenterY, "L", alpha);
     drawShoulderBadge(r, tabFont, kBarX + kBarW + kBadgeGap + kBadgeW * 0.5f, barCenterY, "R", alpha);
 
-    // Outer dark pill container
     const nxui::Rect pill{kBarX, kBarY, kBarW, kBarH};
-    r.drawRoundedRect(pill, nxui::Color(0.14f, 0.15f, 0.18f, 0.92f * alpha), kBarH * 0.5f);
-    r.drawRoundedRectOutline(pill, nxui::Color(0.32f, 0.36f, 0.42f, 0.45f * alpha), kBarH * 0.5f, 1.3f);
+    r.drawRoundedRect(pill, nxui::Color(0.055f, 0.075f, 0.110f, 0.96f * alpha), kBarH * 0.5f);
+    r.drawRoundedRectOutline(pill, nxui::Color(0.26f, 0.34f, 0.44f, 0.72f * alpha), kBarH * 0.5f, 1.3f);
 
-    // Sliding active blue pill with luminous cyan-blue outer glow
+    // Subtle vertical dividers between inactive tabs
+    const int activeIdx = static_cast<int>(params.active);
+    for (int d = 1; d < kTabCount; ++d) {
+        if (activeIdx == d - 1 || activeIdx == d) continue;
+        const float dx = kBarX + static_cast<float>(d) * kTabW;
+        r.drawLine({dx, barCenterY - 9.f}, {dx, barCenterY + 9.f},
+                   nxui::Color(0.25f, 0.32f, 0.41f, 0.55f * alpha), 1.0f);
+    }
+
+    // Sliding active cyan-blue pill with subtle outer glow
     const float activeX = kBarX + m_activePos * kTabW;
     const nxui::Rect activeRect{activeX + 3.f, kBarY + 3.f, kTabW - 6.f, kBarH - 6.f};
     const float activeRad = activeRect.height * 0.5f;
 
-    // Soft layered glow around active tab
     r.drawRoundedRect({activeRect.x - 4.f, activeRect.y - 4.f, activeRect.width + 8.f, activeRect.height + 8.f},
-                      nxui::Color(0.16f, 0.62f, 1.0f, 0.22f * alpha), activeRad + 4.f);
+                      nxui::Color(0.10f, 0.72f, 1.0f, 0.18f * alpha), activeRad + 4.f);
     r.drawRoundedRect({activeRect.x - 1.5f, activeRect.y - 1.5f, activeRect.width + 3.f, activeRect.height + 3.f},
-                      nxui::Color(0.30f, 0.78f, 1.0f, 0.34f * alpha), activeRad + 1.5f);
+                      nxui::Color(0.24f, 0.82f, 1.0f, 0.32f * alpha), activeRad + 1.5f);
+    r.drawRoundedRect(activeRect, nxui::Color(0.11f, 0.68f, 0.98f, 0.98f * alpha), activeRad);
+    r.drawRoundedRectOutline(activeRect, nxui::Color(0.56f, 0.92f, 1.0f, 0.95f * alpha), activeRad, 1.8f);
 
-    // Main blue fill + crisp bright border
-    r.drawRoundedRect(activeRect, nxui::Color(0.05f, 0.46f, 0.92f, 0.98f * alpha), activeRad);
-    r.drawRoundedRectOutline(activeRect, nxui::Color(0.42f, 0.84f, 1.0f, 0.95f * alpha), activeRad, 2.2f);
-
-    // Tab labels & touch hit boxes
     for (int i = 0; i < kTabCount; ++i) {
-        const nxui::Rect tr{kBarX + i * kTabW, kBarY, kTabW, kBarH};
+        const nxui::Rect tr{kBarX + static_cast<float>(i) * kTabW, kBarY, kTabW, kBarH};
         m_tabRects[static_cast<std::size_t>(i)] = tr;
         if (!tabFont) continue;
 
-        const bool isActive = (i == static_cast<int>(active));
+        const bool isActive = (i == activeIdx);
         const float dist = std::clamp(1.f - std::abs(m_activePos - static_cast<float>(i)), 0.f, 1.f);
-        const float c = 0.64f + 0.36f * dist;
-        const nxui::Color textCol(c, c + 0.02f * dist, c + 0.04f * dist, (isActive ? 1.f : 0.88f) * alpha);
+        const float c = 0.70f + 0.30f * dist;
+        const nxui::Color textCol(c, c + 0.02f * dist, c + 0.03f * dist, (isActive ? 1.f : 0.90f) * alpha);
 
-        const float scale = 0.82f;
+        const float scale = 0.75f;
         const nxui::Vec2 sz = tabFont->measure(kTabLabels[i]);
         const float tx = tr.x + (tr.width - sz.x * scale) * 0.5f;
         const float ty = tr.y + (tr.height - sz.y * scale) * 0.5f;
         r.drawText(kTabLabels[i], {tx, ty}, tabFont, textCol, scale);
     }
 
-    // Focused item title centered directly beneath the pill
-    if (titleFont && !focusedTitle.empty()) {
-        std::string display = focusedTitle;
-        const float maxW = 1040.f;
-        const float scale = 1.0f;
+    // 3. Item counter centered directly below the segmented pill (e.g. "9 / 20")
+    if (subFont) {
+        char curBuf[16]{};
+        char totBuf[24]{};
+        std::snprintf(curBuf, sizeof(curBuf), "%d", params.currentIndex);
+        std::snprintf(totBuf, sizeof(totBuf), " / %d", params.totalCount);
+
+        nxui::Font* curFont = tabFont ? tabFont : subFont;
+        const float curScale = tabFont ? 0.78f : 0.92f;
+        const float totScale = 0.86f;
+        const nxui::Vec2 csz = curFont->measure(curBuf);
+        const nxui::Vec2 tsz = subFont->measure(totBuf);
+        const float totalW = csz.x * curScale + tsz.x * totScale;
+        const float x0 = (1280.f - totalW) * 0.5f;
+        const float baseY = kBarY + kBarH + 10.f;
+
+        r.drawText(curBuf, {x0, baseY}, curFont, nxui::Color(0.96f, 0.98f, 1.0f, alpha), curScale);
+        r.drawText(totBuf, {x0 + csz.x * curScale, baseY + (csz.y * curScale - tsz.y * totScale) * 0.5f},
+                   subFont, nxui::Color(0.56f, 0.60f, 0.66f, 0.92f * alpha), totScale);
+    }
+
+    // 4. Top-right storage card + compact 12h 7-segment digital clock + Spanish date
+    drawStorageCard(r, subFont, params.storage, alpha);
+    drawClockAndDate(r, subFont, params.clock, alpha);
+
+    // 5. Selected game title centered above the carousel (maxW keeps clear margin from clock/date)
+    if (titleFont && !params.focused.title.empty()) {
+        std::string display = params.focused.title;
+        constexpr float kMaxTitleW = 740.f;
+        const float scale = 0.94f;
         nxui::Vec2 sz = titleFont->measure(display);
-        if (sz.x * scale > maxW && display.size() > 16) {
-            while (display.size() > 8 && titleFont->measure(display + "...").x * scale > maxW) {
-                display.pop_back();
+        if (sz.x * scale > kMaxTitleW && display.size() > 10) {
+            while (display.size() > 6 && titleFont->measure(display + "...").x * scale > kMaxTitleW) {
+                popUtf8Char(display);
             }
             display += "...";
             sz = titleFont->measure(display);
         }
         const float tx = (1280.f - sz.x * scale) * 0.5f;
-        const float ty = 114.f;
-        // Subtle drop shadow for crisp contrast
-        r.drawText(display, {tx, ty + 2.f}, titleFont, nxui::Color(0.f, 0.f, 0.f, 0.45f * alpha), scale);
-        r.drawText(display, {tx, ty}, titleFont, nxui::Color(0.96f, 0.97f, 0.99f, alpha), scale);
+        const float ty = 112.f;
+        r.drawText(display, {tx, ty}, titleFont, nxui::Color(0.97f, 0.98f, 1.0f, alpha), scale);
     }
 
-    // Optional subtle status/mounted subtitle beneath the title
-    if (subFont && !subtitle.empty()) {
-        const float scale = 0.74f;
-        const nxui::Vec2 sz = subFont->measure(subtitle);
-        const float tx = (1280.f - sz.x * scale) * 0.5f;
-        const float ty = 160.f;
-        r.drawText(subtitle, {tx, ty}, subFont, nxui::Color(0.45f, 0.82f, 0.96f, 0.88f * alpha), scale);
-    }
+    // 6. Metadata badges row directly beneath the title
+    drawFocusedMetaBadges(r, tabFont, subFont, params.focused, params.nowSec, alpha);
 }
 
 int TopCategoryBar::hitTestTab(float x, float y) const {

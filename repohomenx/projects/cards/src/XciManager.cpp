@@ -95,6 +95,7 @@ Game XciManager::entryToGame(const VgcV2GameEntry& e, int order) {
     g.xciSizeBytes = e.display_total_bytes ? e.display_total_bytes : e.size_bytes;
     g.xciCartCode = e.cart_code;
     g.xciUsbLabel = e.usb_vol_label;
+    g.xciLatestVersion = e.latest_version;
     g.xciNcaCount = e.nca_count;
     g.xciPartitionCount = e.partition_count;
     g.xciDlcCount = e.dlc_count;
@@ -104,6 +105,7 @@ Game XciManager::entryToGame(const VgcV2GameEntry& e, int order) {
     g.xciIsSplit = e.is_split;
     g.xciValid = e.valid_xci;
     g.xciHasUpdate = e.has_installed_update;
+    g.xciHasAvailableUpdate = e.has_available_update;
     g.xciHasDlc = e.has_dlc;
     g.xciParseError = e.parse_error;
     g.homebrew = false;
@@ -135,6 +137,7 @@ std::vector<Game> XciManager::loadQuickList(XciFilter filter) const {
             g.xciSizeBytes = item.value("size", std::uint64_t{0});
             g.xciCartCode = item.value("cartCode", std::string());
             g.xciUsbLabel = item.value("usbLabel", std::string());
+            g.xciLatestVersion = item.value("latestVer", std::string());
             g.xciNcaCount = item.value("ncaCount", std::uint32_t{0});
             g.xciPartitionCount = item.value("partCount", std::uint32_t{0});
             g.xciDlcCount = item.value("dlcCount", std::uint32_t{0});
@@ -143,6 +146,7 @@ std::vector<Game> XciManager::loadQuickList(XciFilter filter) const {
             g.xciIsSplit = item.value("isSplit", false);
             g.xciValid = item.value("valid", true);
             g.xciHasUpdate = item.value("hasUpd", false);
+            g.xciHasAvailableUpdate = item.value("hasAvailUpd", false);
             g.xciHasDlc = item.value("hasDlc", false);
             g.homebrew = false;
             g.order = order++;
@@ -169,6 +173,7 @@ void XciManager::saveQuickList() const {
                 {"size", g.xciSizeBytes},
                 {"cartCode", g.xciCartCode},
                 {"usbLabel", g.xciUsbLabel},
+                {"latestVer", g.xciLatestVersion},
                 {"ncaCount", g.xciNcaCount},
                 {"partCount", g.xciPartitionCount},
                 {"dlcCount", g.xciDlcCount},
@@ -178,6 +183,7 @@ void XciManager::saveQuickList() const {
                 {"isSplit", g.xciIsSplit},
                 {"valid", g.xciValid},
                 {"hasUpd", g.xciHasUpdate},
+                {"hasAvailUpd", g.xciHasAvailableUpdate},
                 {"hasDlc", g.xciHasDlc},
             });
         }
@@ -244,11 +250,15 @@ XciStorageSummary XciManager::summary() const {
     s.sdHasSpace = m_catalog.sd_storage.has_space_info;
     s.sdFreeBytes = m_catalog.sd_storage.free_bytes;
     s.sdTotalBytes = m_catalog.sd_storage.total_bytes;
+    s.sdUsedBytes = m_catalog.sd_storage.used_bytes;
+    s.sdUsedRatio = m_catalog.sd_storage.used_ratio;
 
     s.usbConnected = vgcV2CanAccessUsb(&m_catalog);
     s.usbHasSpace = m_catalog.usb_storage.has_space_info;
     s.usbFreeBytes = m_catalog.usb_storage.free_bytes;
     s.usbTotalBytes = m_catalog.usb_storage.total_bytes;
+    s.usbUsedBytes = m_catalog.usb_storage.used_bytes;
+    s.usbUsedRatio = m_catalog.usb_storage.used_ratio;
     s.usbFat32Only = m_catalog.usb_state_valid && m_catalog.usb_state.has_fat32_usb && !m_catalog.usb_state.has_usable_usb;
     s.fat32DeviceName = m_catalog.usb_state.fat32_device_name;
 

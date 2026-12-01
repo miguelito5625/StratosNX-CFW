@@ -63,6 +63,7 @@ typedef struct {
     char      publisher[128];
     char      version[32];
     char      update_version[32];   /* Version efectiva para la pildora Update (ej. "v2.2.0") */
+    char      latest_version[32];   /* Ultima version disponible desde versions_db.tsv (ej. "v4.0.1") */
     char      cart_code[32];        /* Codigo impreso en el cartucho, ej. LA-H-XXXX-USA */
     uint64_t  size_bytes;
     uint64_t  display_total_bytes;  /* Tamano total en disco (XCI/partes + update/DLC instalados en mismo medio) */
@@ -71,6 +72,8 @@ typedef struct {
     uint32_t  partition_count;
     uint32_t  nca_count;
     uint32_t  dlc_count;            /* Cantidad de DLC (AddOnContent) instalados para este Title ID */
+    uint32_t  current_cnmt_ver;     /* Version interna CNMT del parche instalado en SD/NAND (0 si no aplica) */
+    uint32_t  latest_cnmt_ver;      /* Ultima version interna CNMT registrada en versions_db.tsv */
     uint8_t   rom_size_code;
     bool      is_usb;
     uint8_t   usb_fs_type;
@@ -80,6 +83,7 @@ typedef struct {
     bool      has_real_cover;
     bool      has_real_nacp;
     bool      has_installed_update; /* true si se detecto parche (Patch 0x81) instalado en SD/NAND */
+    bool      has_available_update; /* true si versions_db.tsv indica una version mas reciente que la actual */
     bool      has_dlc;              /* true si existen DLC (AddOnContent 0x82) instalados */
     int       parse_error;
     uint32_t *cover_rgba;           /* 256x256 RGBA8888 (de Control NCA, cache VGCB o .jpg) */
@@ -200,6 +204,19 @@ void vgcV2ExecuteMoveJob(VgcV2MoveJob *job);
 
 /* Actualiza en memoria los metadatos del juego movido (ruta, origen SD/USB, contadores y estadisticas) */
 void vgcV2ApplyMovedGame(VgcV2Catalog *cat, int game_idx, const VgcV2MovePlan *plan);
+
+#define VGC_V2_VERSIONS_DB_PATH    "sdmc:/switch/XCI Loader NX/versions_db.tsv"
+#define VGC_V2_VERSIONS_DB_ALT     "sdmc:/config/XCI Loader NX/versions_db.tsv"
+
+typedef struct {
+    uint64_t title_id;
+    char     current_version[32];
+    char     latest_version[32];
+    bool     has_available_update;
+} VgcV2VersionQuery;
+
+/* Consulta en una sola pasada versions_db.tsv para un lote de titulos (XCI o apps instaladas) */
+void vgcV2CheckVersionsDbBatch(VgcV2VersionQuery *items, size_t count);
 
 #ifdef __cplusplus
 }

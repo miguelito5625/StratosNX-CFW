@@ -61,6 +61,7 @@ struct Game {
     std::uint64_t xciSizeBytes = 0;
     std::string xciCartCode;
     std::string xciUsbLabel;
+    std::string xciLatestVersion;  // latest version from versions_db.tsv (e.g. "v4.0.1")
     std::uint32_t xciNcaCount = 0;
     std::uint32_t xciPartitionCount = 0;
     std::uint32_t xciDlcCount = 0;
@@ -70,6 +71,7 @@ struct Game {
     bool xciIsSplit = false;
     bool xciValid = false;
     bool xciHasUpdate = false;
+    bool xciHasAvailableUpdate = false;
     bool xciHasDlc = false;
     int xciParseError = 0;
     bool homebrew = false;

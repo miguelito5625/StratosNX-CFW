@@ -19,6 +19,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #include <sys/iosupport.h>
+#include <zlib.h>
 #endif
 
 /* Cache binaria v2 ('VGCB') identica byte a byte a xci_loader v1 para compartir portadas */
@@ -256,21 +257,124 @@ static bool readStatusPacket(VgcV2StatusPacket *out_status) {
     return (rb == sizeof(VgcV2StatusPacket) && out_status->magic == 0x56474353);
 }
 
-#ifdef __SWITCH__
-static const NacpLanguageEntry *selectBestNacpLanguage(NacpStruct *nacp) {
-    if (!nacp) return NULL;
-    NacpLanguageEntry *lang = NULL;
-    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &lang)) && lang && lang->name[0]) {
-        return lang;
-    }
-    static const int pref_order[] = { 14, 5, 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15 };
-    for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
-        int idx = pref_order[i];
-        if (nacp->lang[idx].name[0] != '\0') {
-            return &nacp->lang[idx];
+/* Detecta cadenas basura producidas por NACP comprimido (HOS 20+) guardado en caches .vgcc previas */
+static bool isLikelyGarbledCachedTitle(const char *s) {
+    if (!s || !s[0]) return false;
+    int noise = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+            case '{': case '}': case '$': case '^': case ';':
+            case '=': case '?': case '@': case '\\': case '|':
+            case '~': case '`':
+                noise++;
+                if (noise >= 4) return true;
+                break;
+            default:
+                break;
         }
     }
-    return NULL;
+    return false;
+}
+
+#ifdef __SWITCH__
+/* Extrae nombre y autor desde control.nacp soportando tanto formato clasico (16 idiomas sin comprimir)
+ * como el formato comprimido raw DEFLATE de Horizon OS 20.0.0+ / Switch 2 Edition (offset 0x3403 == 1). */
+static bool extractBestNacpTitle(NacpStruct *nacp,
+                                 char *out_name, size_t out_name_sz,
+                                 char *out_author, size_t out_author_sz) {
+    if (!nacp || !out_name || out_name_sz == 0) return false;
+    out_name[0] = '\0';
+    if (out_author && out_author_sz > 0) out_author[0] = '\0';
+
+    const uint8_t *raw = (const uint8_t *)nacp;
+    uint8_t titles_data_format = raw[0x3403];
+
+    if (titles_data_format == 1) {
+        uint16_t comp_len = (uint16_t)raw[0] | ((uint16_t)raw[1] << 8);
+        if (comp_len == 0 || comp_len > (0x3000u - 2u)) {
+            return false;
+        }
+
+        NacpLanguageEntry *entries = (NacpLanguageEntry *)calloc(32, sizeof(NacpLanguageEntry));
+        if (!entries) return false;
+
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        zs.next_in   = (Bytef *)(raw + 2);
+        zs.avail_in  = (uInt)comp_len;
+        zs.next_out  = (Bytef *)entries;
+        zs.avail_out = (uInt)(32 * sizeof(NacpLanguageEntry));
+
+        bool decomp_ok = false;
+        if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+            int irc = inflate(&zs, Z_FINISH);
+            if ((irc == Z_STREAM_END || irc == Z_OK) && zs.total_out >= sizeof(NacpLanguageEntry)) {
+                decomp_ok = true;
+            }
+            inflateEnd(&zs);
+        }
+
+        if (!decomp_ok) {
+            free(entries);
+            return false;
+        }
+
+        size_t entry_cnt = zs.total_out / sizeof(NacpLanguageEntry);
+        if (entry_cnt > 32) entry_cnt = 32;
+
+        size_t copy_cnt = (entry_cnt < 16) ? entry_cnt : 16;
+        memset(nacp->lang, 0, sizeof(nacp->lang));
+        memcpy(nacp->lang, entries, copy_cnt * sizeof(NacpLanguageEntry));
+
+        const NacpLanguageEntry *chosen = NULL;
+        NacpLanguageEntry *sys_lang = NULL;
+        if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &sys_lang)) && sys_lang && sys_lang->name[0]) {
+            chosen = sys_lang;
+        } else {
+            static const int pref_order[] = {
+                5, 6, 0, 1, 3, 4, 7, 8, 9, 10, 15, 2, 11, 12, 13, 14, 16, 17
+            };
+            for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
+                size_t idx = (size_t)pref_order[i];
+                if (idx < entry_cnt && entries[idx].name[0] != '\0') {
+                    chosen = &entries[idx];
+                    break;
+                }
+            }
+        }
+
+        bool ok = false;
+        if (chosen && chosen->name[0]) {
+            cleanUtf8Title(out_name, out_name_sz, chosen->name);
+            if (out_author && out_author_sz > 0 && chosen->author[0]) {
+                cleanUtf8Title(out_author, out_author_sz, chosen->author);
+            }
+            ok = (out_name[0] != '\0');
+        }
+        free(entries);
+        return ok;
+    }
+
+    NacpLanguageEntry *lang = NULL;
+    const NacpLanguageEntry *chosen = NULL;
+    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &lang)) && lang && lang->name[0]) {
+        chosen = lang;
+    } else {
+        static const int pref_order[] = { 14, 5, 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15 };
+        for (size_t i = 0; i < sizeof(pref_order) / sizeof(pref_order[0]); i++) {
+            int idx = pref_order[i];
+            if (nacp->lang[idx].name[0] != '\0') {
+                chosen = &nacp->lang[idx];
+                break;
+            }
+        }
+    }
+    if (!chosen || !chosen->name[0]) return false;
+    cleanUtf8Title(out_name, out_name_sz, chosen->name);
+    if (out_author && out_author_sz > 0 && chosen->author[0]) {
+        cleanUtf8Title(out_author, out_author_sz, chosen->author);
+    }
+    return (out_name[0] != '\0');
 }
 #endif
 
@@ -482,6 +586,245 @@ static uint64_t computeExactOnDiskFileSize(const VgcV2GameEntry *g) {
         return (uint64_t)st.st_size;
     }
     return g->size_bytes;
+}
+
+static bool parseHexTitleId16(const char *s, uint64_t *out_tid) {
+    if (!s || !out_tid) return false;
+    uint64_t val = 0;
+    for (int i = 0; i < 16; i++) {
+        int hv = hexCharVal(s[i]);
+        if (hv < 0) return false;
+        val = (val << 4) | (uint64_t)hv;
+    }
+    if (!isValidAppTitleId(val)) return false;
+    *out_tid = val & ~0xFFFULL;
+    return true;
+}
+
+static void trimInlineWhitespace(char *s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == '\r' || s[len - 1] == '\n' || s[len - 1] == ' ' || s[len - 1] == '\t')) {
+        s[--len] = '\0';
+    }
+    char *start = s;
+    while (*start == ' ' || *start == '\t') start++;
+    if (start != s) {
+        memmove(s, start, strlen(start) + 1);
+    }
+}
+
+/* Lee la base local versions_db.tsv en streaming (0 malloc, ~2 ms) y marca los juegos con actualizacion disponible */
+static void applyLocalVersionsDatabase(VgcV2Catalog *cat) {
+    if (!cat || cat->count <= 0) return;
+
+    uint64_t base_ids[VGC_V2_MAX_GAMES];
+    bool     any_tid = false;
+    for (int i = 0; i < cat->count; i++) {
+        VgcV2GameEntry *g = &cat->games[i];
+        g->latest_version[0]    = '\0';
+        g->latest_cnmt_ver      = 0;
+        g->has_available_update = false;
+        base_ids[i] = getBaseApplicationId(g);
+        if (base_ids[i] != 0) any_tid = true;
+    }
+    if (!any_tid) return;
+
+    const char *used_path = VGC_V2_VERSIONS_DB_PATH;
+    FILE *f = fopen(used_path, "rb");
+    if (!f) {
+        used_path = VGC_V2_VERSIONS_DB_ALT;
+        f = fopen(used_path, "rb");
+    }
+    if (!f) {
+        vgcLog("[XCI-APP-V2][VERDB] Base local versions_db.tsv no encontrada (sin aviso de actualizaciones).");
+        return;
+    }
+
+    char io_buf[4096];
+    setvbuf(f, io_buf, _IOFBF, sizeof(io_buf));
+
+    char line[384];
+    uint32_t matched_games = 0;
+    uint32_t outdated_games = 0;
+
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char *p = line;
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
+            p += 3;
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '#' || *p == '\r' || *p == '\n') continue;
+
+        uint64_t row_tid = 0;
+        if (!parseHexTitleId16(p, &row_tid)) continue;
+
+        bool any_match = false;
+        for (int i = 0; i < cat->count; i++) {
+            if (base_ids[i] == row_tid) {
+                any_match = true;
+                break;
+            }
+        }
+        if (!any_match) continue;
+
+        char *sep1 = strchr(p + 16, '|');
+        if (!sep1) continue;
+        char *col2 = sep1 + 1;
+        char *sep2 = strchr(col2, '|');
+        char *col3 = NULL;
+        if (sep2) {
+            *sep2 = '\0';
+            col3 = sep2 + 1;
+            char *sep3 = strchr(col3, '|');
+            if (sep3) *sep3 = '\0';
+        }
+
+        trimInlineWhitespace(col2);
+        if (col3) trimInlineWhitespace(col3);
+
+        uint32_t row_cnmt = 0;
+        const char *row_comm = "";
+        bool col2_is_commercial = (strchr(col2, '.') != NULL || col2[0] == 'v' || col2[0] == 'V');
+        if (col2_is_commercial) {
+            row_comm = col2;
+        } else {
+            row_cnmt = (uint32_t)strtoul(col2, NULL, 10);
+            if (col3 && col3[0] != '\0') {
+                row_comm = col3;
+            }
+        }
+
+        for (int i = 0; i < cat->count; i++) {
+            if (base_ids[i] != row_tid) continue;
+            VgcV2GameEntry *g = &cat->games[i];
+            matched_games++;
+            if (row_cnmt > g->latest_cnmt_ver) {
+                g->latest_cnmt_ver = row_cnmt;
+            }
+
+            const char *cur_ver = (g->update_version[0]) ? g->update_version
+                                : ((g->version[0]) ? g->version : "v1.0.0");
+
+            if (row_comm[0] != '\0') {
+                char norm_latest[32];
+                formatCleanVersionTag(norm_latest, sizeof(norm_latest), row_comm);
+                snprintf(g->latest_version, sizeof(g->latest_version), "%s", norm_latest);
+                g->has_available_update = (compareVersionTags(g->latest_version, cur_ver) > 0);
+            } else if (row_cnmt >= 0x10000u) {
+                bool cnmt_outdated = false;
+                if (g->current_cnmt_ver > 0 && g->current_cnmt_ver < row_cnmt) {
+                    cnmt_outdated = true;
+                } else if (!g->has_installed_update && compareVersionTags(cur_ver, "v1.0.0") == 0) {
+                    cnmt_outdated = true;
+                }
+                if (cnmt_outdated) {
+                    snprintf(g->latest_version, sizeof(g->latest_version),
+                             "Rev.%u", (unsigned)(row_cnmt >> 16));
+                    g->has_available_update = true;
+                }
+            }
+        }
+    }
+
+    fclose(f);
+
+    for (int i = 0; i < cat->count; i++) {
+        const VgcV2GameEntry *g = &cat->games[i];
+        if (g->has_available_update) {
+            outdated_games++;
+            vgcLog("[XCI-APP-V2][VERDB] ACTUALIZACION DISPONIBLE: '%s' tid=0x%016llX actual='%s' -> disponible='%s' (cnmt %u/%u)",
+                   g->title_name, (unsigned long long)base_ids[i],
+                   g->update_version[0] ? g->update_version : g->version,
+                   g->latest_version, (unsigned)g->current_cnmt_ver, (unsigned)g->latest_cnmt_ver);
+        }
+    }
+    vgcLog("[XCI-APP-V2][VERDB] Leida '%s': %u coincidencias, %u juegos con actualizacion pendiente.",
+           used_path, (unsigned)matched_games, (unsigned)outdated_games);
+}
+
+void vgcV2CheckVersionsDbBatch(VgcV2VersionQuery *items, size_t count) {
+    if (!items || count == 0) return;
+
+    bool any_tid = false;
+    for (size_t i = 0; i < count; i++) {
+        items[i].latest_version[0] = '\0';
+        items[i].has_available_update = false;
+        if (isValidAppTitleId(items[i].title_id)) any_tid = true;
+    }
+    if (!any_tid) return;
+
+    FILE *f = fopen(VGC_V2_VERSIONS_DB_PATH, "rb");
+    if (!f) f = fopen(VGC_V2_VERSIONS_DB_ALT, "rb");
+    if (!f) return;
+
+    char io_buf[4096];
+    setvbuf(f, io_buf, _IOFBF, sizeof(io_buf));
+
+    char line[384];
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char *p = line;
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
+            p += 3;
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '#' || *p == '\r' || *p == '\n') continue;
+
+        uint64_t row_tid = 0;
+        if (!parseHexTitleId16(p, &row_tid)) continue;
+
+        bool any_match = false;
+        for (size_t i = 0; i < count; i++) {
+            if ((items[i].title_id & ~0xFFFULL) == row_tid) {
+                any_match = true;
+                break;
+            }
+        }
+        if (!any_match) continue;
+
+        char *sep1 = strchr(p + 16, '|');
+        if (!sep1) continue;
+        char *col2 = sep1 + 1;
+        char *sep2 = strchr(col2, '|');
+        char *col3 = NULL;
+        if (sep2) {
+            *sep2 = '\0';
+            col3 = sep2 + 1;
+            char *sep3 = strchr(col3, '|');
+            if (sep3) *sep3 = '\0';
+        }
+
+        trimInlineWhitespace(col2);
+        if (col3) trimInlineWhitespace(col3);
+
+        uint32_t row_cnmt = 0;
+        const char *row_comm = "";
+        bool col2_is_commercial = (strchr(col2, '.') != NULL || col2[0] == 'v' || col2[0] == 'V');
+        if (col2_is_commercial) {
+            row_comm = col2;
+        } else {
+            row_cnmt = (uint32_t)strtoul(col2, NULL, 10);
+            if (col3 && col3[0] != '\0') row_comm = col3;
+        }
+
+        for (size_t i = 0; i < count; i++) {
+            if ((items[i].title_id & ~0xFFFULL) != row_tid) continue;
+            char cur_clean[32];
+            formatCleanVersionTag(cur_clean, sizeof(cur_clean),
+                                  items[i].current_version[0] ? items[i].current_version : "v1.0.0");
+            if (row_comm[0] != '\0') {
+                char norm_latest[32];
+                formatCleanVersionTag(norm_latest, sizeof(norm_latest), row_comm);
+                snprintf(items[i].latest_version, sizeof(items[i].latest_version), "%s", norm_latest);
+                items[i].has_available_update = (compareVersionTags(items[i].latest_version, cur_clean) > 0);
+            } else if (row_cnmt >= 0x10000u && compareVersionTags(cur_clean, "v1.0.0") == 0) {
+                snprintf(items[i].latest_version, sizeof(items[i].latest_version),
+                         "Rev.%u", (unsigned)(row_cnmt >> 16));
+                items[i].has_available_update = true;
+            }
+        }
+    }
+    fclose(f);
 }
 
 /* Enriquece cada juego del catalogo con su version de actualizacion efectiva, DLC y tamano total en disco */
@@ -738,6 +1081,10 @@ static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
                     }
                 }
 
+                if (best_patch_valid[gi]) {
+                    g->current_cnmt_ver = best_patch_ver[gi];
+                }
+
                 if (best_patch_valid[gi] && !got_patch_disp_ver[gi] && best_patch_ver[gi] >= 0x10000u) {
                     if (strcmp(g->update_version, "v1.0.0") == 0) {
                         snprintf(g->update_version, sizeof(g->update_version),
@@ -752,15 +1099,21 @@ static void enrichCatalogWithInstalledUpdatesAndDlc(VgcV2Catalog *cat) {
     }
 
     for (int gi = 0; gi < cat->count; gi++) {
+        if (best_patch_valid[gi] && cat->games[gi].current_cnmt_ver == 0) {
+            cat->games[gi].current_cnmt_ver = best_patch_ver[gi];
+        }
         const VgcV2GameEntry *g = &cat->games[gi];
-        vgcLog("[XCI-APP-V2][META] '%s' tid=0x%016llX base='%s' upd='%s' inst_upd=%d dlc=%d(%u)",
+        vgcLog("[XCI-APP-V2][META] '%s' tid=0x%016llX base='%s' upd='%s' cnmt=%u inst_upd=%d dlc=%d(%u)",
                g->title_name, (unsigned long long)base_ids[gi], g->version, g->update_version,
-               g->has_installed_update ? 1 : 0, g->has_dlc ? 1 : 0, (unsigned)g->dlc_count);
+               (unsigned)g->current_cnmt_ver, g->has_installed_update ? 1 : 0,
+               g->has_dlc ? 1 : 0, (unsigned)g->dlc_count);
     }
 
     if (R_SUCCEEDED(ns_rc))  nsExit();
     if (R_SUCCEEDED(ncm_rc)) ncmExit();
 #endif
+
+    applyLocalVersionsDatabase(cat);
 }
 
 static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEntry *g, bool force_refresh_cache) {
@@ -817,10 +1170,15 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEn
                         }
                     }
 
+                    bool garbled_cached_title = isLikelyGarbledCachedTitle(g->title_name);
+                    if (garbled_cached_title) {
+                        g->title_name[0] = '\0';
+                        g->has_real_nacp = false;
+                    }
                     free(cached);
                     fclose(cf);
-                    /* Si es un Super-XCI (2+ CNMT) cacheado antes de META_V3, re-escanear una sola vez todos los Control NCA para garantizar la version mas alta */
-                    if (!is_multi_content || has_meta_v3) {
+                    /* Si es un Super-XCI (2+ CNMT) cacheado antes de META_V3 o tiene titulo corrupto, re-escanear */
+                    if ((!is_multi_content || has_meta_v3) && !garbled_cached_title) {
                         return;
                     }
                 } else {
@@ -956,11 +1314,14 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEn
                                 snprintf(g->version, sizeof(g->version), "%s", cand_ver);
                                 have_best_ver = true;
                             }
-                            const NacpLanguageEntry *lang = selectBestNacpLanguage(nacp);
-                            if (lang && lang->name[0] && (!g->has_real_nacp || is_newer_ctrl)) {
-                                cleanUtf8Title(g->title_name, sizeof(g->title_name), lang->name);
-                                if (lang->author[0]) {
-                                    cleanUtf8Title(g->publisher, sizeof(g->publisher), lang->author);
+                            char nacp_name[256] = "";
+                            char nacp_author[128] = "";
+                            if (extractBestNacpTitle(nacp, nacp_name, sizeof(nacp_name),
+                                                     nacp_author, sizeof(nacp_author)) &&
+                                (!g->has_real_nacp || is_newer_ctrl)) {
+                                snprintf(g->title_name, sizeof(g->title_name), "%s", nacp_name);
+                                if (nacp_author[0]) {
+                                    snprintf(g->publisher, sizeof(g->publisher), "%s", nacp_author);
                                 }
                                 g->has_real_nacp = true;
                             }

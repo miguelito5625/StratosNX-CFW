@@ -113,6 +113,8 @@ private:
     void startInitialScans();
     void startXciScan(bool forceRefresh);
     void startInstalledRefresh();
+    void startStorageRefresh();
+    void updateLocalClock(bool requestRedrawOnChange);
     void applyCartridgeListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
     void rebuildFilteredInstalled();
     void syncMountedCartridgeState(bool focusIfMounted);
@@ -153,7 +155,6 @@ private:
     void closeOverlay();
     void updateOverlayInput();
     void drawOverlay(nxui::Renderer& r);
-    void drawRunningBadgeAndGuide(nxui::Renderer& r, int runningIdx);
     void drawBackground(nxui::Renderer& r);
     void drawToast(nxui::Renderer& r);
     void drawEmptyState(nxui::Renderer& r);
@@ -236,6 +237,7 @@ private:
     // Background async jobs
     std::future<void> m_xciScanJob;
     std::future<LoadedLists> m_listsJob;
+    std::future<cards::XciStorageSummary> m_storageJob;
     std::future<std::vector<cards::User>> m_usersJob;
     std::future<cards::XciMountResult> m_mountJob;
     std::future<std::string> m_ejectJob;
@@ -245,6 +247,11 @@ private:
     cards::XciMountResult m_mountResult{};
     bool m_ejectResultReady = false;
     std::string m_ejectStatus;
+
+    // Live header telemetry (clock + microSD/USB storage)
+    TopCategoryBar::ClockState m_clock{};
+    float m_clockTimer = 0.f;
+    cards::XciStorageSummary m_storageSummary{};
 
     // Overlay (Plus quick menu / confirmation dialog)
     bool m_overlayOpen = false;

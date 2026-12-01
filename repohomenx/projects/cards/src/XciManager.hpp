@@ -22,12 +22,16 @@ struct XciStorageSummary {
     bool sdHasSpace = false;
     std::uint64_t sdFreeBytes = 0;
     std::uint64_t sdTotalBytes = 0;
+    std::uint64_t sdUsedBytes = 0;
+    float sdUsedRatio = 0.f;
 
     bool usbConnected = false;
     bool usbHasSpace = false;
     bool usbFat32Only = false;
     std::uint64_t usbFreeBytes = 0;
     std::uint64_t usbTotalBytes = 0;
+    std::uint64_t usbUsedBytes = 0;
+    float usbUsedRatio = 0.f;
     std::string fat32DeviceName;
 
     int sdCount = 0;

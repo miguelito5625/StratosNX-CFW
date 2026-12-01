@@ -42,6 +42,9 @@ public:
 
     // Hit-test for touch taps: returns item index (or -1).
     int hitTest(float x, float y, int itemCount, float scroll, ArtStyle style) const;
+
+    // Hit-test for minimalist left/right arrows: returns -1 (left), +1 (right), or 0 (none).
+    int hitTestArrow(float x, float y) const;
 };
 
 } // namespace xciflow
