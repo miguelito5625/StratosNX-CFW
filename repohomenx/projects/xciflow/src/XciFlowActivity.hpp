@@ -9,14 +9,15 @@
 #include "XciManager.hpp"
 
 #include <nxui/Activity.hpp>
+#include <nxui/Theme.hpp>
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Renderer.hpp>
 #include <nxui/core/Texture.hpp>
 #include <nxui/core/Types.hpp>
 
-#ifdef SWITCHU_MENU
 #include "launcher/AppletLauncher.hpp"
-#endif
+#include "settings/SettingsScreen.hpp"
+#include "widgets/OverlayDialog.hpp"
 
 #include <array>
 #include <atomic>
@@ -51,7 +52,7 @@ public:
     void onRender(nxui::Renderer& r) override;
     bool wantsFullRate() const override;
     bool supportsDeepIdle() const override { return true; }
-    nxui::Widget* focusRoot() override { return nullptr; }
+    nxui::Widget* focusRoot() override;
 
 private:
     enum class FlowState {
@@ -160,6 +161,9 @@ private:
 
     // Quick menu (+) & confirmation overlay
     void openQuickMenu();
+    void ensureConsoleSettings();
+    void openConsoleSettings();
+    void launchControllerSync();
     void openConfirmClose(std::uint64_t runningTid, const std::string& nextName,
                           std::function<void()> onClosed);
     void openConfirmCloseOnly(std::uint64_t runningTid, const std::string& appName);
@@ -210,9 +214,13 @@ private:
     nxui::Font m_subFont;
     nxui::Font m_menuFont;
 
-#ifdef SWITCHU_MENU
     AppletLauncher m_launcher;
-#endif
+
+    // Console settings overlay (lazy-initialized on demand)
+    nxui::Theme m_settingsTheme = nxui::Theme::dark();
+    std::shared_ptr<SettingsScreen> m_settings;
+    std::shared_ptr<OverlayDialog> m_dialog;
+    bool m_i18nReady = false;
 
     // Category state
     Category m_category = Category::Cartridges;

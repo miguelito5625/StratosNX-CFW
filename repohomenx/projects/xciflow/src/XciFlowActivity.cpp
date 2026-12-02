@@ -4,7 +4,9 @@
 
 #include <nxui/Application.hpp>
 #include <nxui/core/GpuDevice.hpp>
+#include <nxui/core/I18n.hpp>
 #include <nxui/core/Input.hpp>
+#include "bluetooth/BluetoothManager.hpp"
 #include <switchu/control_cache.hpp>
 
 #ifdef SWITCHU_MENU
@@ -275,6 +277,10 @@ bool XciFlowActivity::onCreate() {
 
 void XciFlowActivity::onDestroy() {
     saveViewState();
+    m_dialog.reset();
+    m_settings.reset();
+    if (bluetooth::IsDiscovering()) bluetooth::StopDiscovery();
+    bluetooth::Finalize();
     m_slotParticles.clear();
     m_artCache.stop();
 
@@ -407,8 +413,15 @@ void XciFlowActivity::stepInsertTween(float dt) {
     }
 }
 
+nxui::Widget* XciFlowActivity::focusRoot() {
+    if (m_dialog && m_dialog->isActive()) return m_dialog.get();
+    if (m_settings && m_settings->isActive()) return m_settings.get();
+    return nullptr;
+}
+
 bool XciFlowActivity::wantsFullRate() const {
     if (m_asleep) return false;
+    if ((m_dialog && m_dialog->isActive()) || (m_settings && m_settings->isActive())) return true;
     if (m_introAlpha < 0.99f) return true;
     if (isBusy()) return true;
     if (m_actionCooldown > 0.f) return true;
@@ -1445,6 +1458,16 @@ void XciFlowActivity::openQuickMenu() {
         }, false});
     }
 
+    m_overlayItems.push_back({"Ajustes de la consola", [this]() {
+        closeOverlay();
+        openConsoleSettings();
+    }, false});
+
+    m_overlayItems.push_back({"Sincronizar controles", [this]() {
+        closeOverlay();
+        launchControllerSync();
+    }, false});
+
     m_overlayItems.push_back({"Cambiar tema a CardsNX", [this]() {
         saveFrontendAndPromptReboot("cards", "CardsNX");
     }, false});
@@ -1476,6 +1499,193 @@ void XciFlowActivity::openQuickMenu() {
 
     m_overlaySel = 0;
     m_overlayOpen = true;
+    m_audio.play("open_modal");
+    app().requestRedraw();
+}
+
+void XciFlowActivity::launchControllerSync() {
+    saveViewState();
+    cards::flushWrites();
+#ifdef SWITCHU_MENU
+    m_launcher.launchControllerPairing();
+#else
+    m_audio.pause();
+    m_launcher.launchControllerPairing();
+    m_audio.resume();
+    app().requestRedraw();
+#endif
+}
+
+void XciFlowActivity::ensureConsoleSettings() {
+    if (!m_i18nReady) {
+        std::error_code ec;
+        const std::string i18nDir = std::filesystem::exists("sdmc:/switch/SwitchU/i18n", ec)
+            ? std::string("sdmc:/switch/SwitchU/i18n")
+            : std::string("romfs:/i18n");
+        nxui::I18n::instance().initialize(i18nDir, "en-US");
+        m_i18nReady = true;
+    }
+
+    if (!m_dialog) {
+        m_dialog = std::make_shared<OverlayDialog>();
+        m_dialog->setFont(&m_menuFont);
+        m_dialog->setSmallFont(&m_subFont);
+        m_dialog->setTheme(&m_settingsTheme);
+        m_dialog->onNavigateSfx([this]() { m_audio.play("navigation"); });
+        m_dialog->onActivateSfx([this]() { m_audio.play("select"); });
+        m_dialog->onCloseSfx([this]() { m_audio.play("hide_modal"); });
+    }
+
+    if (m_settings) return;
+
+    m_settings = std::make_shared<SettingsScreen>();
+    m_settings->setFont(&m_menuFont);
+    m_settings->setSmallFont(&m_subFont);
+    m_settings->setTheme(&m_settingsTheme);
+    m_settings->setUiLanguageOverride("auto");
+    m_settings->setClockUse12HourState(true);
+
+    m_settings->onNavigateSfx([this]() { m_audio.play("navigation"); });
+    m_settings->onActivateSfx([this]() { m_audio.play("select"); });
+    m_settings->onCloseSfx([this]() { m_audio.play("hide_modal"); });
+    m_settings->onToggleSfx([this](bool on) { m_audio.play(on ? "select" : "back"); });
+    m_settings->onSliderSfx([this](bool) { m_audio.play("navigation"); });
+    m_settings->onClosed([this]() { app().requestRedraw(); });
+
+    m_settings->onUiLanguageChange([this](const std::string& tag) {
+        if (tag.empty() || tag == "auto") {
+            nxui::I18n::instance().setLanguageAuto();
+        } else {
+            nxui::I18n::instance().setLanguage(tag);
+        }
+        if (m_settings) {
+            m_settings->setUiLanguageOverride(tag.empty() ? "auto" : tag);
+            m_settings->refreshTranslations();
+        }
+        app().requestRedraw();
+    });
+
+    m_settings->onNetConnect([this]() {
+        if (m_settings) m_settings->hide();
+        saveViewState();
+        cards::flushWrites();
+        m_launcher.launchNetConnect();
+    });
+
+    m_settings->onControllerPairing([this]() {
+        if (m_settings) m_settings->hide();
+        launchControllerSync();
+    });
+
+    m_settings->onControllerRemapping([this]() {
+        if (m_settings) m_settings->hide();
+        saveViewState();
+        cards::flushWrites();
+#ifdef SWITCHU_MENU
+        m_launcher.launchControllerRemapping();
+#else
+        m_audio.pause();
+        m_launcher.launchControllerRemapping();
+        m_audio.resume();
+        app().requestRedraw();
+#endif
+    });
+
+    m_settings->onFindControllers([this]() {
+        m_launcher.findControllers();
+    });
+
+    m_settings->onRescanApps([this]() {
+        startXciScan(true);
+        startInstalledRefresh();
+        showToast("Escaneando cartuchos y apps...");
+    });
+
+#ifdef SWITCHU_MENU
+    m_settings->onSleepRequest([this]() {
+        if (m_settings) m_settings->hide();
+        m_launcher.enterSleep();
+    });
+    m_settings->onShutdownRequest([this]() {
+        if (m_settings) m_settings->hide();
+        m_launcher.shutdown();
+    });
+    m_settings->onRebootRequest([this]() {
+        if (m_settings) m_settings->hide();
+        m_launcher.reboot();
+    });
+#endif
+
+    m_settings->onDialogRequest([this](const std::string& title,
+                                       const std::string& msg,
+                                       std::vector<SettingsScreen::DialogButtonDef> buttons) {
+        if (!m_dialog) return;
+        std::vector<OverlayDialog::ButtonDef> dlgButtons;
+        dlgButtons.reserve(buttons.size());
+        for (const auto& b : buttons) {
+            auto cb = b.onPress;
+            dlgButtons.push_back({b.label, [this, cb]() {
+                m_audio.play("select");
+                if (m_dialog) m_dialog->hide();
+                if (cb) cb();
+                if (m_settings && m_settings->isActive()) {
+                    focusManager().setFocus(m_settings.get());
+                }
+            }, true});
+        }
+        m_dialog->show(title, msg, std::move(dlgButtons), 0, [this]() {
+            if (m_settings && m_settings->isActive()) {
+                focusManager().setFocus(m_settings.get());
+            }
+        });
+        focusManager().setFocus(m_dialog.get());
+        app().requestRedraw();
+    });
+
+    m_settings->onDateTimeEditorRequest(
+        [this](const TabbedOverlayScreen::DateTimeEditorValue& initial,
+               TabbedOverlayScreen::DateTimeCommitCb onCommit) {
+            if (!m_dialog) return;
+            OverlayDialog::DateTimeValue dialogValue;
+            dialogValue.year   = initial.year;
+            dialogValue.month  = initial.month;
+            dialogValue.day    = initial.day;
+            dialogValue.hour   = initial.hour;
+            dialogValue.minute = initial.minute;
+            m_dialog->showDateTimeEditor(
+                dialogValue,
+                [this, onCommit = std::move(onCommit)](const OverlayDialog::DateTimeValue& value) mutable {
+                    TabbedOverlayScreen::DateTimeEditorValue committed;
+                    committed.year   = value.year;
+                    committed.month  = value.month;
+                    committed.day    = value.day;
+                    committed.hour   = value.hour;
+                    committed.minute = value.minute;
+                    const bool saved = !onCommit || onCommit(committed);
+                    if (saved) {
+                        updateLocalClock(true);
+                        if (m_settings && m_settings->isActive()) {
+                            focusManager().setFocus(m_settings.get());
+                        }
+                    }
+                    return saved;
+                },
+                [this]() {
+                    if (m_settings && m_settings->isActive()) {
+                        focusManager().setFocus(m_settings.get());
+                    }
+                });
+            focusManager().setFocus(m_dialog.get());
+            app().requestRedraw();
+        });
+}
+
+void XciFlowActivity::openConsoleSettings() {
+    ensureConsoleSettings();
+    if (!m_settings) return;
+    clearTransientInputState();
+    m_settings->show();
+    focusManager().setFocus(m_settings.get());
     m_audio.play("open_modal");
     app().requestRedraw();
 }
@@ -1633,7 +1843,7 @@ void XciFlowActivity::updateOverlayInput() {
         const float tx = in.touchX();
         const float ty = in.touchY();
         const float boxW = 540.f;
-        const float rowH = 54.f;
+        const float rowH = std::min(54.f, 560.f / static_cast<float>(std::max(1, n)));
         const float boxH = 84.f + n * rowH + 16.f;
         const float boxX = (1280.f - boxW) * 0.5f;
         const float boxY = (720.f - boxH) * 0.5f;
@@ -1652,6 +1862,16 @@ void XciFlowActivity::updateOverlayInput() {
 }
 
 void XciFlowActivity::handleHomeButton() {
+    if (m_dialog && m_dialog->isActive()) {
+        m_dialog->hide();
+        app().requestRedraw();
+        return;
+    }
+    if (m_settings && m_settings->isActive()) {
+        m_settings->hide();
+        app().requestRedraw();
+        return;
+    }
     if (m_userPickerOpen) {
         closeUserPicker();
         return;
@@ -1715,6 +1935,7 @@ void XciFlowActivity::pumpDaemon() {
                 break;
             case M::SleepSequence:
                 m_asleep = true;
+                if (bluetooth::IsDiscovering()) bluetooth::StopDiscovery();
                 m_audio.pause();
                 break;
             case M::WakeUp:
@@ -2141,9 +2362,25 @@ void XciFlowActivity::onUpdate(float dt) {
     m_glowCurrent.b += (m_glowTarget.b - m_glowCurrent.b) * gk;
     m_glowCurrent.a += (m_glowTarget.a - m_glowCurrent.a) * gk;
 
-    // 5. Handle inputs (user picker -> overlay -> main carousel)
+    // 5. Handle inputs (dialog -> console settings -> user picker -> overlay -> main carousel)
+    if (m_settings && m_settings->isActive()) {
+        m_settings->update(clampedDt);
+    }
+    if (m_dialog && m_dialog->isActive()) {
+        m_dialog->update(clampedDt);
+    }
+
     auto& in = app().input();
     in.mergeRightStick();
+
+    if (m_dialog && m_dialog->isActive()) {
+        m_dialog->handleTouch(in);
+        return;
+    }
+    if (m_settings && m_settings->isActive()) {
+        m_settings->handleTouch(in);
+        return;
+    }
 
     if (m_userPickerOpen) {
         updateUserPickerInput();
@@ -2502,7 +2739,7 @@ void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
 
     const int n = static_cast<int>(m_overlayItems.size());
     const float boxW = 540.f;
-    const float rowH = 54.f;
+    const float rowH = std::min(54.f, 560.f / static_cast<float>(std::max(1, n)));
     const float boxH = 84.f + n * rowH + 16.f;
     const float boxX = (1280.f - boxW) * 0.5f;
     const float boxY = (720.f - boxH) * 0.5f;
@@ -2646,6 +2883,12 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     drawToast(r);
     drawOverlay(r);
     drawUserPicker(r);
+    if (m_settings && m_settings->isActive()) {
+        m_settings->render(r);
+    }
+    if (m_dialog && m_dialog->isActive()) {
+        m_dialog->render(r);
+    }
 }
 
 } // namespace xciflow
