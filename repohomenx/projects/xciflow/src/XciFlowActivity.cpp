@@ -3,6 +3,7 @@
 #include "Settings.hpp"
 
 #include <nxui/Application.hpp>
+#include <nxui/core/Animation.hpp>
 #include <nxui/core/GpuDevice.hpp>
 #include <nxui/core/I18n.hpp>
 #include <nxui/core/Input.hpp>
@@ -2363,6 +2364,7 @@ void XciFlowActivity::onUpdate(float dt) {
     m_glowCurrent.a += (m_glowTarget.a - m_glowCurrent.a) * gk;
 
     // 5. Handle inputs (dialog -> console settings -> user picker -> overlay -> main carousel)
+    nxui::AnimationManager::instance().update(clampedDt);
     if (m_settings && m_settings->isActive()) {
         m_settings->update(clampedDt);
     }
