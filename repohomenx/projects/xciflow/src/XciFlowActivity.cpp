@@ -198,7 +198,31 @@ bool XciFlowActivity::onCreate() {
     // Instant cached lists for frame 0 (no synchronous SD/USB scan on the UI thread)
     m_xci.init();
     m_lists[0] = m_xci.loadQuickList(cards::XciFilter::All);
-    m_storageSummary = m_xci.summary();
+
+    cards::XciStorageSummary cachedStorage{};
+    bool cachedUsbValid = false;
+    std::uint32_t cachedUsbGen = 0;
+    const bool hasStorageCache = m_xci.loadQuickStorageCache(cachedStorage, cachedUsbValid, cachedUsbGen);
+
+    bool curUsbValid = false;
+    std::uint32_t curUsbGen = 0;
+    cards::XciManager::peekUsbStateHeader(curUsbValid, curUsbGen);
+    const bool usbUnchanged = hasStorageCache &&
+                              (curUsbValid == cachedUsbValid) &&
+                              (!curUsbValid || curUsbGen == cachedUsbGen);
+
+    if (usbUnchanged) {
+        m_storageSummary = cachedStorage;
+        m_xci.seedQuickUsbState(curUsbValid, curUsbGen, cachedStorage);
+        m_hasUsbBaseline = true;
+        // Returning to HOME with a running cartridge/app: skip full USB rescan when
+        // vgc_usb_state.bin generation has not changed (zero USB I/O, zero freeze).
+        m_skipAutoXciScan = (!m_atBoot && !m_lists[0].empty());
+    } else {
+        m_storageSummary = m_xci.summary();
+        m_skipAutoXciScan = false;
+    }
+
     updateLocalClock(false);
     updateSystemStatus(false);
     startStorageRefresh();
@@ -208,6 +232,9 @@ bool XciFlowActivity::onCreate() {
         m_rawInstalledGames = std::move(cachedGames);
         m_lists[2] = filterAppletNroApps(cachedHb);
         rebuildFilteredInstalled();
+        if (!m_atBoot && !m_rawInstalledGames.empty()) {
+            m_skipAutoInstalledRefresh = true;
+        }
     }
 
     // Restore last viewed tab & selection, then sync if a virtual cartridge is mounted
@@ -239,9 +266,9 @@ bool XciFlowActivity::onCreate() {
 
 #ifdef SWITCHU_MENU
     const float ms = static_cast<float>(armTicksToNs(armGetSystemTick() - tStart)) / 1e6f;
-    DebugLog::log("[xciflow] onCreate ready in %.1f ms (atBoot=%d xci_quick=%zu apps=%zu nro=%zu glow=%d)",
+    DebugLog::log("[xciflow] onCreate ready in %.1f ms (atBoot=%d xci_quick=%zu apps=%zu nro=%zu skip_xci=%d skip_apps=%d)",
                   ms, m_atBoot ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size(),
-                  m_ambientGlowTex.valid() ? 1 : 0);
+                  m_skipAutoXciScan ? 1 : 0, m_skipAutoInstalledRefresh ? 1 : 0);
 #endif
     return true;
 }
@@ -410,8 +437,12 @@ const cards::Game* XciFlowActivity::focusedItem() const {
 }
 
 void XciFlowActivity::startInitialScans() {
-    startXciScan(false);
-    startInstalledRefresh();
+    if (!m_skipAutoXciScan) {
+        startXciScan(false);
+    }
+    if (!m_skipAutoInstalledRefresh) {
+        startInstalledRefresh();
+    }
 }
 
 void XciFlowActivity::startXciScan(bool forceRefresh) {
@@ -438,10 +469,12 @@ void XciFlowActivity::startInstalledRefresh() {
 
 void XciFlowActivity::startStorageRefresh() {
     if (m_storageJob.valid() || m_xciScanJob.valid()) return;
-    m_storageJob = std::async(std::launch::async, [this]() {
+    const cards::XciStorageSummary base = m_storageSummary;
+    m_storageJob = std::async(std::launch::async, [base]() {
         pinWorkerCore();
-        m_xci.refreshStorageStats();
-        return m_xci.summary();
+        cards::XciStorageSummary next = base;
+        cards::XciManager::refreshSdStorageOnly(next);
+        return next;
     });
 }
 
@@ -1734,7 +1767,13 @@ void XciFlowActivity::onUpdate(float dt) {
     // 1. Poll background jobs
     if (m_storageJob.valid() &&
         m_storageJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        m_storageSummary = m_storageJob.get();
+        const cards::XciStorageSummary sdOnly = m_storageJob.get();
+        m_storageSummary.sdConnected  = sdOnly.sdConnected;
+        m_storageSummary.sdHasSpace   = sdOnly.sdHasSpace;
+        m_storageSummary.sdFreeBytes  = sdOnly.sdFreeBytes;
+        m_storageSummary.sdTotalBytes = sdOnly.sdTotalBytes;
+        m_storageSummary.sdUsedBytes  = sdOnly.sdUsedBytes;
+        m_storageSummary.sdUsedRatio  = sdOnly.sdUsedRatio;
         app().requestRedraw();
     }
 

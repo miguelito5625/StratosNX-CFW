@@ -192,6 +192,8 @@ private:
     bool m_menuReadySent = false;
     bool m_audioStarted = false;
     bool m_initialScansStarted = false;
+    bool m_skipAutoXciScan = false;
+    bool m_skipAutoInstalledRefresh = false;
 
     // UI modules & fonts
     TopCategoryBar m_topBar;

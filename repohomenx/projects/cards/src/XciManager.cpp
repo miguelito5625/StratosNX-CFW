@@ -13,11 +13,13 @@
 #include <fstream>
 #include <memory>
 #include <strings.h>
+#include <sys/statvfs.h>
 
 namespace cards {
 namespace {
 
-constexpr const char* kQuickListPath = "sdmc:/config/CardsNX/xci_list.json";
+constexpr const char* kQuickListPath    = "sdmc:/config/CardsNX/xci_list.json";
+constexpr const char* kStorageCachePath = "sdmc:/config/CardsNX/xci_storage_cache.json";
 
 struct ProgressTrampoline {
     const XciManager::ProgressCb* cb = nullptr;
@@ -159,6 +161,7 @@ std::vector<Game> XciManager::loadQuickList(XciFilter filter) const {
 
 void XciManager::saveQuickList() const {
     nlohmann::json arr = nlohmann::json::array();
+    nlohmann::json meta;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         for (int i = 0; i < m_catalog.count; ++i) {
@@ -187,8 +190,154 @@ void XciManager::saveQuickList() const {
                 {"hasDlc", g.xciHasDlc},
             });
         }
+
+        const bool usbConn = vgcV2CanAccessUsb(&m_catalog);
+        meta = {
+            {"usbStateValid", m_catalog.usb_state_valid},
+            {"usbGen", m_catalog.last_usb_gen},
+            {"sdConnected", m_catalog.sd_storage.connected},
+            {"sdHasSpace", m_catalog.sd_storage.has_space_info},
+            {"sdFreeBytes", m_catalog.sd_storage.free_bytes},
+            {"sdTotalBytes", m_catalog.sd_storage.total_bytes},
+            {"sdUsedBytes", m_catalog.sd_storage.used_bytes},
+            {"sdUsedRatio", m_catalog.sd_storage.used_ratio},
+            {"usbConnected", usbConn},
+            {"usbHasSpace", m_catalog.usb_storage.has_space_info},
+            {"usbFreeBytes", m_catalog.usb_storage.free_bytes},
+            {"usbTotalBytes", m_catalog.usb_storage.total_bytes},
+            {"usbUsedBytes", m_catalog.usb_storage.used_bytes},
+            {"usbUsedRatio", m_catalog.usb_storage.used_ratio},
+            {"usbFat32Only", m_catalog.usb_state_valid && m_catalog.usb_state.has_fat32_usb && !m_catalog.usb_state.has_usable_usb},
+            {"fat32DeviceName", std::string(m_catalog.usb_state.fat32_device_name)},
+            {"sdCount", m_catalog.sd_count},
+            {"usbCount", m_catalog.usb_count},
+            {"totalCount", m_catalog.count},
+        };
     }
     writeLater(kQuickListPath, arr.dump());
+    writeLater(kStorageCachePath, meta.dump());
+}
+
+bool XciManager::peekUsbStateHeader(bool& outFileExists, std::uint32_t& outGen) {
+    outFileExists = false;
+    outGen = 0;
+    FILE* f = std::fopen(VGC_USB_STATE_PATH, "rb");
+    if (!f) return true;
+    struct {
+        std::uint32_t magic;
+        std::uint32_t version;
+        std::uint32_t generation;
+    } hdr{};
+    const std::size_t n = std::fread(&hdr, 1, sizeof(hdr), f);
+    std::fclose(f);
+    if (n == sizeof(hdr) && hdr.magic == VGC_USB_STATE_MAGIC && hdr.version == VGC_USB_STATE_VERSION) {
+        outFileExists = true;
+        outGen = hdr.generation;
+    }
+    return true;
+}
+
+bool XciManager::loadQuickStorageCache(XciStorageSummary& outSummary, bool& outUsbValid, std::uint32_t& outUsbGen) const {
+    outSummary = {};
+    outUsbValid = false;
+    outUsbGen = 0;
+    try {
+        std::ifstream in(kStorageCachePath);
+        if (!in) return false;
+        const auto j = nlohmann::json::parse(in, nullptr, false);
+        if (!j.is_object()) return false;
+
+        outUsbValid = j.value("usbStateValid", false);
+        outUsbGen = j.value("usbGen", std::uint32_t{0});
+
+        outSummary.sdConnected = j.value("sdConnected", true);
+        outSummary.sdHasSpace = j.value("sdHasSpace", false);
+        outSummary.sdFreeBytes = j.value("sdFreeBytes", std::uint64_t{0});
+        outSummary.sdTotalBytes = j.value("sdTotalBytes", std::uint64_t{0});
+        outSummary.sdUsedBytes = j.value("sdUsedBytes", std::uint64_t{0});
+        outSummary.sdUsedRatio = j.value("sdUsedRatio", 0.f);
+
+        outSummary.usbConnected = j.value("usbConnected", false);
+        outSummary.usbHasSpace = j.value("usbHasSpace", false);
+        outSummary.usbFreeBytes = j.value("usbFreeBytes", std::uint64_t{0});
+        outSummary.usbTotalBytes = j.value("usbTotalBytes", std::uint64_t{0});
+        outSummary.usbUsedBytes = j.value("usbUsedBytes", std::uint64_t{0});
+        outSummary.usbUsedRatio = j.value("usbUsedRatio", 0.f);
+        outSummary.usbFat32Only = j.value("usbFat32Only", false);
+        outSummary.fat32DeviceName = j.value("fat32DeviceName", std::string());
+
+        outSummary.sdCount = j.value("sdCount", 0);
+        outSummary.usbCount = j.value("usbCount", 0);
+        outSummary.totalCount = j.value("totalCount", 0);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void XciManager::seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const XciStorageSummary& cachedSummary) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    m_catalog.usb_state_valid = usbValid;
+    m_catalog.last_usb_gen = usbGen;
+    m_catalog.sd_storage.connected = cachedSummary.sdConnected;
+    m_catalog.sd_storage.has_space_info = cachedSummary.sdHasSpace;
+    m_catalog.sd_storage.total_bytes = cachedSummary.sdTotalBytes;
+    m_catalog.sd_storage.free_bytes = cachedSummary.sdFreeBytes;
+    m_catalog.sd_storage.used_bytes = cachedSummary.sdUsedBytes;
+    m_catalog.sd_storage.used_ratio = cachedSummary.sdUsedRatio;
+    m_catalog.usb_storage.connected = cachedSummary.usbConnected;
+    m_catalog.usb_storage.has_space_info = cachedSummary.usbHasSpace;
+    m_catalog.usb_storage.total_bytes = cachedSummary.usbTotalBytes;
+    m_catalog.usb_storage.free_bytes = cachedSummary.usbFreeBytes;
+    m_catalog.usb_storage.used_bytes = cachedSummary.usbUsedBytes;
+    m_catalog.usb_storage.used_ratio = cachedSummary.usbUsedRatio;
+    m_scanned = true;
+    m_lastUsbValid.store(usbValid, std::memory_order_release);
+    m_lastUsbGen.store(usbGen, std::memory_order_release);
+}
+
+void XciManager::refreshSdStorageOnly(XciStorageSummary& ioSummary) {
+    std::uint64_t sdTotal = 0;
+    std::uint64_t sdFree = 0;
+    bool sdOk = false;
+
+    struct statvfs stv{};
+    if (statvfs("sdmc:/", &stv) == 0) {
+        const std::uint64_t blkSz = (stv.f_frsize > 0) ? static_cast<std::uint64_t>(stv.f_frsize)
+                                                       : static_cast<std::uint64_t>(stv.f_bsize);
+        const std::uint64_t blocks = static_cast<std::uint64_t>(stv.f_blocks);
+        const std::uint64_t freeBlk = (stv.f_bavail > 0) ? static_cast<std::uint64_t>(stv.f_bavail)
+                                                         : static_cast<std::uint64_t>(stv.f_bfree);
+        if (blkSz > 0 && blocks > 0) {
+            sdTotal = blocks * blkSz;
+            sdFree = (freeBlk <= blocks) ? (freeBlk * blkSz) : sdTotal;
+            sdOk = true;
+        }
+    }
+#ifdef __SWITCH__
+    if (!sdOk) {
+        if (FsFileSystem* sdFs = fsdevGetDeviceFileSystem("sdmc")) {
+            s64 tSz = 0, fSz = 0;
+            if (R_SUCCEEDED(fsFsGetTotalSpace(sdFs, "/", &tSz)) &&
+                R_SUCCEEDED(fsFsGetFreeSpace(sdFs, "/", &fSz)) && tSz > 0) {
+                sdTotal = static_cast<std::uint64_t>(tSz);
+                sdFree = (fSz > 0 && static_cast<std::uint64_t>(fSz) <= sdTotal)
+                    ? static_cast<std::uint64_t>(fSz) : 0ULL;
+                sdOk = true;
+            }
+        }
+    }
+#endif
+    ioSummary.sdConnected = true;
+    if (sdOk && sdTotal > 0) {
+        const std::uint64_t sdUsed = (sdFree <= sdTotal) ? (sdTotal - sdFree) : 0ULL;
+        ioSummary.sdHasSpace = true;
+        ioSummary.sdTotalBytes = sdTotal;
+        ioSummary.sdFreeBytes = sdFree;
+        ioSummary.sdUsedBytes = sdUsed;
+        ioSummary.sdUsedRatio = std::clamp(
+            static_cast<float>(static_cast<double>(sdUsed) / static_cast<double>(sdTotal)), 0.f, 1.f);
+    }
 }
 
 void XciManager::rescan(bool forceRefreshCache, const ProgressCb& cb) {
@@ -203,6 +352,8 @@ void XciManager::rescan(bool forceRefreshCache, const ProgressCb& cb) {
         vgcV2CatalogRescan(&m_catalog, forceRefreshCache, cb ? &ProgressTrampoline::invoke : nullptr, &tramp);
         refreshMountedStateLocked();
         m_scanned = true;
+        m_lastUsbValid.store(m_catalog.usb_state_valid, std::memory_order_release);
+        m_lastUsbGen.store(m_catalog.last_usb_gen, std::memory_order_release);
         vgcLog("[CardsNX-XCI] Catalogo listo: %d XCI (%d microSD, %d USB, usb_ok=%d).",
                m_catalog.count, m_catalog.sd_count, m_catalog.usb_count,
                vgcV2CanAccessUsb(&m_catalog) ? 1 : 0);
@@ -211,6 +362,15 @@ void XciManager::rescan(bool forceRefreshCache, const ProgressCb& cb) {
 }
 
 bool XciManager::pollUsbHotplug(const ProgressCb& cb) {
+    // Fast lock-free 12-byte microSD header check so normal polling never contends on m_mutex or USB.
+    bool curValid = false;
+    std::uint32_t curGen = 0;
+    peekUsbStateHeader(curValid, curGen);
+    if (curValid == m_lastUsbValid.load(std::memory_order_acquire) &&
+        (!curValid || curGen == m_lastUsbGen.load(std::memory_order_acquire))) {
+        return false;
+    }
+
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -218,7 +378,11 @@ bool XciManager::pollUsbHotplug(const ProgressCb& cb) {
         int dummySel = 0;
         ProgressTrampoline tramp{cb ? &cb : nullptr};
         changed = vgcV2CatalogPollUsbHotplug(&m_catalog, &dummySel, cb ? &ProgressTrampoline::invoke : nullptr, &tramp);
-        if (changed) refreshMountedStateLocked();
+        if (changed) {
+            refreshMountedStateLocked();
+            m_lastUsbValid.store(m_catalog.usb_state_valid, std::memory_order_release);
+            m_lastUsbGen.store(m_catalog.last_usb_gen, std::memory_order_release);
+        }
     }
     if (changed) saveQuickList();
     return changed;
@@ -300,7 +464,10 @@ std::uint64_t XciManager::mountedTitleId() const {
 }
 
 bool XciManager::copyCoverRgba(const std::string& xciPath, std::vector<std::uint8_t>& outRgba, int& outW, int& outH) const {
-    std::lock_guard<std::mutex> lk(m_mutex);
+    // Non-blocking lock: if a background USB/SD rescan holds m_mutex, return false immediately
+    // so CartridgeArtCache falls back to instant local control_cache/<TitleID>.jpg covers.
+    std::unique_lock<std::mutex> lk(m_mutex, std::try_to_lock);
+    if (!lk.owns_lock()) return false;
     const int idx = findIndexLocked(xciPath);
     if (idx < 0) return false;
     const VgcV2GameEntry& e = m_catalog.games[idx];

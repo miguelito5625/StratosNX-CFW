@@ -3,6 +3,7 @@
 #include "Library.hpp"
 #include "vgc/vgc_v2_data.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -66,6 +67,12 @@ public:
     std::vector<Game> loadQuickList(XciFilter filter) const;
     void saveQuickList() const;
 
+    // Fast microSD-only helpers (ZERO USB I/O) to avoid freezing HOME return when a game is running.
+    static bool peekUsbStateHeader(bool& outFileExists, std::uint32_t& outGen);
+    bool loadQuickStorageCache(XciStorageSummary& outSummary, bool& outUsbValid, std::uint32_t& outUsbGen) const;
+    void seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const XciStorageSummary& cachedSummary);
+    static void refreshSdStorageOnly(XciStorageSummary& ioSummary);
+
     // Full SD (/games, /xci, /) + USB (vgc_usb_state.bin) scan. Safe on worker thread.
     void rescan(bool forceRefreshCache, const ProgressCb& cb = {});
 
@@ -115,6 +122,8 @@ private:
     VgcV2Catalog m_catalog{};
     bool m_initialized = false;
     bool m_scanned = false;
+    std::atomic<bool> m_lastUsbValid{false};
+    std::atomic<std::uint32_t> m_lastUsbGen{0};
     std::uint64_t m_mountedTitleId = 0;
     std::string m_mountedPath;
 };
