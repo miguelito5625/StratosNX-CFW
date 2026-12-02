@@ -7,6 +7,14 @@ namespace xciflow {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
+constexpr float kCamZ = 1040.f;
+constexpr float kFovYDeg = 40.f;
+constexpr float kBaseY = -48.f;
+constexpr float kCartHalfW = 142.f;
+constexpr float kCartHalfH = 198.f;
+constexpr float kIconHalf = 142.f;
+constexpr float kInsertScale = 0.97f;
+constexpr float kSubmergedRatio = 0.47f; // ~45%-50% submerged -> red header + upper half of cover visible
 
 struct Mat4 {
     float m[16]{};
@@ -77,11 +85,6 @@ inline float smoothstep(float e0, float e1, float x) {
     return t * t * (3.f - 2.f * t);
 }
 
-inline float easeInOutCubic(float t) {
-    t = std::clamp(t, 0.f, 1.f);
-    return t < 0.5f ? (4.f * t * t * t) : (1.f - std::pow(-2.f * t + 2.f, 3.f) * 0.5f);
-}
-
 inline float easeOutCubic(float t) {
     t = std::clamp(t, 0.f, 1.f);
     const float inv = 1.f - t;
@@ -104,29 +107,29 @@ struct ItemPose {
     float alpha = 1.f;
 };
 
-ItemPose computePose(float d, ArtStyle style, float insertT, bool isMountedFocus) {
+ItemPose computePose(float d, ArtStyle style, float insertDepth, float descentDeltaY, bool isSlotItem) {
     ItemPose p;
     const float ad = std::abs(d);
     const float sign = (d < 0.f) ? -1.f : 1.f;
     const float sideMix = smoothstep(0.f, 1.0f, ad);
 
     if (style == ArtStyle::Cartridge) {
-        // Classic 3D CoverFlow: centered front cartridge (~378px tall) with 4 angled
+        // Classic 3D CoverFlow: centered front cartridge (~377px tall) with 4 angled
         // cartridges fanning cleanly to each side and generous top/bottom black margins.
         const float baseGap = 232.f;
         const float extraStep = 136.f;
         p.x = (ad <= 1.f) ? (d * baseGap)
                           : (sign * (baseGap + (ad - 1.f) * extraStep));
-        p.y = -48.f;
+        p.y = kBaseY;
         p.z = -175.f * sideMix - 74.f * std::max(0.f, ad - 1.f);
         p.rotYDeg = -sign * (42.f * sideMix + 6.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
         p.scale = 1.0f - 0.15f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
 
-        if (isMountedFocus && insertT > 0.f) {
-            const float ie = easeInOutCubic(insertT);
-            // Smoothly lowers the focused cartridge into the bottom reader slot
-            p.y -= 152.f * ie;
-            p.scale *= (1.0f - 0.06f * ie);
+        if (isSlotItem && insertDepth > 0.0005f) {
+            // Smoothly lowers ONLY the slot-owning cartridge to exact half-height insertion
+            p.y += descentDeltaY * insertDepth;
+            const float clamped = std::clamp(insertDepth, 0.f, 1.f);
+            p.scale *= (1.0f - (1.0f - kInsertScale) * clamped);
         }
     } else {
         // Crisp rounded square icons in the same balanced 3D perspective.
@@ -134,7 +137,7 @@ ItemPose computePose(float d, ArtStyle style, float insertT, bool isMountedFocus
         const float extraStep = 162.f;
         p.x = (ad <= 1.f) ? (d * baseGap)
                           : (sign * (baseGap + (ad - 1.f) * extraStep));
-        p.y = -48.f;
+        p.y = kBaseY;
         p.z = -185.f * sideMix - 78.f * std::max(0.f, ad - 1.f);
         p.rotYDeg = -sign * (40.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
         p.scale = 1.0f - 0.14f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
@@ -154,6 +157,16 @@ ItemPose computePose(float d, ArtStyle style, float insertT, bool isMountedFocus
 
     p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.65f) * 0.65f, 0.f, 1.f);
     return p;
+}
+
+bool projectLocalPoint(const Mat4& mvp, float lx, float ly, float screenW, float screenH, nxui::Vec2& out) {
+    const float cx = mvp.m[0] * lx + mvp.m[4] * ly + mvp.m[12];
+    const float cy = mvp.m[1] * lx + mvp.m[5] * ly + mvp.m[13];
+    const float cw = mvp.m[3] * lx + mvp.m[7] * ly + mvp.m[15];
+    if (cw <= 1e-4f) return false;
+    out.x = (cx / cw * 0.5f + 0.5f) * screenW;
+    out.y = (0.5f - cy / cw * 0.5f) * screenH;
+    return true;
 }
 
 void drawMinimalNavArrow(nxui::Renderer& r, float cx, float cy, bool pointRight, float alpha) {
@@ -180,15 +193,35 @@ void FlowCarousel::draw(nxui::Renderer& r,
     const bool hasExiting = (params.exitingItems != nullptr && !params.exitingItems->empty());
     if ((n <= 0 && !hasExiting) || params.alpha <= 0.01f) return;
 
+    const float screenW = static_cast<float>(r.width());
+    const float screenH = static_cast<float>(r.height());
+    const float aspect = screenW / std::max(1.f, screenH);
+    const float sy = screenH / 720.f;
+
     // Camera positioned at (0, 0, +1040) looking down -Z toward origin.
-    // At z = 0, visible vertical half-height = 1040 * tan(20 deg) ~= 378.5 units (~1.05x logical px).
-    constexpr float kCamZ = 1040.f;
-    const Mat4 proj = Mat4::perspective(40.f, 1280.f / 720.f, 20.f, 4000.f);
+    const Mat4 proj = Mat4::perspective(kFovYDeg, aspect, 20.f, 4000.f);
     const Mat4 view = Mat4::translate(0.f, 0.f, -kCamZ);
     const Mat4 vp = Mat4::multiply(proj, view);
 
-    const float halfW = (params.style == ArtStyle::Cartridge) ? 142.f : 142.f;
-    const float halfH = (params.style == ArtStyle::Cartridge) ? 198.f : 142.f;
+    // Exact screen-space projection factor at z = 0 (proportional to screenH -> 720p/1080p invariant)
+    const float projScale = (screenH * 0.5f) / (kCamZ * std::tan(kFovYDeg * 0.5f * kPi / 180.f));
+    const float uninsertedBotY = screenH * 0.5f - (kBaseY - kCartHalfH) * projScale;
+    const float insertedCartW = 2.f * kCartHalfW * kInsertScale * projScale;
+    const float insertedCartH = 2.f * kCartHalfH * kInsertScale * projScale;
+
+    const CartridgeSlotView::Layout slotLayout =
+        CartridgeSlotView::computeLayout(screenW, screenH, insertedCartW, uninsertedBotY);
+
+    // Mathematically couple cartridge vertical descent to slotLayout.cutY so that at
+    // insertDepth == 1.0 exactly kSubmergedRatio (~47%) of cartridge height is clipped
+    // cleanly below the inner slot mouth, leaving the red header + upper half of cover art.
+    const float targetTopY = slotLayout.cutY - (1.f - kSubmergedRatio) * insertedCartH;
+    const float targetMidY = targetTopY + 0.5f * insertedCartH;
+    const float insertedWorldY = (screenH * 0.5f - targetMidY) / projScale;
+    const float descentDeltaY = insertedWorldY - kBaseY;
+
+    const float halfW = (params.style == ArtStyle::Cartridge) ? kCartHalfW : kIconHalf;
+    const float halfH = (params.style == ArtStyle::Cartridge) ? kCartHalfH : kIconHalf;
     const float cornerRad = (params.style == ArtStyle::Cartridge) ? 20.f : 24.f;
 
     // Render any USB-disconnecting ghost cartridges sliding downward + fading out
@@ -204,7 +237,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
         });
         for (std::size_t eiIdx : exOrder) {
             const auto& ex = exList[eiIdx];
-            ItemPose pose = computePose(ex.relD, ArtStyle::Cartridge, 0.f, false);
+            ItemPose pose = computePose(ex.relD, ArtStyle::Cartridge, 0.f, 0.f, false);
             const float p = std::clamp(ex.progress, 0.f, 1.f);
             const float ei = easeInCubic(p);
             pose.y -= 195.f * ei;
@@ -260,21 +293,40 @@ void FlowCarousel::draw(nxui::Renderer& r,
                std::abs(static_cast<float>(b) - params.scroll);
     });
 
-    const bool showSlot = (params.style == ArtStyle::Cartridge) && (params.slotVis > 0.005f);
+    const bool showSlot = (params.style == ArtStyle::Cartridge) &&
+                          (params.slotVis > 0.005f) &&
+                          (params.slotCartIndex >= 0 && params.slotCartIndex < n);
+
+    CartridgeSlotView::DrawParams slotDraw{};
+    if (showSlot) {
+        slotDraw.layout = slotLayout;
+        slotDraw.vis = params.slotVis * params.alpha;
+        slotDraw.glow = params.slotGlow;
+        slotDraw.labelAlpha = params.labelAlpha;
+        slotDraw.timeSec = params.nowSec;
+        slotDraw.mounting = params.slotMounting;
+        slotDraw.glowTex = params.glowTex;
+        slotDraw.labelFont = params.slotFont;
+    }
+
     bool slotDrawn = false;
 
     for (int idx : drawOrder) {
         const float d = static_cast<float>(idx) - params.scroll;
         const bool isCenter = (idx == params.focusIndex && std::abs(d) < 0.65f);
-        const bool isInsertedItem = showSlot && isCenter && (params.insertT > 0.001f);
+        // Strictly isolate slot descent and clipping EXCLUSIVELY to params.slotCartIndex
+        const bool isSlotCart = (params.style == ArtStyle::Cartridge) &&
+                                (idx == params.slotCartIndex) &&
+                                (params.insertDepth > 0.0005f || showSlot);
+        const bool isMountedCart = (params.style == ArtStyle::Cartridge) && (idx == params.mountedIndex);
         const bool isRunning = (idx == params.runningIndex);
 
-        // Draw slot back immediately before the center cartridge
-        if (showSlot && isCenter && !slotDrawn) {
-            slotView.drawBack(r, params.slotVis);
+        // Pass 1 of slot: render back recessed bay & ambient floor glow behind the slot cartridge
+        if (showSlot && idx == params.slotCartIndex && !slotDrawn) {
+            slotView.drawBack(r, slotDraw);
         }
 
-        ItemPose pose = computePose(d, params.style, params.insertT, isInsertedItem);
+        ItemPose pose = computePose(d, params.style, params.insertDepth, descentDeltaY, isSlotCart);
         if (params.enterProgress && idx >= 0 &&
             static_cast<std::size_t>(idx) < params.enterProgress->size()) {
             const float ep = std::clamp((*params.enterProgress)[static_cast<std::size_t>(idx)], 0.f, 1.f);
@@ -289,11 +341,11 @@ void FlowCarousel::draw(nxui::Renderer& r,
 
         const float a = pose.alpha * params.alpha;
 
-        // Clip lower portion of center cartridge at the slot mouth while inserting/mounted
-        const bool clipForSlot = isInsertedItem && (params.slotVis > 0.05f);
+        // Hardware scissor clip applied EXCLUSIVELY to the inserted cartridge at slotLayout.cutY.
+        // Adjacent cartridges, UI badges, shadows and overlays are NEVER inside this clip scope.
+        const bool clipForSlot = showSlot && (idx == params.slotCartIndex) && (params.insertDepth > 0.005f);
         if (clipForSlot) {
-            const float mouthY = slotView.slotMouthY(params.slotVis);
-            r.pushClipRect({0.f, 0.f, 1280.f, mouthY});
+            r.pushClipRect({0.f, 0.f, screenW, slotLayout.cutY});
         }
 
         const Mat4 modelBase = Mat4::multiply(
@@ -340,16 +392,16 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
         }
 
-        // Crisp rim outline (luminous green on running app, teal on mounted cartridge, subtle silver on focused)
-        if (isRunning || params.style == ArtStyle::SquareIcon || idx == params.mountedIndex || isCenter) {
+        // Crisp rim outline (luminous green on running app, subtle cyan on mounted cartridge, silver on focused)
+        if (isRunning || params.style == ArtStyle::SquareIcon || isMountedCart || isCenter) {
             nxui::Color borderCol(0.46f, 0.50f, 0.58f, (isCenter ? 0.42f : 0.22f) * a);
             float thick = isCenter ? 2.2f : 1.4f;
             if (isRunning) {
                 borderCol = nxui::Color(0.24f, 0.98f, 0.58f, (isCenter ? 0.98f : 0.78f) * a);
                 thick = isCenter ? 3.8f : 2.6f;
-            } else if (idx == params.mountedIndex && params.style == ArtStyle::Cartridge) {
-                borderCol = nxui::Color(0.24f, 0.88f, 0.86f, (isCenter ? 0.65f : 0.48f) * a);
-                thick = 2.6f;
+            } else if (isMountedCart) {
+                borderCol = nxui::Color(0.22f, 0.86f, 1.0f, (isCenter ? 0.62f : 0.56f) * a);
+                thick = isCenter ? 2.4f : 2.2f;
             }
             r.drawQuad3D(nullptr, mvp.m, halfW, halfH, cornerRad, borderCol, thick);
         }
@@ -358,25 +410,38 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.popClipRect();
         }
 
-        // Draw slot front lip over the inserted center cartridge
-        if (showSlot && isCenter && !slotDrawn) {
-            slotView.drawFront(r, params.slotVis, params.ledMode, params.nowSec);
+        // Discrete persistent green LED indicator on the mounted cartridge while it sits
+        // in the lateral carousel (fades out smoothly once the main slot "● INSERTADO" appears)
+        if (isMountedCart) {
+            const float sideDotVis = std::clamp(1.f - params.labelAlpha * 1.4f, 0.f, 1.f) * a;
+            if (sideDotVis > 0.02f) {
+                nxui::Vec2 dotPos{};
+                if (projectLocalPoint(mvp, -halfW + 22.f, halfH - 22.f, screenW, screenH, dotPos)) {
+                    const float depthScale = std::clamp(
+                        pose.scale * (kCamZ / std::max(240.f, kCamZ - pose.z)), 0.45f, 1.15f);
+                    const float dotR = 4.6f * depthScale * sy;
+                    r.drawCircle(dotPos, dotR * 2.15f, nxui::Color(0.03f, 0.05f, 0.08f, 0.82f * sideDotVis), 16);
+                    r.drawCircle(dotPos, dotR * 1.75f, nxui::Color(0.18f, 0.96f, 0.46f, 0.28f * sideDotVis), 16);
+                    r.drawCircle(dotPos, dotR, nxui::Color(0.28f, 0.98f, 0.52f, 0.98f * sideDotVis), 16);
+                    r.drawCircle({dotPos.x - dotR * 0.25f, dotPos.y - dotR * 0.25f}, dotR * 0.34f,
+                                 nxui::Color(0.90f, 1.0f, 0.94f, 0.85f * sideDotVis), 10);
+                }
+            }
+        }
+
+        // Pass 2 of slot: render upward cyan glow, front lip, neon U-rim & "● INSERTADO" OVER the cut line
+        if (showSlot && idx == params.slotCartIndex && !slotDrawn) {
+            slotView.drawFront(r, slotDraw);
             slotDrawn = true;
         }
-    }
-
-    // Fallback if slot is visible while center was out of range
-    if (showSlot && !slotDrawn) {
-        slotView.drawBack(r, params.slotVis);
-        slotView.drawFront(r, params.slotVis, params.ledMode, params.nowSec);
     }
 
     // Minimalist hollow triangular navigation arrows (< and >) on left & right screen edges
     if (n > 1) {
         const float leftAlpha  = (params.focusIndex > 0)     ? (0.76f * params.alpha) : (0.20f * params.alpha);
         const float rightAlpha = (params.focusIndex < n - 1) ? (0.76f * params.alpha) : (0.20f * params.alpha);
-        drawMinimalNavArrow(r, 32.f,   405.f, false, leftAlpha);
-        drawMinimalNavArrow(r, 1248.f, 405.f, true,  rightAlpha);
+        drawMinimalNavArrow(r, 32.f * (screenW / 1280.f),   405.f * sy, false, leftAlpha);
+        drawMinimalNavArrow(r, screenW - 32.f * (screenW / 1280.f), 405.f * sy, true, rightAlpha);
     }
 }
 

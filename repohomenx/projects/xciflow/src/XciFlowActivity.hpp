@@ -58,6 +58,7 @@ private:
         Idle,
         Mounting,
         Mounted,
+        Reverting,
         Ejecting,
         Launching,
     };
@@ -122,6 +123,12 @@ private:
     void syncMountedCartridgeState(bool focusIfMounted);
     int findMountedCartridgeIndex() const;
     int findRunningInstalledIndex() const;
+    bool isBusy() const;
+    bool hasMountedCartridge() const;
+    void clearTransientInputState();
+    void setInsertTarget(float target, float fullDuration);
+    void snapSlotState(bool inserted, int cartIdx);
+    void stepInsertTween(float dt);
 
     void beginMount(const cards::Game& g);
     void beginEject(const std::string& thenMountPath = {});
@@ -213,9 +220,16 @@ private:
     // State machine & animations
     FlowState m_state = FlowState::Idle;
     float m_time = 0.f;
+    int   m_slotCartIndex = -1;
     float m_slotVis = 0.f;
-    float m_insertT = 0.f;
-    float m_ledErrorTimer = 0.f;
+    float m_slotGlow = 0.f;
+    float m_labelAlpha = 0.f;
+    float m_insertPos = 0.f;
+    float m_insertFrom = 0.f;
+    float m_insertTo = 0.f;
+    float m_insertTweenT = 1.f;
+    float m_insertTweenDur = 0.34f;
+    float m_actionCooldown = 0.f;
     float m_hotplugTimer = 0.f;
     float m_introAlpha = 0.f;
 

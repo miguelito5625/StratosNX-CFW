@@ -85,6 +85,20 @@ std::string toLowerAscii(const std::string& s) {
     return out;
 }
 
+inline float easeOutCubic(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    const float inv = 1.f - t;
+    return 1.f - inv * inv * inv;
+}
+
+// Smooth ease-out descent with a subtle tactile settle (~2% / ~3.5px) upon reaching half-height
+inline float easeInsertSettle(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    constexpr float s = 0.72f;
+    const float u = t - 1.f;
+    return 1.f + (s + 1.f) * u * u * u + s * u * u;
+}
+
 std::string normalizeVersionTag(const std::string& raw) {
     std::size_t s = 0;
     while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
@@ -267,13 +281,73 @@ void XciFlowActivity::onDestroy() {
 #endif
 }
 
+bool XciFlowActivity::isBusy() const {
+    return m_state == FlowState::Mounting ||
+           m_state == FlowState::Reverting ||
+           m_state == FlowState::Ejecting ||
+           m_state == FlowState::Launching;
+}
+
+bool XciFlowActivity::hasMountedCartridge() const {
+    return (m_state == FlowState::Mounted) ||
+           !m_xci.mountedPath().empty() ||
+           (m_xci.mountedTitleId() != 0);
+}
+
+void XciFlowActivity::clearTransientInputState() {
+    m_repeatDir = 0;
+    m_repeatTimer = 0.f;
+    m_touchOnCarousel = false;
+    m_touchDragging = false;
+    m_rDown = false;
+    m_rConsumed = false;
+}
+
+void XciFlowActivity::setInsertTarget(float target, float fullDuration) {
+    target = std::clamp(target, 0.f, 1.f);
+    if (std::abs(m_insertTo - target) < 0.001f) return;
+    m_insertFrom = m_insertPos;
+    m_insertTo = target;
+    m_insertTweenT = 0.f;
+    const float dist = std::abs(m_insertTo - m_insertFrom);
+    m_insertTweenDur = std::max(0.11f, fullDuration * std::clamp(dist, 0.25f, 1.f));
+}
+
+void XciFlowActivity::snapSlotState(bool inserted, int cartIdx) {
+    m_slotCartIndex = cartIdx;
+    const float v = inserted ? 1.f : 0.f;
+    m_slotVis = v;
+    m_slotGlow = v;
+    m_labelAlpha = v;
+    m_insertPos = v;
+    m_insertFrom = v;
+    m_insertTo = v;
+    m_insertTweenT = 1.f;
+    m_insertTweenDur = 0.30f;
+}
+
+void XciFlowActivity::stepInsertTween(float dt) {
+    if (m_insertTweenT >= 1.f) {
+        m_insertPos = m_insertTo;
+        return;
+    }
+    m_insertTweenT = std::min(1.f, m_insertTweenT + dt / std::max(0.05f, m_insertTweenDur));
+    const float e = (m_insertTo > m_insertFrom)
+        ? easeInsertSettle(m_insertTweenT)
+        : easeOutCubic(m_insertTweenT);
+    m_insertPos = m_insertFrom + (m_insertTo - m_insertFrom) * e;
+    if (m_insertTweenT >= 1.f) {
+        m_insertPos = m_insertTo;
+    }
+}
+
 bool XciFlowActivity::wantsFullRate() const {
     if (m_asleep) return false;
     if (m_introAlpha < 0.99f) return true;
-    if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching)
-        return true;
+    if (isBusy()) return true;
+    if (m_actionCooldown > 0.f) return true;
     if (m_topBar.isAnimating()) return true;
-    if (m_ledErrorTimer > 0.f || m_toastTimer > 0.f) return true;
+    if (m_toastTimer > 0.f) return true;
     if (m_userPickerOpen && (m_userPickerClosing || m_userPickerAnim < 0.999f)) return true;
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
     if (m_touchDragging) return true;
@@ -284,11 +358,17 @@ bool XciFlowActivity::wantsFullRate() const {
         std::abs(m_glowCurrent.a - m_glowTarget.a) > 0.004f)
         return true;
 
+    const int mountedIdx = findMountedCartridgeIndex();
     const bool wantSlot = (m_category == Category::Cartridges) &&
                           (m_state == FlowState::Mounted) &&
-                          (activeSel() == findMountedCartridgeIndex());
-    const float targetSlot = wantSlot ? 1.f : 0.f;
-    if (std::abs(m_slotVis - targetSlot) > 0.002f || std::abs(m_insertT - targetSlot) > 0.002f)
+                          (mountedIdx >= 0) &&
+                          (activeSel() == mountedIdx);
+    const float target = wantSlot ? 1.f : 0.f;
+    if (m_insertTweenT < 0.999f ||
+        std::abs(m_slotVis - target) > 0.002f ||
+        std::abs(m_slotGlow - target) > 0.005f ||
+        std::abs(m_labelAlpha - target) > 0.002f ||
+        std::abs(m_insertPos - target) > 0.002f)
         return true;
     return false;
 }
@@ -648,28 +728,55 @@ void XciFlowActivity::syncMountedCartridgeState(bool focusIfMounted) {
 
     if (anyMounted) {
         if (m_state == FlowState::Idle) m_state = FlowState::Mounted;
+        if (!isBusy()) {
+            m_slotCartIndex = mountedIdx;
+        }
         if (focusIfMounted && mountedIdx >= 0) {
             m_sel[0] = mountedIdx;
             m_scroll[0] = static_cast<float>(mountedIdx);
-            m_slotVis = 1.f;
-            m_insertT = 1.f;
+            if (m_category == Category::Cartridges) {
+                snapSlotState(true, mountedIdx);
+            } else {
+                snapSlotState(false, mountedIdx);
+            }
+        } else if (!isBusy() && m_category == Category::Cartridges &&
+                   mountedIdx >= 0 && m_sel[0] == mountedIdx && m_slotVis > 0.5f) {
+            m_slotCartIndex = mountedIdx;
         }
     } else if (m_state == FlowState::Mounted) {
         m_state = FlowState::Idle;
+        snapSlotState(false, -1);
     }
 }
 
 void XciFlowActivity::switchCategory(int delta) {
-    if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching)
-        return;
+    if (isBusy()) return;
     const int next = (static_cast<int>(m_category) + delta + kCatCount) % kCatCount;
     setCategory(static_cast<Category>(next));
 }
 
 void XciFlowActivity::setCategory(Category cat) {
-    if (cat == m_category) return;
+    if (cat == m_category || isBusy()) return;
     m_category = cat;
     m_audio.play("tab_transition");
+
+    if (cat == Category::Cartridges) {
+        const int mountedIdx = findMountedCartridgeIndex();
+        const bool anyMounted = (mountedIdx >= 0) || !m_xci.mountedPath().empty() || (m_xci.mountedTitleId() != 0);
+        if (anyMounted && m_state == FlowState::Idle) m_state = FlowState::Mounted;
+        else if (!anyMounted && m_state == FlowState::Mounted) m_state = FlowState::Idle;
+
+        if (m_state == FlowState::Mounted && mountedIdx >= 0 && m_sel[0] == mountedIdx) {
+            m_scroll[0] = static_cast<float>(mountedIdx);
+            snapSlotState(true, mountedIdx);
+        } else {
+            snapSlotState(false, anyMounted ? mountedIdx : -1);
+        }
+    } else {
+        // Clear visual slot state when leaving Cartridges so it never bleeds into other tabs
+        snapSlotState(false, findMountedCartridgeIndex());
+    }
+
     m_artCache.prefetch(activeList(), activeSel(),
                         m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
     app().requestRedraw();
@@ -688,20 +795,26 @@ void XciFlowActivity::selectIndex(int idx, bool playSfx) {
 }
 
 void XciFlowActivity::beginMount(const cards::Game& g) {
-    if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching)
-        return;
+    if (isBusy() || m_actionCooldown > 0.f) return;
     if (!g.xciValid) {
-        m_ledErrorTimer = 1.2f;
         showToast("Archivo XCI invalido o danado", true);
         return;
     }
 
+    int targetIdx = activeSel();
     for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
         if (strcasecmp(m_lists[0][i].xciPath.c_str(), g.xciPath.c_str()) == 0) {
-            m_sel[0] = static_cast<int>(i);
+            targetIdx = static_cast<int>(i);
             break;
         }
     }
+    if (targetIdx < 0 || targetIdx >= static_cast<int>(m_lists[0].size())) return;
+
+    clearTransientInputState();
+    m_sel[0] = targetIdx;
+    m_scroll[0] = static_cast<float>(targetIdx);
+    snapSlotState(false, targetIdx);
+    setInsertTarget(1.f, 0.42f);
 
     m_state = FlowState::Mounting;
     m_mountingPath = g.xciPath;
@@ -720,8 +833,7 @@ void XciFlowActivity::beginMount(const cards::Game& g) {
 }
 
 void XciFlowActivity::beginEject(const std::string& thenMountPath) {
-    if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching)
-        return;
+    if (isBusy() || m_actionCooldown > 0.f) return;
 
     const std::uint64_t running = runningTitleId();
     const std::uint64_t mountedTid = m_xci.mountedTitleId();
@@ -731,10 +843,19 @@ void XciFlowActivity::beginEject(const std::string& thenMountPath) {
         return;
     }
 
+    clearTransientInputState();
     const int mountedIdx = findMountedCartridgeIndex();
-    if (mountedIdx >= 0 && m_category == Category::Cartridges) {
-        m_sel[0] = mountedIdx;
+    if (thenMountPath.empty()) {
+        // Explicit eject (B or Quick Menu): center on the mounted cartridge so it rises visibly
+        if (mountedIdx >= 0 && m_category == Category::Cartridges) {
+            m_sel[0] = mountedIdx;
+            m_slotCartIndex = mountedIdx;
+        }
+    } else {
+        // Swapping Cartridge A -> Cartridge B: keep focus cleanly on B while A unmounts
+        m_slotCartIndex = mountedIdx;
     }
+    setInsertTarget(0.f, 0.30f);
 
     m_state = FlowState::Ejecting;
     m_pendingMountPath = thenMountPath;
@@ -1448,7 +1569,7 @@ void XciFlowActivity::handleHomeButton() {
         return;
     }
 #ifdef SWITCHU_MENU
-    if (runningTitleId() != 0 && m_state != FlowState::Mounting && m_state != FlowState::Ejecting) {
+    if (runningTitleId() != 0 && !isBusy()) {
         m_state = FlowState::Launching;
         m_launcher.resumeApplication();
     }
@@ -1552,7 +1673,7 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_introAlpha < 1.f) {
         m_introAlpha = std::min(1.f, m_introAlpha + clampedDt * 6.0f);
     }
-    if (m_ledErrorTimer > 0.f) m_ledErrorTimer = std::max(0.f, m_ledErrorTimer - clampedDt);
+    if (m_actionCooldown > 0.f) m_actionCooldown = std::max(0.f, m_actionCooldown - clampedDt);
     if (m_toastTimer > 0.f) m_toastTimer = std::max(0.f, m_toastTimer - clampedDt);
 
     m_clockTimer += clampedDt;
@@ -1691,79 +1812,153 @@ void XciFlowActivity::onUpdate(float dt) {
 
     // 2. Poll mount / eject futures and advance state machine animations
     if (m_state == FlowState::Mounting) {
-        m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.22f);
-        if (m_slotVis > 0.35f) {
-            m_insertT = std::min(1.f, m_insertT + clampedDt / 0.34f);
+        m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.18f);
+        if (m_slotVis > 0.18f) {
+            stepInsertTween(clampedDt);
         }
+        const float glowTarget = 0.22f + 0.78f * std::clamp(m_insertPos, 0.f, 1.f);
+        m_slotGlow += (glowTarget - m_slotGlow) * std::min(1.f, clampedDt * 12.f);
+        m_labelAlpha = 0.f; // Strictly hidden until mount is confirmed
+
         if (m_mountJob.valid() &&
             m_mountJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             m_mountResult = m_mountJob.get();
             m_mountResultReady = true;
         }
-        if (m_mountResultReady && m_insertT >= 0.99f) {
-            if (m_mountResult.ok) {
-                m_state = FlowState::Mounted;
-                m_slotVis = 1.f;
-                m_insertT = 1.f;
-                rebuildFilteredInstalled();
-                m_audio.play("toggle_on");
-            } else {
-                m_state = FlowState::Idle;
-                m_ledErrorTimer = 1.4f;
+        if (m_mountResultReady) {
+            if (!m_mountResult.ok) {
+                // Mount failed or cancelled: smoothly revert cartridge out of slot & show error
+                m_state = FlowState::Reverting;
+                setInsertTarget(0.f, 0.28f);
+                m_labelAlpha = 0.f;
                 showToast(m_mountResult.status.empty() ? "Error al montar el cartucho XCI"
                                                        : m_mountResult.status, true);
                 m_audio.play("hide_modal");
+                m_mountingPath.clear();
+                app().requestRedraw();
+            } else if (m_insertTweenT >= 0.99f) {
+                // Verify real mounted state before locking in the mounted indicator
+                const int mountedIdx = findMountedCartridgeIndex();
+                const bool verified = (mountedIdx >= 0) || !m_xci.mountedPath().empty() || (m_xci.mountedTitleId() != 0);
+                if (verified) {
+                    m_state = FlowState::Mounted;
+                    if (mountedIdx >= 0) m_slotCartIndex = mountedIdx;
+                    m_slotVis = 1.f;
+                    m_insertPos = 1.f;
+                    m_insertFrom = 1.f;
+                    m_insertTo = 1.f;
+                    m_insertTweenT = 1.f;
+                    m_actionCooldown = 0.20f;
+                    rebuildFilteredInstalled();
+                    m_audio.play("toggle_on");
+                } else {
+                    m_state = FlowState::Reverting;
+                    setInsertTarget(0.f, 0.28f);
+                    m_labelAlpha = 0.f;
+                    showToast("No se pudo confirmar el montaje del cartucho", true);
+                    m_audio.play("hide_modal");
+                }
+                m_mountingPath.clear();
+                app().requestRedraw();
             }
-            m_mountingPath.clear();
+        }
+    } else if (m_state == FlowState::Reverting) {
+        m_labelAlpha = 0.f;
+        stepInsertTween(clampedDt);
+        m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.20f);
+        if (m_insertPos < 0.55f) {
+            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.20f);
+        }
+        if (m_insertTweenT >= 1.f && m_insertPos <= 0.002f && m_slotVis <= 0.002f) {
+            const int mountedIdx = findMountedCartridgeIndex();
+            const bool anyMounted = (mountedIdx >= 0) || !m_xci.mountedPath().empty() || (m_xci.mountedTitleId() != 0);
+            m_state = anyMounted ? FlowState::Mounted : FlowState::Idle;
+            snapSlotState(false, anyMounted ? mountedIdx : -1);
+            m_actionCooldown = 0.18f;
             app().requestRedraw();
         }
     } else if (m_state == FlowState::Ejecting) {
-        m_insertT = std::max(0.f, m_insertT - clampedDt / 0.28f);
-        if (m_insertT < 0.35f) {
-            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.22f);
+        m_labelAlpha = std::max(0.f, m_labelAlpha - clampedDt / 0.13f);
+        stepInsertTween(clampedDt);
+        m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.22f);
+        if (m_insertPos < 0.45f) {
+            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.20f);
         }
         if (m_ejectJob.valid() &&
             m_ejectJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             m_ejectStatus = m_ejectJob.get();
             m_ejectResultReady = true;
         }
-        if (m_ejectResultReady && m_insertT <= 0.01f && m_slotVis <= 0.01f) {
-            m_insertT = 0.f;
-            m_slotVis = 0.f;
+        if (m_ejectResultReady && m_insertTweenT >= 1.f && m_insertPos <= 0.002f && m_slotVis <= 0.002f) {
             m_xci.refreshMountedState();
             const bool stillMounted = !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0;
             if (stillMounted) {
                 m_state = FlowState::Mounted;
-                m_ledErrorTimer = 1.2f;
+                snapSlotState(false, findMountedCartridgeIndex());
                 showToast(m_ejectStatus.empty() ? "No se pudo desmontar el cartucho" : m_ejectStatus, true);
                 m_pendingMountPath.clear();
+                m_actionCooldown = 0.20f;
             } else {
                 m_state = FlowState::Idle;
+                snapSlotState(false, -1);
                 rebuildFilteredInstalled();
                 const std::string nextPath = std::move(m_pendingMountPath);
                 m_pendingMountPath.clear();
+                bool startedNext = false;
                 if (!nextPath.empty()) {
                     for (const cards::Game& cand : m_lists[0]) {
                         if (strcasecmp(cand.xciPath.c_str(), nextPath.c_str()) == 0) {
+                            m_actionCooldown = 0.f;
                             beginMount(cand);
+                            startedNext = true;
                             break;
                         }
                     }
+                }
+                if (!startedNext) {
+                    m_actionCooldown = 0.18f;
                 }
             }
             app().requestRedraw();
         }
     } else {
-        const bool showMountedSlot = (m_category == Category::Cartridges) &&
-                                     (m_state == FlowState::Mounted) &&
-                                     (activeSel() == findMountedCartridgeIndex());
-        const float target = showMountedSlot ? 1.f : 0.f;
-        const float speed = showMountedSlot ? (clampedDt / 0.24f) : (clampedDt / 0.22f);
-        if (m_slotVis < target) m_slotVis = std::min(target, m_slotVis + speed);
-        else if (m_slotVis > target) m_slotVis = std::max(target, m_slotVis - speed);
+        const int mountedIdx = findMountedCartridgeIndex();
+        if (m_state == FlowState::Mounted && mountedIdx < 0 &&
+            m_xci.mountedPath().empty() && m_xci.mountedTitleId() == 0) {
+            m_state = FlowState::Idle;
+        }
 
-        if (m_insertT < target) m_insertT = std::min(target, m_insertT + speed);
-        else if (m_insertT > target) m_insertT = std::max(target, m_insertT - speed);
+        if (m_state == FlowState::Mounted && mountedIdx >= 0) {
+            m_slotCartIndex = mountedIdx;
+        } else if (m_slotVis <= 0.002f && m_insertPos <= 0.002f) {
+            m_slotCartIndex = -1;
+        }
+
+        const bool focusedOnMounted =
+            (m_category == Category::Cartridges) &&
+            (m_state == FlowState::Mounted) &&
+            (mountedIdx >= 0) &&
+            (activeSel() == mountedIdx) &&
+            !m_touchDragging &&
+            (std::abs(activeScroll() - static_cast<float>(mountedIdx)) < 0.30f);
+
+        if (focusedOnMounted) {
+            setInsertTarget(1.f, 0.34f);
+            m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.20f);
+            stepInsertTween(clampedDt);
+            const float gTarget = 0.22f + 0.78f * std::clamp(m_insertPos, 0.f, 1.f);
+            m_slotGlow += (gTarget - m_slotGlow) * std::min(1.f, clampedDt * 12.f);
+            if (std::abs(m_slotGlow - 1.f) < 0.003f && m_insertPos >= 0.995f) m_slotGlow = 1.f;
+            if (m_insertPos > 0.60f) {
+                m_labelAlpha = std::min(1.f, m_labelAlpha + clampedDt / 0.18f);
+            }
+        } else {
+            setInsertTarget(0.f, 0.19f);
+            m_labelAlpha = std::max(0.f, m_labelAlpha - clampedDt / 0.13f);
+            stepInsertTween(clampedDt);
+            m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.18f);
+            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.19f);
+        }
     }
 
     // 3. Smooth scroll & category pill interpolation
@@ -1812,7 +2007,7 @@ void XciFlowActivity::onUpdate(float dt) {
         return;
     }
 
-    if (m_state == FlowState::Mounting || m_state == FlowState::Ejecting || m_state == FlowState::Launching) {
+    if (isBusy()) {
         return;
     }
 
@@ -1882,14 +2077,14 @@ void XciFlowActivity::onUpdate(float dt) {
         selectIndex(activeSel() + move, true);
     }
 
-    if (in.isDown(B::A)) {
+    if (in.isDown(B::A) && m_actionCooldown <= 0.f) {
         if (m_rDown) m_rConsumed = true;
         if (const cards::Game* g = focusedItem()) {
             const cards::Game copy = *g;
             if (m_category == Category::Cartridges) {
                 if (m_xci.isMounted(copy)) {
                     launchMountedCartridge(copy);
-                } else if (m_state == FlowState::Mounted || !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0) {
+                } else if (hasMountedCartridge()) {
                     beginEject(copy.xciPath);
                 } else {
                     beginMount(copy);
@@ -1903,10 +2098,9 @@ void XciFlowActivity::onUpdate(float dt) {
         return;
     }
 
-    if (in.isDown(B::B)) {
+    if (in.isDown(B::B) && m_actionCooldown <= 0.f) {
         if (m_rDown) m_rConsumed = true;
-        if (m_category == Category::Cartridges &&
-            (m_state == FlowState::Mounted || !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0)) {
+        if (m_category == Category::Cartridges && hasMountedCartridge()) {
             beginEject();
         } else if (m_category == Category::InstalledApps) {
             if (const cards::Game* g = focusedItem(); g && isTitleRunning(g->id)) {
@@ -1970,16 +2164,18 @@ void XciFlowActivity::onUpdate(float dt) {
                 if (hit >= 0) {
                     if (hit != activeSel()) {
                         selectIndex(hit, true);
-                    } else if (const cards::Game* g = focusedItem()) {
-                        const cards::Game copy = *g;
-                        if (m_category == Category::Cartridges) {
-                            if (m_xci.isMounted(copy)) launchMountedCartridge(copy);
-                            else if (m_state == FlowState::Mounted) beginEject(copy.xciPath);
-                            else beginMount(copy);
-                        } else if (m_category == Category::InstalledApps) {
-                            launchInstalledApp(copy, in.isHeld(B::R));
-                        } else {
-                            launchAppletNro(copy);
+                    } else if (m_actionCooldown <= 0.f) {
+                        if (const cards::Game* g = focusedItem()) {
+                            const cards::Game copy = *g;
+                            if (m_category == Category::Cartridges) {
+                                if (m_xci.isMounted(copy)) launchMountedCartridge(copy);
+                                else if (hasMountedCartridge()) beginEject(copy.xciPath);
+                                else beginMount(copy);
+                            } else if (m_category == Category::InstalledApps) {
+                                launchInstalledApp(copy, in.isHeld(B::R));
+                            } else {
+                                launchAppletNro(copy);
+                            }
                         }
                     }
                 }
@@ -2030,8 +2226,8 @@ void XciFlowActivity::drawToast(nxui::Renderer& r) {
     const nxui::Vec2 sz = m_subFont.measure(m_toastMsg);
     const float padX = 28.f;
     const float w = std::min(900.f, sz.x * 0.9f + padX * 2.f);
-    const float h = 44.f;
-    const nxui::Rect box{(1280.f - w) * 0.5f, 650.f, w, h};
+    const float h = 40.f;
+    const nxui::Rect box{(1280.f - w) * 0.5f, 668.f, w, h};
     const nxui::Color bg = m_toastError
         ? nxui::Color(0.32f, 0.08f, 0.10f, 0.94f * a)
         : nxui::Color(0.11f, 0.14f, 0.19f, 0.94f * a);
@@ -2280,25 +2476,19 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         params.scroll = activeScroll();
         params.focusIndex = activeSel();
         params.mountedIndex = (m_category == Category::Cartridges) ? mountedIdx : -1;
+        params.slotCartIndex = (m_category == Category::Cartridges) ? m_slotCartIndex : -1;
         params.runningIndex = runningInstalledIdx;
         params.slotVis = (m_category == Category::Cartridges) ? m_slotVis : 0.f;
-        params.insertT = (m_category == Category::Cartridges) ? m_insertT : 0.f;
+        params.slotGlow = (m_category == Category::Cartridges) ? m_slotGlow : 0.f;
+        params.insertDepth = (m_category == Category::Cartridges) ? m_insertPos : 0.f;
+        params.labelAlpha = (m_category == Category::Cartridges) ? m_labelAlpha : 0.f;
+        params.slotMounting = (m_state == FlowState::Mounting);
         params.nowSec = m_time;
         params.alpha = m_introAlpha;
+        params.glowTex = m_ambientGlowTex.valid() ? &m_ambientGlowTex : nullptr;
+        params.slotFont = &m_subFont;
         params.enterProgress = enterProgress.empty() ? nullptr : &enterProgress;
         params.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
-
-        if (m_ledErrorTimer > 0.f) {
-            params.ledMode = SlotLedMode::Error;
-        } else if (m_state == FlowState::Mounting) {
-            params.ledMode = SlotLedMode::Mounting;
-        } else if (m_state == FlowState::Ejecting) {
-            params.ledMode = SlotLedMode::Ejecting;
-        } else if (m_state == FlowState::Mounted) {
-            params.ledMode = SlotLedMode::Mounted;
-        } else {
-            params.ledMode = SlotLedMode::Off;
-        }
 
         m_carousel.draw(r, list, m_artCache, m_slotView, params);
     }
