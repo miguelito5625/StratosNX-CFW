@@ -129,6 +129,8 @@ private:
     void setInsertTarget(float target, float fullDuration);
     void snapSlotState(bool inserted, int cartIdx);
     void stepInsertTween(float dt);
+    void triggerInsertImpact();
+    nxui::Color resolveSlotAccentTarget() const;
 
     void beginMount(const cards::Game& g);
     void beginEject(const std::string& thenMountPath = {});
@@ -225,15 +227,20 @@ private:
     int   m_slotCartIndex = -1;
     float m_slotVis = 0.f;
     float m_slotGlow = 0.f;
+    float m_slotImpactFlash = 0.f;
     float m_labelAlpha = 0.f;
     float m_insertPos = 0.f;
     float m_insertFrom = 0.f;
     float m_insertTo = 0.f;
     float m_insertTweenT = 1.f;
     float m_insertTweenDur = 0.34f;
+    bool  m_insertImpactFired = false;
+    float m_lastInsertSfxTime = -10.f;
     float m_actionCooldown = 0.f;
     float m_hotplugTimer = 0.f;
     float m_introAlpha = 0.f;
+    nxui::Color m_slotAccent = CartridgeSlotView::defaultAccent();
+    SlotParticlePool m_slotParticles;
 
     // Pending cartridge/app transitions
     std::string m_mountingPath;

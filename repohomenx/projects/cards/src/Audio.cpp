@@ -13,7 +13,9 @@
 #include <mutex>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 
@@ -225,6 +227,108 @@ std::string fromFileName(const std::string& path) {
     return s;
 }
 
+// Synthesizes a crisp, preloaded tactile cartridge insertion SFX in memory
+// (mechanical spring-latch click + subtle rising digital confirmation chime, 44.1 kHz 16-bit stereo WAV).
+std::vector<unsigned char> buildCartInsertWav() {
+    constexpr std::uint32_t kSr = 44100;
+    constexpr std::uint16_t kCh = 2;
+    constexpr std::uint16_t kBits = 16;
+    constexpr float kDurSec = 0.27f;
+    constexpr std::uint32_t kFrames = static_cast<std::uint32_t>(kSr * kDurSec);
+    constexpr std::uint32_t kDataBytes = kFrames * kCh * (kBits / 8);
+    constexpr float kTwoPi = 6.28318530717958647692f;
+
+    std::vector<unsigned char> wav(44 + kDataBytes, 0);
+    auto putU16 = [&](std::size_t off, std::uint16_t v) {
+        wav[off + 0] = static_cast<unsigned char>(v & 0xFFu);
+        wav[off + 1] = static_cast<unsigned char>((v >> 8) & 0xFFu);
+    };
+    auto putU32 = [&](std::size_t off, std::uint32_t v) {
+        wav[off + 0] = static_cast<unsigned char>(v & 0xFFu);
+        wav[off + 1] = static_cast<unsigned char>((v >> 8) & 0xFFu);
+        wav[off + 2] = static_cast<unsigned char>((v >> 16) & 0xFFu);
+        wav[off + 3] = static_cast<unsigned char>((v >> 24) & 0xFFu);
+    };
+
+    std::memcpy(wav.data() + 0, "RIFF", 4);
+    putU32(4, 36 + kDataBytes);
+    std::memcpy(wav.data() + 8, "WAVE", 4);
+    std::memcpy(wav.data() + 12, "fmt ", 4);
+    putU32(16, 16);
+    putU16(20, 1); // PCM
+    putU16(22, kCh);
+    putU32(24, kSr);
+    putU32(28, kSr * kCh * (kBits / 8));
+    putU16(32, kCh * (kBits / 8));
+    putU16(34, kBits);
+    std::memcpy(wav.data() + 36, "data", 4);
+    putU32(40, kDataBytes);
+
+    std::uint32_t rng = 0x9E3779B9u;
+    auto nextNoise = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f);
+    };
+
+    float bodyPhase = 0.f;
+    float prevNoise = 0.f;
+    auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
+
+    for (std::uint32_t i = 0; i < kFrames; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kSr);
+
+        // 1. Tactile mechanical seat thump (0..22 ms, fast downward pitch drop 220 -> 92 Hz)
+        const float bodyFreq = 92.f + 128.f * std::exp(-t * 190.f);
+        bodyPhase += kTwoPi * bodyFreq / static_cast<float>(kSr);
+        const float bodyEnv = std::exp(-t * 145.f) * std::min(1.f, t / 0.0012f);
+        const float mechThump = std::sin(bodyPhase) * bodyEnv * 0.44f;
+
+        // 2. Crisp plastic/spring latch transient click (0..10 ms)
+        const float rawN = nextNoise();
+        const float hpNoise = rawN - 0.65f * prevNoise;
+        prevNoise = rawN;
+        const float click1Env = std::exp(-t * 420.f);
+        const float click1 = (std::sin(kTwoPi * 1780.f * t) * 0.65f + hpNoise * 0.35f) * click1Env * 0.30f;
+
+        // 3. Secondary spring-lock micro-tick at t = 19 ms
+        float click2 = 0.f;
+        if (t >= 0.019f) {
+            const float dt2 = t - 0.019f;
+            const float env2 = std::exp(-dt2 * 360.f) * std::min(1.f, dt2 / 0.0008f);
+            click2 = std::sin(kTwoPi * 2420.f * dt2) * env2 * 0.19f;
+        }
+
+        // 4. Subtle two-note crystalline digital confirmation chime (E5 -> B5)
+        float chimeL = 0.f;
+        float chimeR = 0.f;
+        if (t >= 0.022f) {
+            const float dtA = t - 0.022f;
+            const float envA = std::min(1.f, dtA / 0.0045f) * std::exp(-dtA * 18.5f);
+            const float toneA = std::sin(kTwoPi * 659.25f * dtA) * 0.78f
+                              + std::sin(kTwoPi * 1318.5f * dtA) * 0.22f;
+            chimeL += toneA * envA * 0.18f;
+            chimeR += toneA * envA * 0.16f;
+        }
+        if (t >= 0.064f) {
+            const float dtB = t - 0.064f;
+            const float envB = std::min(1.f, dtB / 0.0055f) * std::exp(-dtB * 14.5f);
+            const float toneB = std::sin(kTwoPi * 987.77f * dtB) * 0.80f
+                              + std::sin(kTwoPi * 1975.53f * dtB) * 0.20f;
+            chimeL += toneB * envB * 0.17f;
+            chimeR += toneB * envB * 0.20f;
+        }
+
+        // Smooth fade-out tail on last 15 ms to guarantee zero pop
+        const float tail = std::clamp((kDurSec - t) / 0.015f, 0.f, 1.f);
+        const float sL = std::tanh((mechThump + click1 + click2 + chimeL) * 1.15f) * tail;
+        const float sR = std::tanh((mechThump + click1 + click2 + chimeR) * 1.15f) * tail;
+
+        pcm[i * 2 + 0] = static_cast<std::int16_t>(std::clamp(sL * 31000.f, -32767.f, 32767.f));
+        pcm[i * 2 + 1] = static_cast<std::int16_t>(std::clamp(sR * 31000.f, -32767.f, 32767.f));
+    }
+    return wav;
+}
+
 } // namespace
 
 // The songs, their titles and lengths, and the sounds: read on a thread (the
@@ -247,6 +351,16 @@ void Audio::opened() {
     Mix_Volume(-1, MIX_MAX_VOLUME * m_soundVolume / 100);
     Mix_HookMusicFinished(onTrackEnded);
     Mix_SetPostMix(onMixed, nullptr);
+
+    // Preload synthesized tactile cartridge insertion SFX directly in RAM (zero SD I/O).
+    {
+        const std::vector<unsigned char> insertWav = buildCartInsertWav();
+        if (SDL_RWops* rw = SDL_RWFromConstMem(insertWav.data(), static_cast<int>(insertWav.size()))) {
+            if (Mix_Chunk* c = Mix_LoadWAV_RW(rw, 1)) {
+                m_chunks.push_back({"cart_insert", c});
+            }
+        }
+    }
     m_infoJob = std::async(std::launch::async, []() {
         offTheScreensCore();
         Loaded l;

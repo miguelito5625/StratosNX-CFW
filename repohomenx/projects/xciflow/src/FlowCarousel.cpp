@@ -184,6 +184,15 @@ void drawMinimalNavArrow(nxui::Renderer& r, float cx, float cy, bool pointRight,
 
 } // namespace
 
+CartridgeSlotView::Layout FlowCarousel::computeSlotLayout(float screenW, float screenH) {
+    const float safeW = (screenW > 0.f) ? screenW : 1280.f;
+    const float safeH = (screenH > 0.f) ? screenH : 720.f;
+    const float projScale = (safeH * 0.5f) / (kCamZ * std::tan(kFovYDeg * 0.5f * kPi / 180.f));
+    const float uninsertedBotY = safeH * 0.5f - (kBaseY - kCartHalfH) * projScale;
+    const float insertedCartW = 2.f * kCartHalfW * kInsertScale * projScale;
+    return CartridgeSlotView::computeLayout(safeW, safeH, insertedCartW, uninsertedBotY);
+}
+
 void FlowCarousel::draw(nxui::Renderer& r,
                         const std::vector<cards::Game>& items,
                         CartridgeArtCache& artCache,
@@ -205,12 +214,9 @@ void FlowCarousel::draw(nxui::Renderer& r,
 
     // Exact screen-space projection factor at z = 0 (proportional to screenH -> 720p/1080p invariant)
     const float projScale = (screenH * 0.5f) / (kCamZ * std::tan(kFovYDeg * 0.5f * kPi / 180.f));
-    const float uninsertedBotY = screenH * 0.5f - (kBaseY - kCartHalfH) * projScale;
-    const float insertedCartW = 2.f * kCartHalfW * kInsertScale * projScale;
     const float insertedCartH = 2.f * kCartHalfH * kInsertScale * projScale;
 
-    const CartridgeSlotView::Layout slotLayout =
-        CartridgeSlotView::computeLayout(screenW, screenH, insertedCartW, uninsertedBotY);
+    const CartridgeSlotView::Layout slotLayout = computeSlotLayout(screenW, screenH);
 
     // Mathematically couple cartridge vertical descent to slotLayout.cutY so that at
     // insertDepth == 1.0 exactly kSubmergedRatio (~47%) of cartridge height is clipped
@@ -297,14 +303,20 @@ void FlowCarousel::draw(nxui::Renderer& r,
                           (params.slotVis > 0.005f) &&
                           (params.slotCartIndex >= 0 && params.slotCartIndex < n);
 
+    const nxui::Color slotAcc = (params.slotAccent.a > 0.01f)
+        ? params.slotAccent
+        : CartridgeSlotView::defaultAccent();
+
     CartridgeSlotView::DrawParams slotDraw{};
     if (showSlot) {
         slotDraw.layout = slotLayout;
         slotDraw.vis = params.slotVis * params.alpha;
         slotDraw.glow = params.slotGlow;
+        slotDraw.impactFlash = params.slotImpactFlash;
         slotDraw.labelAlpha = params.labelAlpha;
         slotDraw.timeSec = params.nowSec;
         slotDraw.mounting = params.slotMounting;
+        slotDraw.accent = slotAcc;
         slotDraw.glowTex = params.glowTex;
         slotDraw.labelFont = params.slotFont;
     }
@@ -400,7 +412,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
                 borderCol = nxui::Color(0.24f, 0.98f, 0.58f, (isCenter ? 0.98f : 0.78f) * a);
                 thick = isCenter ? 3.8f : 2.6f;
             } else if (isMountedCart) {
-                borderCol = nxui::Color(0.22f, 0.86f, 1.0f, (isCenter ? 0.62f : 0.56f) * a);
+                borderCol = slotAcc.withAlpha((isCenter ? 0.68f : 0.56f) * a);
                 thick = isCenter ? 2.4f : 2.2f;
             }
             r.drawQuad3D(nullptr, mvp.m, halfW, halfH, cornerRad, borderCol, thick);
@@ -410,8 +422,8 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.popClipRect();
         }
 
-        // Discrete persistent green LED indicator on the mounted cartridge while it sits
-        // in the lateral carousel (fades out smoothly once the main slot "● INSERTADO" appears)
+        // Discrete persistent LED indicator on the mounted cartridge while it sits
+        // in the lateral carousel (tinted with dominant accent; fades out once "● INSERTADO" appears)
         if (isMountedCart) {
             const float sideDotVis = std::clamp(1.f - params.labelAlpha * 1.4f, 0.f, 1.f) * a;
             if (sideDotVis > 0.02f) {
@@ -421,19 +433,28 @@ void FlowCarousel::draw(nxui::Renderer& r,
                         pose.scale * (kCamZ / std::max(240.f, kCamZ - pose.z)), 0.45f, 1.15f);
                     const float dotR = 4.6f * depthScale * sy;
                     r.drawCircle(dotPos, dotR * 2.15f, nxui::Color(0.03f, 0.05f, 0.08f, 0.82f * sideDotVis), 16);
-                    r.drawCircle(dotPos, dotR * 1.75f, nxui::Color(0.18f, 0.96f, 0.46f, 0.28f * sideDotVis), 16);
-                    r.drawCircle(dotPos, dotR, nxui::Color(0.28f, 0.98f, 0.52f, 0.98f * sideDotVis), 16);
+                    r.drawCircle(dotPos, dotR * 1.75f, slotAcc.withAlpha(0.30f * sideDotVis), 16);
+                    r.drawCircle(dotPos, dotR, nxui::Color(
+                        slotAcc.r + (1.f - slotAcc.r) * 0.25f,
+                        slotAcc.g + (1.f - slotAcc.g) * 0.25f,
+                        slotAcc.b + (1.f - slotAcc.b) * 0.25f,
+                        0.98f * sideDotVis), 16);
                     r.drawCircle({dotPos.x - dotR * 0.25f, dotPos.y - dotR * 0.25f}, dotR * 0.34f,
-                                 nxui::Color(0.90f, 1.0f, 0.94f, 0.85f * sideDotVis), 10);
+                                 nxui::Color(0.95f, 0.98f, 1.f, 0.85f * sideDotVis), 10);
                 }
             }
         }
 
-        // Pass 2 of slot: render upward cyan glow, front lip, neon U-rim & "● INSERTADO" OVER the cut line
+        // Pass 2 of slot: render upward glow, front lip, neon U-rim & "● INSERTADO" OVER the cut line
         if (showSlot && idx == params.slotCartIndex && !slotDrawn) {
             slotView.drawFront(r, slotDraw);
             slotDrawn = true;
         }
+    }
+
+    // Draw pooled luminous insertion burst particles above the slot rim and cartridge
+    if (params.style == ArtStyle::Cartridge && params.particles && params.particles->hasActive()) {
+        params.particles->draw(r, params.glowTex, params.alpha);
     }
 
     // Minimalist hollow triangular navigation arrows (< and >) on left & right screen edges

@@ -28,17 +28,23 @@ public:
         int slotCartIndex = -1;    // Sole cartridge index eligible for slot insertion & clipping
         int runningIndex = -1;     // Index of currently running app/game (or -1)
         float slotVis = 0.f;       // 0..1 visibility of minimalist virtual slot
-        float slotGlow = 0.f;      // 0..1 cyan neon glow intensity
+        float slotGlow = 0.f;      // 0..1 neon glow intensity
+        float slotImpactFlash = 0.f; // 0..1 synchronized impact glow pulse on seating
         float insertDepth = 0.f;   // Eased 0..~1.02 vertical descent into slot (~47% submerged at 1.0)
         float labelAlpha = 0.f;    // 0..1 opacity of "● INSERTADO" beneath slot
-        bool slotMounting = false; // Gentle cyan pulse while async mount is running
+        bool slotMounting = false; // Gentle pulse while async mount is running
+        nxui::Color slotAccent = CartridgeSlotView::defaultAccent(); // Dominant Ambient Glow color (#00D2FF fallback)
         float nowSec = 0.f;
         float alpha = 1.f;
         const nxui::Texture* glowTex = nullptr;
         nxui::Font* slotFont = nullptr;
+        const SlotParticlePool* particles = nullptr;
         const std::vector<float>* enterProgress = nullptr;      // Optional per-item 0..1 enter progress
         const std::vector<ExitingItem>* exitingItems = nullptr; // Optional disconnecting USB ghost cartridges
     };
+
+    // Single source of truth for resolution-proportional slot layout (shared with particle emitter)
+    static CartridgeSlotView::Layout computeSlotLayout(float screenW, float screenH);
 
     void draw(nxui::Renderer& r,
               const std::vector<cards::Game>& items,
