@@ -58,6 +58,7 @@ struct Game {
     std::string xciPath;           // non-empty: XCI/XC0 file on microSD or USB (Virtual GameCard)
     std::uint64_t xciTitleId = 0;  // real Nintendo Title ID from XCI Control NCA / CNMT (for art & launch)
     std::uint64_t xciPackageId = 0;
+    std::uint64_t xciCoverKey = 0; // VGCB cover cache key on microSD (K%016llX.vgcc)
     std::uint64_t xciSizeBytes = 0;
     std::string xciCartCode;
     std::string xciUsbLabel;

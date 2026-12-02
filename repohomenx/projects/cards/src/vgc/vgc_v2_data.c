@@ -1134,6 +1134,7 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, VgcV2GameEn
 
     /* Clave unica derivada del contenido XCI (evita colisiones cuando Super-XCIs fusionados comparten package_id) */
     uint64_t cache_key = vgcComputeContentCacheKey(ctx);
+    g->cover_cache_key = cache_key;
     char cache_path[256];
     snprintf(cache_path, sizeof(cache_path), "sdmc:/atmosphere/vgc_cache/covers/K%016llX.vgcc",
              (unsigned long long)cache_key);

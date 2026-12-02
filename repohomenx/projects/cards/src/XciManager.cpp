@@ -91,6 +91,7 @@ Game XciManager::entryToGame(const VgcV2GameEntry& e, int order) {
     g.id = xciId(g.xciPath);
     g.xciTitleId = isValidAppTitleId(e.title_id) ? (e.title_id & ~0xFFFULL) : 0ULL;
     g.xciPackageId = e.package_id;
+    g.xciCoverKey = e.cover_cache_key;
     g.name = e.title_name[0] ? e.title_name : e.filename;
     g.author = e.publisher[0] ? e.publisher : "Nintendo Switch";
     g.version = e.update_version[0] ? e.update_version : (e.version[0] ? e.version : "v1.0.0");
@@ -133,6 +134,7 @@ std::vector<Game> XciManager::loadQuickList(XciFilter filter) const {
             g.id = xciId(g.xciPath);
             g.xciTitleId = item.value("titleId", std::uint64_t{0});
             g.xciPackageId = item.value("packageId", std::uint64_t{0});
+            g.xciCoverKey = item.value("coverKey", std::uint64_t{0});
             g.name = item.value("name", std::string());
             g.author = item.value("author", std::string("Nintendo Switch"));
             g.version = item.value("version", std::string("v1.0.0"));
@@ -170,6 +172,7 @@ void XciManager::saveQuickList() const {
                 {"xciPath", g.xciPath},
                 {"titleId", g.xciTitleId},
                 {"packageId", g.xciPackageId},
+                {"coverKey", g.xciCoverKey},
                 {"name", g.name},
                 {"author", g.author},
                 {"version", g.version},

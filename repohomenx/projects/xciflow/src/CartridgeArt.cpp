@@ -12,7 +12,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
+#include <strings.h>
 
 namespace xciflow {
 namespace {
@@ -764,6 +766,111 @@ bool CartridgeArtCache::findAccentColor(std::uint64_t id, ArtStyle style, nxui::
     return true;
 }
 
+// Direct microSD reader for shared VGCB binary cover cache files
+// (sdmc:/atmosphere/vgc_cache/covers/K%016llX.vgcc) — ZERO USB I/O!
+constexpr std::uint32_t kVgcbMagic = 0x56474342u; // 'VGCB'
+constexpr const char* kVgcbDir = "sdmc:/atmosphere/vgc_cache/covers";
+
+#pragma pack(push, 1)
+struct VgcbDiskHeader {
+    std::uint32_t magic;
+    std::uint64_t package_id;
+    std::uint64_t title_id;
+    std::uint8_t  has_real_cover;
+    std::uint8_t  has_real_nacp;
+    std::uint16_t reserved;
+    char          title_name[256];
+    char          publisher[128];
+    char          version[32];
+};
+#pragma pack(pop)
+static_assert(sizeof(VgcbDiskHeader) == 440, "VgcbDiskHeader layout mismatch");
+
+bool loadVgcbCoverFromFile(const std::string& path,
+                           std::vector<std::uint8_t>& outRgba,
+                           int& outW, int& outH) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    VgcbDiskHeader hdr{};
+    if (std::fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+        hdr.magic != kVgcbMagic || hdr.has_real_cover == 0) {
+        std::fclose(f);
+        return false;
+    }
+    constexpr std::size_t kPixelBytes = static_cast<std::size_t>(VGC_V2_COVER_SIZE) * VGC_V2_COVER_SIZE * 4u;
+    std::vector<std::uint8_t> buf(kPixelBytes);
+    const std::size_t rb = std::fread(buf.data(), 1, kPixelBytes, f);
+    std::fclose(f);
+    if (rb != kPixelBytes) return false;
+    outRgba = std::move(buf);
+    outW = VGC_V2_COVER_SIZE;
+    outH = VGC_V2_COVER_SIZE;
+    return true;
+}
+
+bool loadJpegCoverFromFile(const std::string& path,
+                           std::vector<std::uint8_t>& outRgba,
+                           int& outW, int& outH) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const auto sz = in.tellg();
+    if (sz <= 0 || sz >= (2 * 1024 * 1024)) return false;
+    std::vector<std::uint8_t> encoded(static_cast<std::size_t>(sz));
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char*>(encoded.data()), sz)) return false;
+    int iw = 0, ih = 0, chn = 0;
+    if (!stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn) ||
+        !nxui::image::sizeAllowed(iw, ih, "xciflow-cart-cache")) {
+        return false;
+    }
+    unsigned char* px = stbi_load_from_memory(
+        encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn, 4);
+    if (!px) return false;
+    outRgba.assign(px, px + static_cast<std::size_t>(iw) * ih * 4);
+    outW = iw;
+    outH = ih;
+    stbi_image_free(px);
+    return true;
+}
+
+#pragma pack(push, 1)
+struct VgcbMiniHeader {
+    std::uint32_t magic;
+    std::uint64_t package_id;
+    std::uint64_t title_id;
+    std::uint8_t  has_real_cover;
+};
+#pragma pack(pop)
+static_assert(sizeof(VgcbMiniHeader) == 21, "VgcbMiniHeader layout mismatch");
+
+void buildVgcbTitleIndex(std::unordered_map<std::uint64_t, std::string>& byTid,
+                         std::unordered_map<std::uint64_t, std::string>& byPkg) {
+    DIR* d = opendir(kVgcbDir);
+    if (!d) return;
+    struct dirent* ent = nullptr;
+    while ((ent = readdir(d)) != nullptr) {
+        const char* name = ent->d_name;
+        const std::size_t len = std::strlen(name);
+        if (len <= 5 || strcasecmp(name + len - 5, ".vgcc") != 0) continue;
+        std::string fullPath = std::string(kVgcbDir) + "/" + name;
+        FILE* f = std::fopen(fullPath.c_str(), "rb");
+        if (!f) continue;
+        VgcbMiniHeader mini{};
+        const std::size_t rb = std::fread(&mini, 1, sizeof(mini), f);
+        std::fclose(f);
+        if (rb == sizeof(mini) && mini.magic == kVgcbMagic && mini.has_real_cover != 0) {
+            if (mini.title_id != 0) {
+                const std::uint64_t baseTid = mini.title_id & ~0xFFFULL;
+                byTid.emplace(baseTid, fullPath);
+            }
+            if (mini.package_id != 0) {
+                byPkg.emplace(mini.package_id, fullPath);
+            }
+        }
+    }
+    closedir(d);
+}
+
 void CartridgeArtCache::workerLoop() {
 #ifdef __SWITCH__
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
@@ -773,6 +880,11 @@ void CartridgeArtCache::workerLoop() {
     TTF_Font* fontSwitch = !m_fontPath.empty() ? TTF_OpenFont(m_fontPath.c_str(), 26) : nullptr;
     TTF_Font* fontCode = !m_fontPath.empty() ? TTF_OpenFont(m_fontPath.c_str(), 17) : nullptr;
     TTF_Font* fontFallback = !m_fontPath.empty() ? TTF_OpenFont(m_fontPath.c_str(), 20) : nullptr;
+
+    // Lazy one-time microSD index of VGCB covers by base Title ID / package key (~2 ms, zero USB I/O)
+    bool vgcbIndexed = false;
+    std::unordered_map<std::uint64_t, std::string> vgcbByTid;
+    std::unordered_map<std::uint64_t, std::string> vgcbByPkg;
 
     while (!m_stop.load(std::memory_order_acquire)) {
         Job job;
@@ -795,36 +907,49 @@ void CartridgeArtCache::workerLoop() {
         if (job.style == ArtStyle::Cartridge) {
             std::vector<std::uint8_t> coverRgba;
             int cw = 0, ch = 0;
+
+            // 1. In-memory catalog cover (non-blocking try_to_lock)
             bool gotCover = (m_xci && m_xci->copyCoverRgba(job.game.xciPath, coverRgba, cw, ch));
 
-            // Instant fallback while background XCI rescan is still running: read cached
-            // 256x256 JPEG from HomeNX's control_cache/<TitleID>.jpg so covers appear immediately!
+            // 2. O(1) direct VGCB microSD cover cache via persisted coverKey (raw 256x256 RGBA, zero USB I/O)
+            if (!gotCover && job.game.xciCoverKey != 0) {
+                char vgcbPath[256]{};
+                std::snprintf(vgcbPath, sizeof(vgcbPath), "%s/K%016llX.vgcc",
+                              kVgcbDir, static_cast<unsigned long long>(job.game.xciCoverKey));
+                gotCover = loadVgcbCoverFromFile(vgcbPath, coverRgba, cw, ch);
+            }
+
+            // 3. Shared VGCB microSD cover lookup by Title ID / package key (covers games not in control_cache!)
+            if (!gotCover) {
+                if (!vgcbIndexed) {
+                    vgcbIndexed = true;
+                    buildVgcbTitleIndex(vgcbByTid, vgcbByPkg);
+                }
+                if (job.game.xciTitleId != 0) {
+                    const auto it = vgcbByTid.find(job.game.xciTitleId & ~0xFFFULL);
+                    if (it != vgcbByTid.end()) {
+                        gotCover = loadVgcbCoverFromFile(it->second, coverRgba, cw, ch);
+                    }
+                }
+                if (!gotCover && job.game.xciPackageId != 0) {
+                    const auto it = vgcbByPkg.find(job.game.xciPackageId);
+                    if (it != vgcbByPkg.end()) {
+                        gotCover = loadVgcbCoverFromFile(it->second, coverRgba, cw, ch);
+                    }
+                }
+            }
+
+            // 4. HomeNX control_cache/<TitleID>.jpg fallback
             if (!gotCover && job.game.xciTitleId != 0) {
                 const std::string jpgPath = std::string(switchu::control_cache::kCacheDir) + "/"
                     + switchu::control_cache::formatTitleId(job.game.xciTitleId) + ".jpg";
-                std::ifstream in(jpgPath, std::ios::binary | std::ios::ate);
-                if (in) {
-                    const auto sz = in.tellg();
-                    if (sz > 0 && sz < (2 * 1024 * 1024)) {
-                        std::vector<std::uint8_t> encoded(static_cast<std::size_t>(sz));
-                        in.seekg(0);
-                        if (in.read(reinterpret_cast<char*>(encoded.data()), sz)) {
-                            int iw = 0, ih = 0, chn = 0;
-                            if (stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn) &&
-                                nxui::image::sizeAllowed(iw, ih, "xciflow-cart-cache")) {
-                                unsigned char* px = stbi_load_from_memory(
-                                    encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn, 4);
-                                if (px) {
-                                    coverRgba.assign(px, px + static_cast<std::size_t>(iw) * ih * 4);
-                                    cw = iw;
-                                    ch = ih;
-                                    gotCover = true;
-                                    stbi_image_free(px);
-                                }
-                            }
-                        }
-                    }
-                }
+                gotCover = loadJpegCoverFromFile(jpgPath, coverRgba, cw, ch);
+            }
+
+            // 5. Optional custom .jpg cover in sdmc:/switch/xci_loader/covers/<name>.jpg
+            if (!gotCover && !job.game.name.empty()) {
+                const std::string customJpg = "sdmc:/switch/xci_loader/covers/" + job.game.name + ".jpg";
+                gotCover = loadJpegCoverFromFile(customJpg, coverRgba, cw, ch);
             }
 
             done.rgba = bakeCartridgeTexture(job.game, coverRgba, cw, ch,

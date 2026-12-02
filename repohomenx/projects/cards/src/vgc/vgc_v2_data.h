@@ -69,6 +69,7 @@ typedef struct {
     uint64_t  display_total_bytes;  /* Tamano total en disco (XCI/partes + update/DLC instalados en mismo medio) */
     uint64_t  package_id;
     uint64_t  title_id;
+    uint64_t  cover_cache_key;      /* Clave 'VGCB' en sdmc:/atmosphere/vgc_cache/covers/K%016llX.vgcc */
     uint32_t  partition_count;
     uint32_t  nca_count;
     uint32_t  dlc_count;            /* Cantidad de DLC (AddOnContent) instalados para este Title ID */
