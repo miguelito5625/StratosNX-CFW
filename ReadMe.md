@@ -1,33 +1,40 @@
-<a href="https://discord.io/myrincon"><img src="https://discordapp.com/api/guilds/516631805621960704/embed.png" alt="Discord Server" /></a> >>[Read in English](ReadMeEN.md)<< >> **[Parche Beta](https://github.com/StarDustCFW/StarDustCFWPack/archive/refs/heads/master.zip)**<<
-# StarDustCFWPack (STD)<a href="https://github.com/StarDustCFW/StarDustCFWPack/releases/latest"><img src="https://img.shields.io/github/downloads/StarDustCFW/StarDustCFWPack/total?style=for-the-badge" alt="Downloads" /></a><br>
+# Stardust XCI Loader (STD + HomeNX)
 
-## Soporta Último Firmware e inferior 
-### STD es un pack con los cfw actuales, configurado para convivir bien entre si, Atmosphere, Hekate, Android. Con una interfaz comoda y facil de usar, agrega también las app mas básicas para empezar<br>
-<a href="https://discord.io/myrincon"><img src="borrame/prev2.jpg" alt="screenshot" /></a>
+> **[Read in English](ReadMeEN.md)**
 
+**Stardust XCI Loader** es una modificación de **[StarDustCFWPack (STD)](https://github.com/StarDustCFW/StarDustCFWPack)** combinada con **HomeNX** (reemplazo del menú HOME) para cargar juegos en formato `.xci` como cartuchos virtuales sin instalarlos, tanto desde microSD como desde unidades USB.
 
+![XCIFlow - Cartuchos virtuales](screenshots/image%20(1).jpg)
 
-Instalación
-=============
-## [Guía Detallada](Guia.md) <br>
-## [Video, Explicación](https://youtu.be/YcJRgSNIrpo) <br>
+---
 
-<a href="https://discord.io/myrincon"><img src="borrame/screenshot.jpg" alt="screenshot" /></a>
-<a href="https://discord.io/myrincon"><img src="borrame/prev1.jpg" alt="screenshot" /></a>
+## Funciones principales
 
-**Credits**<br>
-[Atmosphere](https://github.com/Atmosphere-NX/Atmosphere)<br>
-[ReiNX](https://github.com/Reisyukaku/ReiNX)<br>
-[argon-nx](https://github.com/Guillem96/argon-nx)<br>
-D3fau4<br>
-PricelessTwo2<br>
-Retrogamer 74 (el quejas)<br>
-[jecoteco](https://github.com/jecoteco/Atmosphere-Tinfoil-Patched)<br>
+- **XCI Loader NX (Cartucho Virtual):** Montaje directo de archivos `.xci` (incluyendo splits `.xc0`/`.xc1` en FAT32) mediante sysmódulo dedicado y parche `fs.mitm` integrado en Atmosphère (`package3`), sin ocupar espacio adicional instalando el juego.
+- **XCIFlow (HomeNX + XCI Loader):** Interfaz CoverFlow 3D minimalista en reemplazo del menú HOME con tres vistas rápidas (**Cartuchos**, **Apps instaladas** y **Apps NRO**).
+- **Ranura virtual animada y Ambient Glow:** Inserción visual del cartucho con iluminación dinámica según la carátula, caché local de portadas (`VGCB`) en microSD y retorno rápido al menú HOME sin bloqueos de E/S USB.
+- **Soporte USB directo:** Lectura de `.xci` y ejecución directa de homebrew/NRO desde almacenamiento USB sin copiar archivos a la microSD.
+- **Información en tiempo real:** Barra superior con espacio libre/usado en microSD y USB, estado de red y batería, reloj/fecha, selector de usuario estilo Switch HOME y badges de `Update`, `DLC` y tamaño.
+- **Base de versiones y compatibilidad:** Avisos de actualización mediante `versions_db.tsv`, soporte para cabeceras NACP comprimidas (HOS 20+) y compatibilidad probada en **Horizon OS 23.0.1** con **Atmosphère 1.12.2**.
 
-# [Forks](https://github.com/StarDustCFW) <br>
+---
 
-Mas informacion Aqui esta mi Discord<br>
-# [My Discord](https://discord.io/myrincon)<br>
-### [My Youtube](https://www.youtube.com/channel/UC0bSZcylREueGQmCM5mksNg?sub_confirmation=1)
+## Capturas
 
+| Inserción en ranura virtual | Apps instaladas | Apps NRO |
+| :---: | :---: | :---: |
+| ![Ranura virtual](screenshots/image%20(2).jpg) | ![Apps instaladas](screenshots/image%20(3).jpg) | ![Apps NRO](screenshots/image%20(4).jpg) |
 
+---
+
+## Instalación rápida
+
+1. Copia el contenido de `SD_card_root/` a la raíz de tu microSD.
+2. Arranca la consola mediante Hekate / Atmosphère (`package3` incluido).
+3. Abre **XCI Loader NX** o utiliza el menú **XCIFlow (HomeNX)** para montar tus `.xci` desde microSD o USB y lanzar tus juegos o homebrew.
+
+---
+
+## Base del proyecto
+
+- Modificación basada en **StarDustCFWPack (STD)**, **Atmosphère** y **HomeNX / SwitchU**.

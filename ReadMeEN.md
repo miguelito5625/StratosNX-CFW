@@ -1,29 +1,40 @@
-<a href="https://discord.io/myrincon"><img src="https://discordapp.com/api/guilds/516631805621960704/embed.png" alt="Discord Server" /></a> >>[Leer en español](ReadMe.md)<< >> **[Beta Pack](https://github.com/StarDustCFW/StarDustCFWPack/archive/refs/heads/master.zip)**<<
-# StarDustCFWPack (STD)<a href="https://github.com/StarDustCFW/StarDustCFWPack/releases/latest"><img src="https://img.shields.io/github/downloads/StarDustCFW/StarDustCFWPack/total?style=for-the-badge" alt="Downloads" /></a><br>
+# Stardust XCI Loader (STD + HomeNX)
 
-## Support Latest Firmware
-### STD is a pack with the current cfw, configured to live well together, Atmosphere, Hekate, Android. With a comfortable interface, also add the most basic apps to start<br>
-<a href="https://discord.io/myrincon"><img src="borrame/prev2.jpg" alt="screenshot" /></a>
+> **[Leer en español](ReadMe.md)**
 
-Instalation
-=============
-## [Detailed Guide](Guide.md) <br>
-## [Video](https://youtu.be/YcJRgSNIrpo) <br>
+**Stardust XCI Loader** is a custom modification of **[StarDustCFWPack (STD)](https://github.com/StarDustCFW/StarDustCFWPack)** combined with **HomeNX** (custom HOME menu replacement) to mount `.xci` games as virtual game cards without installing them, directly from microSD or USB storage.
 
-<a href="https://discord.io/myrincon"><img src="borrame/screenshot.jpg" alt="screenshot" /></a>
-<a href="https://discord.io/myrincon"><img src="borrame/prev1.jpg" alt="screenshot" /></a>
+![XCIFlow - Virtual Game Cards](screenshots/image%20(1).jpg)
 
-**Credits**<br>
-[Atmosphere](https://github.com/Atmosphere-NX/Atmosphere)<br>
-[ReiNX](https://github.com/Reisyukaku/ReiNX)<br>
-[argon-nx](https://github.com/Guillem96/argon-nx)<br>
-D3fau4<br>
-PricelessTwo2<br>
-Retrogamer 74 (el quejas)<br>
+---
 
-# [Forks](https://github.com/StarDustCFW) <br>
+## Key Features
 
-For more info join to My Discord chat<br>
-# [My Discord](https://discord.io/myrincon)<br>
-### [My Youtube](https://www.youtube.com/channel/UC0bSZcylREueGQmCM5mksNg?sub_confirmation=1)
+- **XCI Loader NX (Virtual GameCard):** Direct mounting of `.xci` backups (including FAT32 `.xc0`/`.xc1` splits) through a dedicated sysmodule and `fs.mitm` integration inside Atmosphère (`package3`), avoiding full game installation.
+- **XCIFlow (HomeNX + XCI Loader):** Minimalist 3D CoverFlow HOME menu replacement with three quick tabs (**Cartuchos / Cartridges**, **Apps instaladas / Installed Apps**, and **Apps NRO**).
+- **Animated Virtual Slot & Ambient Glow:** Visual cartridge insertion with cover-driven dynamic lighting, local microSD cover cache (`VGCB`), and fast HOME menu resume without USB I/O freezes.
+- **Direct USB Execution:** Stream `.xci` titles and launch homebrew/NRO apps directly from USB drives without copying them to the microSD card.
+- **Live System HUD:** Top bar displaying microSD & USB storage usage, Wi-Fi/battery status, clock/date, Switch-style user selector, and `Update`, `DLC`, and file size badges.
+- **Version Tracking & Compatibility:** Update alerts via `versions_db.tsv`, compressed NACP support (HOS 20+), and tested compatibility on **Horizon OS 23.0.1** with **Atmosphère 1.12.2**.
 
+---
+
+## Screenshots
+
+| Virtual Slot Insertion | Installed Apps | NRO Apps |
+| :---: | :---: | :---: |
+| ![Virtual Slot](screenshots/image%20(2).jpg) | ![Installed Apps](screenshots/image%20(3).jpg) | ![NRO Apps](screenshots/image%20(4).jpg) |
+
+---
+
+## Quick Setup
+
+1. Copy the contents of `SD_card_root/` to the root of your microSD card.
+2. Boot into CFW using Hekate / Atmosphère (pre-patched `package3` included).
+3. Launch **XCI Loader NX** or use **XCIFlow (HomeNX)** to mount `.xci` files from microSD or USB and start your games or homebrew.
+
+---
+
+## Project Credits & Base
+
+- Custom build based on **StarDustCFWPack (STD)**, **Atmosphère**, and **HomeNX / SwitchU**.
