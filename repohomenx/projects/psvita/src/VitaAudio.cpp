@@ -84,10 +84,10 @@ inline std::int16_t toPcm16(float x) {
     return static_cast<std::int16_t>(clamped * 31000.f);
 }
 
-// 1. Bubble cursor movement: crisp, glassy PS Vita water-droplet tick (~55 ms)
+// 1. Bubble cursor movement: warm, velvety, ultra-pleasant PS Vita water-droplet / marimba bubble tap (~68 ms)
 std::vector<unsigned char> buildMoveSfx() {
     constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.058f;
+    constexpr float kDur = 0.068f;
     const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
     auto wav = makeWavBuffer(kSr, frames);
     auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
@@ -95,15 +95,24 @@ std::vector<unsigned char> buildMoveSfx() {
 
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = static_cast<float>(i) / kSr;
-        const float f1 = 1120.f + 360.f * std::exp(-t * 95.f);
-        const float f2 = f1 * 2.02f;
+        // Smooth, warm mid-range upward liquid droplet glide (470 -> 610 Hz, never shrill!)
+        const float glide = 1.f - std::exp(-t * 58.f);
+        const float f1 = 470.f + 140.f * glide;
+        const float f2 = f1 * 1.498f; // soft musical perfect fifth harmonic
         ph1 += kTwoPi * f1 / kSr;
         ph2 += kTwoPi * f2 / kSr;
-        const float env = std::min(1.f, t / 0.0022f) * std::exp(-t * 78.f);
-        const float tail = std::clamp((kDur - t) / 0.008f, 0.f, 1.f);
-        const float s = (std::sin(ph1) * 0.72f + std::sin(ph2) * 0.24f) * env * tail * 0.42f;
-        pcm[i * 2 + 0] = toPcm16(s);
-        pcm[i * 2 + 1] = toPcm16(s * 0.98f);
+
+        // Silky cosine soft attack (4.5 ms) + velvety decay
+        const float att = (t < 0.0045f) ? (0.5f - 0.5f * std::cos(3.14159265f * t / 0.0045f)) : 1.f;
+        const float dec = std::exp(-t * 54.f);
+        const float tail = std::clamp((kDur - t) / 0.012f, 0.f, 1.f);
+        const float env = att * dec * tail;
+
+        const float body = std::sin(ph1) * 0.84f + std::sin(ph2) * 0.16f;
+        const float sL = body * env * 0.36f;
+        const float sR = body * env * 0.34f;
+        pcm[i * 2 + 0] = toPcm16(sL);
+        pcm[i * 2 + 1] = toPcm16(sR);
     }
     return wav;
 }
@@ -245,21 +254,22 @@ std::vector<unsigned char> buildPeelCloseSfx() {
     return wav;
 }
 
-// 9. Soft elastic edge bounce sound when hitting page boundary (~75 ms)
+// 9. Soft cushioned bubble bump sound when hitting page boundary (~78 ms)
 std::vector<unsigned char> buildBounceSfx() {
     constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.075f;
+    constexpr float kDur = 0.078f;
     const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
     auto wav = makeWavBuffer(kSr, frames);
     auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
     float ph = 0.f;
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = static_cast<float>(i) / kSr;
-        const float f = 310.f + 90.f * std::sin(t * 95.f) * std::exp(-t * 40.f);
+        const float f = 225.f + 45.f * std::exp(-t * 48.f);
         ph += kTwoPi * f / kSr;
-        const float env = std::min(1.f, t / 0.003f) * std::exp(-t * 52.f);
-        const float tail = std::clamp((kDur - t) / 0.01f, 0.f, 1.f);
-        const float s = std::sin(ph) * env * tail * 0.28f;
+        const float att = (t < 0.005f) ? (0.5f - 0.5f * std::cos(3.14159265f * t / 0.005f)) : 1.f;
+        const float env = att * std::exp(-t * 46.f);
+        const float tail = std::clamp((kDur - t) / 0.012f, 0.f, 1.f);
+        const float s = std::sin(ph) * env * tail * 0.26f;
         pcm[i * 2 + 0] = toPcm16(s);
         pcm[i * 2 + 1] = toPcm16(s);
     }

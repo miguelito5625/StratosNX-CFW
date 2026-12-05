@@ -64,35 +64,73 @@ void drawHomeHouseGlyph(nxui::Renderer& r, float cx, float cy, bool active, floa
     r.drawRect({cx - 2.6f, cy + 3.f, 5.2f, 7.5f}, nxui::Color(0.02f, 0.02f, 0.04f, alpha));
 }
 
-// Authentic PlayStation Vita glossy green battery icon (modeled directly on reference screenshot)
-void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool charging, float alpha) {
-    constexpr float bw = 38.f;
-    constexpr float bh = 18.f;
+// Authentic PlayStation Vita glossy green battery icon with clear Charging (animated sheen + lightning bolt)
+// vs Discharging indicator!
+void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool charging,
+                          float nowSec, float alpha) {
+    constexpr float bw = 42.f;
+    constexpr float bh = 19.f;
     const float y = cy - bh * 0.5f;
 
+    // Subtle emerald-cyan glow halo behind battery while charging
+    if (charging) {
+        const float pulse = 0.55f + 0.45f * std::sin(nowSec * 3.6f);
+        r.drawRoundedRect({x - 3.f, y - 3.f, bw + 9.f, bh + 6.f},
+                          nxui::Color(0.28f, 0.94f, 0.58f, 0.22f * pulse * alpha), 6.f);
+    }
+
     // Metallic dark-silver housing + right terminal nub
-    r.drawRoundedRect({x, y, bw, bh}, nxui::Color(0.16f, 0.18f, 0.20f, 0.96f * alpha), 3.f);
-    r.drawRoundedRectOutline({x, y, bw, bh}, nxui::Color(0.64f, 0.68f, 0.72f, 0.92f * alpha), 3.f, 1.6f);
-    r.drawRoundedRect({x + bw + 0.5f, cy - 4.5f, 3.5f, 9.f}, nxui::Color(0.66f, 0.70f, 0.74f, 0.92f * alpha), 1.2f);
+    const nxui::Color frameCol = charging
+        ? nxui::Color(0.62f, 0.98f, 0.78f, 0.95f * alpha)
+        : nxui::Color(0.64f, 0.68f, 0.72f, 0.92f * alpha);
+    r.drawRoundedRect({x, y, bw, bh}, nxui::Color(0.12f, 0.14f, 0.17f, 0.96f * alpha), 3.2f);
+    r.drawRoundedRectOutline({x, y, bw, bh}, frameCol, 3.2f, 1.6f);
+    r.drawRoundedRect({x + bw + 0.5f, cy - 4.5f, 3.5f, 9.f}, frameCol, 1.2f);
 
     if (pct >= 0) {
         const float ratio = std::clamp(pct / 100.f, 0.f, 1.f);
         nxui::Color topCol(0.56f, 0.96f, 0.28f, 0.98f * alpha);
         nxui::Color botCol(0.24f, 0.68f, 0.10f, 0.98f * alpha);
         if (charging) {
-            topCol = nxui::Color(0.42f, 0.92f, 1.f, 0.98f * alpha);
-            botCol = nxui::Color(0.10f, 0.56f, 0.92f, 0.98f * alpha);
+            // Vibrant animated charging emerald-lime gradient
+            const float pulse = 0.5f + 0.5f * std::sin(nowSec * 3.6f);
+            topCol = nxui::Color(0.40f + 0.24f * pulse, 1.00f, 0.52f + 0.20f * pulse, 0.98f * alpha);
+            botCol = nxui::Color(0.10f, 0.72f, 0.34f, 0.98f * alpha);
         } else if (pct <= 18) {
-            topCol = nxui::Color(1.f, 0.42f, 0.36f, 0.98f * alpha);
-            botCol = nxui::Color(0.76f, 0.12f, 0.14f, 0.98f * alpha);
+            const float blink = 0.65f + 0.35f * std::sin(nowSec * 5.2f);
+            topCol = nxui::Color(1.f, 0.36f, 0.32f, blink * alpha);
+            botCol = nxui::Color(0.76f, 0.10f, 0.12f, blink * alpha);
         } else if (pct <= 35) {
             topCol = nxui::Color(1.f, 0.84f, 0.28f, 0.98f * alpha);
             botCol = nxui::Color(0.84f, 0.52f, 0.06f, 0.98f * alpha);
         }
-        const float fw = std::max(3.f, (bw - 5.f) * ratio);
+        const float innerMaxW = bw - 5.f;
+        const float fw = std::max(3.f, innerMaxW * ratio);
         r.drawGradientRect({x + 2.5f, y + 2.5f, fw, bh - 5.f}, topCol, botCol);
         // Glossy top horizontal shine inside battery bar
-        r.drawRect({x + 2.5f, y + 2.5f, fw, 3.2f}, nxui::Color(1.f, 1.f, 1.f, 0.32f * alpha));
+        r.drawRect({x + 2.5f, y + 2.5f, fw, 3.2f}, nxui::Color(1.f, 1.f, 1.f, 0.34f * alpha));
+
+        // Subtle traveling charge gleam inside the battery while charging
+        if (charging && fw > 8.f) {
+            const float sweep = std::fmod(nowSec * 0.95f, 1.f);
+            const float gx = x + 2.5f + sweep * std::max(0.f, fw - 7.f);
+            r.drawRect({gx, y + 2.5f, std::min(7.f, fw), bh - 5.f},
+                       nxui::Color(1.f, 1.f, 1.f, 0.38f * alpha));
+        }
+    }
+
+    // Crisp high-contrast golden-white lightning bolt directly over the battery when CHARGING!
+    if (charging) {
+        const float bx = x + bw * 0.5f;
+        const float by = cy;
+        // Dark contrast shadow behind bolt
+        const nxui::Color sh(0.02f, 0.08f, 0.04f, 0.88f * alpha);
+        r.drawTriangle({bx + 2.5f, by - 8.5f}, {bx - 6.0f, by + 1.5f}, {bx + 0.8f, by + 1.5f}, sh);
+        r.drawTriangle({bx - 0.8f, by - 1.5f}, {bx + 6.0f, by - 1.5f}, {bx - 2.5f, by + 8.5f}, sh);
+        // Bright gold-white lightning bolt
+        const nxui::Color bolt(1.f, 0.96f, 0.42f, alpha);
+        r.drawTriangle({bx + 1.8f, by - 7.5f}, {bx - 4.8f, by + 0.8f}, {bx + 0.5f, by + 0.8f}, bolt);
+        r.drawTriangle({bx - 0.5f, by - 0.8f}, {bx + 4.8f, by - 0.8f}, {bx - 1.8f, by + 7.5f}, bolt);
     }
 }
 
@@ -188,8 +226,20 @@ void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font,
     float rightX = 1190.f;
 
     if (p.sys.valid && p.sys.batteryPercent >= 0) {
-        rightX -= 44.f;
-        drawVitaBatteryGlyph(r, rightX, kBarH * 0.5f, p.sys.batteryPercent, p.sys.charging, a);
+        rightX -= 46.f;
+        drawVitaBatteryGlyph(r, rightX, kBarH * 0.5f, p.sys.batteryPercent, p.sys.charging, p.nowSec, a);
+
+        // Crisp battery percentage beside icon (bright mint-green when charging, clean white when on battery)
+        char batBuf[16]{};
+        std::snprintf(batBuf, sizeof(batBuf), "%d%%", p.sys.batteryPercent);
+        const float bSc = 0.70f;
+        const nxui::Vec2 bsz = font->measure(batBuf);
+        rightX -= (bsz.x * bSc + 7.f);
+        const nxui::Color pctCol = p.sys.charging
+            ? nxui::Color(0.56f, 1.00f, 0.68f, 0.98f * a)
+            : (p.sys.batteryPercent <= 18 ? nxui::Color(1.f, 0.46f, 0.44f, 0.98f * a)
+                                          : nxui::Color(0.86f, 0.90f, 0.96f, 0.90f * a));
+        r.drawText(batBuf, {rightX, (kBarH - bsz.y * bSc) * 0.5f}, font, pctCol, bSc);
         rightX -= 16.f;
     }
 

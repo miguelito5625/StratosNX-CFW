@@ -189,6 +189,120 @@ std::vector<std::uint8_t> resizeCenterCropRgba(const std::uint8_t* src, int sw, 
     return out;
 }
 
+// Bakes true 3D PlayStation Vita spherical projection + Blinn-Phong diffuse shading +
+// spherical AO + glossy glass dome specular + bottom caustic refraction directly into a 256x256 bubble.
+// Runs once per icon on the background worker thread -> zero extra GPU cost at 60 FPS!
+std::vector<std::uint8_t> bakeVita3DSphere(const std::vector<std::uint8_t>& src, int S) {
+    if (src.size() < static_cast<std::size_t>(S) * S * 4u) return src;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(S) * S * 4u, 0);
+    const float half = (S - 1) * 0.5f;
+    constexpr float kHalfPi = 1.57079632679f;
+
+    // Normalized key light from upper-left-front and Blinn-Phong half-vector (view = (0,0,1))
+    constexpr float lx = -0.305f, ly = -0.488f, lz = 0.818f;
+    constexpr float hx = -0.167f, hy = -0.268f, hz = 0.949f;
+
+    for (int y = 0; y < S; ++y) {
+        const float ny = (static_cast<float>(y) - half) / half;
+        for (int x = 0; x < S; ++x) {
+            const float nx = (static_cast<float>(x) - half) / half;
+            const float r2 = nx * nx + ny * ny;
+            const float r = std::sqrt(r2);
+            if (r > 1.02f) continue;
+
+            const float rc = std::min(r, 1.0f);
+            const float nz = std::sqrt(std::max(0.f, 1.0f - rc * rc));
+
+            // 1. Spherical 3D dome lens projection (artwork curves around the hemisphere!)
+            float sx = nx, sy = ny;
+            if (rc > 1e-4f) {
+                const float rCurved = std::asin(rc) / kHalfPi;
+                const float rSrc = (rc * 0.42f + rCurved * 0.58f) * 0.97f;
+                const float ratio = rSrc / rc;
+                sx = nx * ratio;
+                sy = ny * ratio;
+            }
+
+            // Bilinear sample from flat square artwork
+            const float fx = std::clamp((sx + 1.f) * half, 0.f, static_cast<float>(S - 1));
+            const float fy = std::clamp((sy + 1.f) * half, 0.f, static_cast<float>(S - 1));
+            const int x0 = static_cast<int>(std::floor(fx));
+            const int y0 = static_cast<int>(std::floor(fy));
+            const int x1 = std::min(S - 1, x0 + 1);
+            const int y1 = std::min(S - 1, y0 + 1);
+            const float wx = fx - x0;
+            const float wy = fy - y0;
+
+            const std::uint8_t* p00 = src.data() + (static_cast<std::size_t>(y0) * S + x0) * 4;
+            const std::uint8_t* p10 = src.data() + (static_cast<std::size_t>(y0) * S + x1) * 4;
+            const std::uint8_t* p01 = src.data() + (static_cast<std::size_t>(y1) * S + x0) * 4;
+            const std::uint8_t* p11 = src.data() + (static_cast<std::size_t>(y1) * S + x1) * 4;
+
+            float col[3]{};
+            for (int c = 0; c < 3; ++c) {
+                const float top = p00[c] * (1.f - wx) + p10[c] * wx;
+                const float bot = p01[c] * (1.f - wx) + p11[c] * wx;
+                col[c] = (top * (1.f - wy) + bot * wy) * (1.f / 255.f);
+            }
+
+            // 2. True 3D directional diffuse + spherical curvature AO (multiplicative depth!)
+            const float ndotl = std::clamp(nx * lx + ny * ly + nz * lz, 0.f, 1.f);
+            const float diffuse = 0.42f + 0.66f * std::pow(ndotl, 0.76f);
+            const float sphereAo = 0.56f + 0.44f * std::pow(nz, 0.52f);
+            const float shade = diffuse * sphereAo;
+            for (int c = 0; c < 3; ++c) {
+                col[c] = std::clamp(col[c] * shade, 0.f, 1.f);
+            }
+
+            // 3. Glossy PlayStation Vita glass dome highlight (curved upper specular glaze)
+            float domeSpec = 0.f;
+            {
+                const float gx = (nx + 0.10f) / 0.66f;
+                const float gy = (ny + 0.48f) / 0.33f;
+                const float gd = std::sqrt(gx * gx + gy * gy);
+                if (gd < 1.f && ny < 0.08f) {
+                    const float fall = std::pow(1.f - gd, 1.30f);
+                    domeSpec = fall * std::clamp(0.42f - ny * 0.75f, 0.f, 1.f) * 0.50f;
+                }
+            }
+
+            // 4. Crisp Blinn-Phong jewel specular peak
+            const float ndoth = std::clamp(nx * hx + ny * hy + nz * hz, 0.f, 1.f);
+            const float phongSpec = std::pow(ndoth, 34.f) * 0.36f;
+
+            // 5. Lower translucent caustic light refraction inside bottom curvature
+            float caustic = 0.f;
+            {
+                const float bx = (nx - 0.05f) / 0.68f;
+                const float by = (ny - 0.72f) / 0.22f;
+                const float bd = std::sqrt(bx * bx + by * by);
+                if (bd < 1.f) {
+                    caustic = std::pow(1.f - bd, 1.65f) * 0.28f;
+                }
+            }
+
+            // 6. Delicate glassy Fresnel rim catchlight on upper-left arc
+            const float fresnel = std::pow(1.f - nz, 3.0f)
+                                * std::clamp(0.48f - 0.45f * ny - 0.35f * nx, 0.f, 1.f) * 0.36f;
+
+            // Screen-blend glossy highlights so whites gleam without washing darks to grey
+            const float specR = std::clamp(domeSpec + phongSpec + fresnel + caustic * 0.86f, 0.f, 0.86f);
+            const float specG = std::clamp(domeSpec + phongSpec + fresnel + caustic * 0.95f, 0.f, 0.86f);
+            const float specB = std::clamp(domeSpec + phongSpec + fresnel + caustic * 1.00f, 0.f, 0.88f);
+            col[0] = 1.f - (1.f - col[0]) * (1.f - specR);
+            col[1] = 1.f - (1.f - col[1]) * (1.f - specG);
+            col[2] = 1.f - (1.f - col[2]) * (1.f - specB);
+
+            const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
+            out[idx + 0] = clampU8(static_cast<int>(std::lround(col[0] * 255.f)));
+            out[idx + 1] = clampU8(static_cast<int>(std::lround(col[1] * 255.f)));
+            out[idx + 2] = clampU8(static_cast<int>(std::lround(col[2] * 255.f)));
+            out[idx + 3] = 255;
+        }
+    }
+    return out;
+}
+
 nxui::Color extractAccentColor(const std::uint8_t* rgba, int w, int h) {
     if (!rgba || w <= 0 || h <= 0) return {0.14f, 0.58f, 0.96f, 1.f};
     double sumR = 0.0, sumG = 0.0, sumB = 0.0, weightSum = 0.0;
@@ -432,75 +546,37 @@ VitaArtCache::~VitaArtCache() {
 }
 
 void VitaArtCache::initSharedTextures(nxui::GpuDevice& gpu, nxui::Renderer& ren) {
-    // 1. Pre-bake iconic 256x256 PS Vita 3D spherical marble/glass lighting overlay
-    //    Reproduces the smooth overhead spherical lighting + lower-right 3D shading seen on real PS Vita bubbles.
+    // 1. Pre-bake subtle pure-white dynamic glass glint overlay (used for subtle live shimmer on top of baked 3D spheres)
     if (!m_glassDomeTex.valid()) {
         constexpr int S = 256;
         std::vector<std::uint8_t> px(static_cast<std::size_t>(S) * S * 4, 0);
         const float half = (S - 1) * 0.5f;
 
         for (int y = 0; y < S; ++y) {
-            const float ny = (static_cast<float>(y) - half) / half; // -1..+1
+            const float ny = (static_cast<float>(y) - half) / half;
             for (int x = 0; x < S; ++x) {
-                const float nx = (static_cast<float>(x) - half) / half; // -1..+1
-                const float r2 = nx * nx + ny * ny;
-                const float r = std::sqrt(r2);
+                const float nx = (static_cast<float>(x) - half) / half;
+                const float r = std::sqrt(nx * nx + ny * ny);
                 if (r > 1.0f) continue;
 
                 const float mask = std::clamp((1.0f - r) * 56.f, 0.f, 1.f);
-                const float nz = std::sqrt(std::max(0.f, 1.0f - r2));
-
-                // 3D spherical Lambertian shadow toward bottom-right edge (gives true solid orb curvature)
-                const float lightDot = std::clamp(-0.28f * nx - 0.42f * ny + 0.86f * nz, 0.f, 1.f);
-                float darkA = std::pow(1.f - lightDot, 1.65f) * 0.44f;
-                // Extra soft edge ambient occlusion near the sphere silhouette
-                if (r > 0.78f) {
-                    const float u = (r - 0.78f) / 0.22f;
-                    darkA = std::clamp(darkA + u * u * 0.22f, 0.f, 0.58f);
+                // Crisp pure-white curved upper bevel glint (zero grey washout!)
+                float glint = 0.f;
+                const float gx = (nx + 0.16f) / 0.52f;
+                const float gy = (ny + 0.56f) / 0.22f;
+                const float gd = std::sqrt(gx * gx + gy * gy);
+                if (gd < 1.0f && ny < -0.15f) {
+                    glint = std::pow(1.0f - gd, 1.8f) * 0.26f;
                 }
-
-                // Soft overhead diffused glass dome sheen (top-center-left)
-                float specA = 0.f;
-                {
-                    const float gx = (nx + 0.14f) / 0.72f;
-                    const float gy = (ny + 0.48f) / 0.44f;
-                    const float gd = std::sqrt(gx * gx + gy * gy);
-                    if (gd < 1.0f && ny < 0.15f) {
-                        const float fall = std::pow(1.0f - gd, 1.65f);
-                        specA = fall * 0.40f;
-                    }
+                if (r > 0.93f && r < 0.992f && ny < 0.10f) {
+                    const float bell = 1.f - std::abs((r - 0.960f) / 0.032f);
+                    glint = std::max(glint, std::clamp(bell, 0.f, 1.f) * std::clamp(0.25f - ny * 0.7f, 0.f, 1.f) * 0.24f);
                 }
-
-                // Subtle soft bottom sky-bounce caustic on the lower curvature
-                float bounceA = 0.f;
-                {
-                    const float bx = (nx - 0.08f) / 0.66f;
-                    const float by = (ny - 0.68f) / 0.24f;
-                    const float bd = std::sqrt(bx * bx + by * by);
-                    if (bd < 1.0f) {
-                        bounceA = std::pow(1.0f - bd, 1.9f) * 0.18f;
-                    }
-                }
-
-                // Very delicate top rim specular catchlight (no harsh cartoon outline)
-                float rimA = 0.f;
-                if (r > 0.92f && r < 0.992f && ny < 0.25f) {
-                    const float bell = 1.f - std::abs((r - 0.956f) / 0.036f);
-                    rimA = std::clamp(bell, 0.f, 1.f) * std::clamp(0.35f - ny * 0.6f, 0.f, 1.f) * 0.24f;
-                }
-
-                const float brightA = std::clamp(specA + bounceA + rimA, 0.f, 0.62f);
-                const float outA = std::clamp((brightA + darkA * (1.f - brightA)) * mask, 0.f, 1.f);
-                const float rgb = (outA > 1e-4f)
-                    ? std::clamp(brightA / (brightA + darkA * (1.f - brightA) + 1e-5f), 0.f, 1.f)
-                    : 0.f;
-
                 const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
-                const std::uint8_t c = clampU8(static_cast<int>(std::lround(rgb * 255.f)));
-                px[idx + 0] = c;
-                px[idx + 1] = c;
-                px[idx + 2] = clampU8(static_cast<int>(std::lround(std::min(1.f, rgb * 1.04f) * 255.f)));
-                px[idx + 3] = clampU8(static_cast<int>(std::lround(outA * 255.f)));
+                px[idx + 0] = 255;
+                px[idx + 1] = 255;
+                px[idx + 2] = 255;
+                px[idx + 3] = clampU8(static_cast<int>(std::lround(glint * mask * 255.f)));
             }
         }
         m_glassDomeTex.loadFromPixels(gpu, ren, px.data(), S, S);
@@ -789,6 +865,11 @@ void VitaArtCache::workerLoop() {
                 done.rgba = bakeFallbackBubble(job.game, fallbackFont, done.accentColor);
                 done.hasRealCover = false;
             }
+        }
+
+        // Apply true 3D PlayStation Vita spherical projection + Phong/Fresnel/specular baking to every bubble!
+        if (!done.rgba.empty() && done.w == kBubbleSize && done.h == kBubbleSize) {
+            done.rgba = bakeVita3DSphere(done.rgba, kBubbleSize);
         }
 
         if (!m_stop.load(std::memory_order_acquire) &&

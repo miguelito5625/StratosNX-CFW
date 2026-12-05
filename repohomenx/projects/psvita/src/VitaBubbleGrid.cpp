@@ -302,13 +302,14 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
             const float a = pageAlpha * params.alpha * depthDim;
             if (a <= 0.01f) continue;
 
-            // 1. Soft radial contact shadow beneath the 3D sphere
+            // 1. Grounded 3D contact shadow offset slightly down-right (makes spheres float in 3D space!)
             if (shadowTex) {
-                const float shR = radius * (1.20f + 0.10f * std::max(0.f, focusClamped));
-                const float shY = cy + (11.f + 6.f * std::max(0.f, focusClamped)) * depthScale;
+                const float shR = radius * (1.22f + 0.12f * std::max(0.f, focusClamped));
+                const float shX = cx + (5.f + 3.f * std::max(0.f, focusClamped)) * depthScale;
+                const float shY = cy + (13.f + 7.f * std::max(0.f, focusClamped)) * depthScale;
                 r.drawTexture(shadowTex,
-                              {cx - shR, shY - shR * 0.84f, shR * 2.f, shR * 1.68f},
-                              nxui::Color(1.f, 1.f, 1.f, (0.58f + 0.20f * std::max(0.f, focusClamped)) * a));
+                              {shX - shR, shY - shR * 0.84f, shR * 2.f, shR * 1.68f},
+                              nxui::Color(1.f, 1.f, 1.f, (0.72f + 0.20f * std::max(0.f, focusClamped)) * a));
             }
 
             const bool isMounted = (idx == params.mountedIndex);
