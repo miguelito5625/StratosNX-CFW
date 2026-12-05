@@ -8,33 +8,50 @@
 #include <nxui/core/Types.hpp>
 
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace psvita {
 
 // Iconic PlayStation Vita LiveArea 10-bubble staggered 3-4-3 honeycomb page grid.
-// Faithfully modeled after the official PS Vita HOME screen:
-// - Large glossy 3D spherical bubbles (148px rest diameter) in 3-4-3 honeycomb symmetry
-// - Underdamped harmonic spring physics on focus zoom, elastic bounce, and neighbor repulsion
-// - Concentric glowing electric-cyan double aura + expanding selection ripple ring
-// - Vertical page indicator dots with luminous glow on the LEFT edge
-// - Glossy silver directional arrow (▸) on the RIGHT edge
-// - Smooth depth recession (scale 1.0 -> 0.89 + dim) when the LiveArea film unfolds over it
+// - Exact concentric cyan selection aura centered pixel-perfectly on the focused bubble
+// - Underdamped harmonic spring physics for focus zoom, elastic bounce & neighbor repulsion
+// - Coordinated LiveArea opening/closing choreography: peripheral bubbles scatter radially
+//   toward screen edges with progressive defocus/blur & dissolve while the selected bubble
+//   transitions into a 3D spinning sphere (and reverses seamlessly on B!)
+// - Sequential randomized Zoom-In / Zoom-Out animations for USB-hotplugged XCI bubbles
 class VitaBubbleGrid {
 public:
     static constexpr int kPerPage = 10;
+    static constexpr float kRestRadius = 74.f;
+
+    struct UsbExitBubble {
+        std::string pathKey;
+        std::uint64_t id = 0;
+        std::string name;
+        int pageIdx = 0;
+        int slotIdx = 0;
+        float delay = 0.f;
+        float elapsed = 0.f;
+        float duration = 0.28f;
+        bool sfxPlayed = false;
+    };
 
     struct RenderParams {
         int focusIndex = 0;
-        float pageScroll = 0.f;        // continuous vertical page index with spring inertia
-        float edgeBounceY = 0.f;       // elastic rubber-band offset when bumping page limits
+        float pageScroll = 0.f;           // continuous vertical page index with spring inertia
+        float edgeBounceY = 0.f;          // elastic rubber-band offset when bumping page limits
         int mountedIndex = -1;
         int runningIndex = -1;
         float nowSec = 0.f;
         float alpha = 1.f;
-        float liveAreaProgress = 0.f;  // 0..1 smoothly pushes bubble grid back into 3D depth
+        float liveAreaTransition = 0.f;   // 0 = Home grid, 0..1 = continuous PS Vita LiveArea transition
+        std::uint64_t transitionItemId = 0;
         bool isTvMode = false;
+        // Optional USB enter progress (0..1 per lowercase xciPath) and exiting USB bubbles
+        const std::unordered_map<std::string, float>* usbEnterProgress = nullptr;
+        const std::vector<UsbExitBubble>* usbExiting = nullptr;
     };
 
     static int totalPages(int itemCount);
@@ -44,14 +61,16 @@ public:
     static int colOfSlot(int slot);
     static nxui::Vec2 slotCenter(int slot, bool isTvMode = false);
 
-    // Spatial 2D navigation across the staggered 3-4-3 bubble layout and vertical pages.
-    // Returns the new item index (or currentIndex if at boundary). Sets outPageChanged when crossing pages.
+    // Computes the exact live screen center & radius of a given item index (used so LiveArea's
+    // 3D sphere transition starts and lands on the exact pixel of the bubble!).
+    void queryBubblePose(int itemIndex, std::uint64_t itemId, float pageScroll,
+                         float edgeBounceY, float nowSec, bool isTvMode,
+                         nxui::Vec2& outCenter, float& outRadius) const;
+
     static int navigate(int currentIndex, int itemCount, int dx, int dy,
                         float& preferredX, bool& outPageChanged);
 
-    // Triggers the expanding cyan selection ripple & elastic focus kick on the newly selected bubble.
     void notifySelectionChanged(std::uint64_t newItemId);
-
     void update(float dt, int focusIndex, const std::vector<cards::Game>& items);
 
     void draw(nxui::Renderer& r,
@@ -84,10 +103,7 @@ private:
     void drawLeftPageIndicators(nxui::Renderer& r, int pageCount, float pageScroll, float alpha) const;
     void drawRightNavArrow(nxui::Renderer& r, float nowSec, float alpha) const;
 
-    // Per-item underdamped spring (0 = rest, 1 = focused with smooth elastic overshoot)
     std::unordered_map<std::uint64_t, SpringState> m_focusSprings;
-
-    // Expanding cyan ripple emitted whenever selection lands on a bubble
     std::uint64_t m_rippleItemId = 0;
     float m_rippleProgress = 1.f;
 };

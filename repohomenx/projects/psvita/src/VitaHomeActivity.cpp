@@ -23,6 +23,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -31,7 +32,9 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <strings.h>
+#include <unordered_set>
 
 namespace psvita {
 namespace {
@@ -99,21 +102,10 @@ void enrichInstalledAndNroMetadata(std::vector<cards::Game>& installed, std::vec
     }
 }
 
-std::vector<cards::Game> makeSystemBubbles() {
-    auto mk = [](std::uint64_t id, const char* name) {
-        cards::Game g;
-        g.id = id;
-        g.name = name;
-        g.action = "psvita_sys";
-        return g;
-    };
-    return {
-        mk(kSysBubbleSettings,    "Ajustes"),
-        mk(kSysBubbleControllers, "Controles"),
-        mk(kSysBubbleWallpaper,   "Fondo Ondas"),
-        mk(kSysBubbleThemes,      "Temas HOME"),
-        mk(kSysBubbleRescan,      "Re-escanear"),
-    };
+std::string toLowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
 }
 
 } // namespace
@@ -188,6 +180,7 @@ bool VitaHomeActivity::onCreate() {
     if (usbUnchanged) {
         m_storageSummary = cachedStorage;
         m_xci.seedQuickUsbState(curUsbValid, curUsbGen, cachedStorage);
+        m_hasUsbBaseline = true;
         m_skipAutoXciScan = (!m_atBoot && !m_xciGames.empty());
     } else {
         m_storageSummary = m_xci.summary();
@@ -223,12 +216,10 @@ bool VitaHomeActivity::onCreate() {
     m_artCache.start(&m_xci, fontBold);
     m_artCache.prefetch(activeList(), activeSel(), 18);
 
-    // Seed initial top-bar recent LiveArea mini-icons with first few real items
+    // Seed initial top-bar recent LiveArea mini-icons with first few items
     for (const auto& item : activeList()) {
-        if (!isSystemBubbleId(item.id)) {
-            pushRecentLiveAreaId(item.id);
-            if (m_recentLiveIds.size() >= 4) break;
-        }
+        pushRecentLiveAreaId(item.id);
+        if (m_recentLiveIds.size() >= 4) break;
     }
     if (const cards::Game* cur = focusedItem()) {
         m_bubbleGrid.notifySelectionChanged(cur->id);
@@ -244,8 +235,8 @@ bool VitaHomeActivity::onCreate() {
 
 #ifdef SWITCHU_MENU
     const float ms = static_cast<float>(armTicksToNs(armGetSystemTick() - tStart)) / 1e6f;
-    DebugLog::log("[psvita] onCreate ready in %.1f ms (atBoot=%d all=%zu xci=%zu apps=%zu nro=%zu tv=%d)",
-                  ms, m_atBoot ? 1 : 0, m_lists[0].size(), m_xciGames.size(),
+    DebugLog::log("[psvita] onCreate ready in %.1f ms (atBoot=%d juegos=%zu apps=%zu homebrews=%zu tv=%d)",
+                  ms, m_atBoot ? 1 : 0, m_xciGames.size(),
                   m_installedApps.size(), m_nroApps.size(), m_isTvMode ? 1 : 0);
 #endif
     return true;
@@ -331,7 +322,7 @@ void VitaHomeActivity::saveViewState() const {
             {"category", static_cast<int>(m_category)},
             {"palette", m_wavePaletteIdx},
             {"music", m_musicEnabled},
-            {"sel", {m_sel[0], m_sel[1], m_sel[2], m_sel[3]}},
+            {"sel", {m_sel[0], m_sel[1], m_sel[2]}},
         };
         cards::writeLater(kStateFile, j.dump());
     } catch (...) {}
@@ -342,6 +333,108 @@ const cards::Game* VitaHomeActivity::focusedItem() const {
     if (list.empty()) return nullptr;
     const int idx = std::clamp(activeSel(), 0, static_cast<int>(list.size()) - 1);
     return &list[static_cast<std::size_t>(idx)];
+}
+
+void VitaHomeActivity::applyXciListUpdate(std::vector<cards::Game> newList,
+                                          bool animateUsbDelta,
+                                          bool preserveFocus) {
+    // 1. Deduplicate incoming XCI entries by normalized xciPath (prevents duplicates on repeated USB plug/unplug)
+    std::vector<cards::Game> dedup;
+    dedup.reserve(newList.size());
+    std::unordered_set<std::string> seenPaths;
+    seenPaths.reserve(newList.size());
+    for (auto& g : newList) {
+        const std::string key = toLowerAscii(g.xciPath);
+        if (!key.empty()) {
+            if (!seenPaths.insert(key).second) continue;
+        }
+        dedup.push_back(std::move(g));
+    }
+
+    const std::vector<cards::Game> oldList = m_xciGames;
+
+    std::unordered_set<std::string> oldUsbPaths;
+    std::unordered_set<std::string> newUsbPaths;
+    oldUsbPaths.reserve(oldList.size());
+    newUsbPaths.reserve(dedup.size());
+    for (const auto& g : oldList) {
+        if (g.xciIsUsb && !g.xciPath.empty()) oldUsbPaths.insert(toLowerAscii(g.xciPath));
+    }
+    for (const auto& g : dedup) {
+        if (g.xciIsUsb && !g.xciPath.empty()) newUsbPaths.insert(toLowerAscii(g.xciPath));
+    }
+
+    // Seed RNG cleanly for randomized sequential appearance/disappearance order
+#ifdef __SWITCH__
+    std::mt19937 rng(static_cast<std::uint32_t>(armGetSystemTick() ^ 0xA511E9B3ULL));
+#else
+    std::mt19937 rng(static_cast<std::uint32_t>(std::time(nullptr)));
+#endif
+
+    // 2. USB DISCONNECTED: identify USB-only bubbles that disappeared, shuffle randomly, stagger Zoom-Out
+    if (animateUsbDelta) {
+        std::vector<VitaBubbleGrid::UsbExitBubble> removedBatch;
+        for (int i = 0; i < static_cast<int>(oldList.size()); ++i) {
+            const auto& g = oldList[static_cast<std::size_t>(i)];
+            if (!g.xciIsUsb || g.xciPath.empty()) continue;
+            const std::string key = toLowerAscii(g.xciPath);
+            if (newUsbPaths.find(key) == newUsbPaths.end()) {
+                m_usbEnterAnims.erase(key); // cancel any pending enter animation for this path
+                VitaBubbleGrid::UsbExitBubble ex;
+                ex.pathKey = key;
+                ex.id = g.id;
+                ex.name = g.name;
+                ex.pageIdx = VitaBubbleGrid::pageOf(i);
+                ex.slotIdx = VitaBubbleGrid::slotOf(i);
+                ex.duration = 0.28f;
+                removedBatch.push_back(std::move(ex));
+            }
+        }
+        if (!removedBatch.empty()) {
+            std::shuffle(removedBatch.begin(), removedBatch.end(), rng);
+            // Keep exiting list bounded and deduplicated
+            for (std::size_t rank = 0; rank < removedBatch.size(); ++rank) {
+                const std::string& k = removedBatch[rank].pathKey;
+                m_usbExitingBubbles.erase(
+                    std::remove_if(m_usbExitingBubbles.begin(), m_usbExitingBubbles.end(),
+                                   [&](const VitaBubbleGrid::UsbExitBubble& e) { return e.pathKey == k; }),
+                    m_usbExitingBubbles.end());
+                removedBatch[rank].delay = static_cast<float>(rank) * 0.075f;
+                m_usbExitingBubbles.push_back(std::move(removedBatch[rank]));
+            }
+        }
+    }
+
+    // 3. USB CONNECTED: identify newly added USB-only bubbles, shuffle randomly, stagger Zoom-In
+    if (animateUsbDelta) {
+        std::vector<std::string> addedKeys;
+        for (const auto& g : dedup) {
+            if (!g.xciIsUsb || g.xciPath.empty()) continue;
+            const std::string key = toLowerAscii(g.xciPath);
+            // If this USB file was mid-exit from a rapid unplug/replug, cancel its exit cleanly!
+            m_usbExitingBubbles.erase(
+                std::remove_if(m_usbExitingBubbles.begin(), m_usbExitingBubbles.end(),
+                               [&](const VitaBubbleGrid::UsbExitBubble& e) { return e.pathKey == key; }),
+                m_usbExitingBubbles.end());
+            if (oldUsbPaths.find(key) == oldUsbPaths.end()) {
+                addedKeys.push_back(key);
+            }
+        }
+        if (!addedKeys.empty()) {
+            std::shuffle(addedKeys.begin(), addedKeys.end(), rng);
+            for (std::size_t rank = 0; rank < addedKeys.size(); ++rank) {
+                m_usbEnterAnims[addedKeys[rank]] = UsbEnterAnim{
+                    static_cast<float>(rank) * 0.085f, // sequential staggered delay
+                    0.f,
+                    0.34f,
+                    false,
+                };
+            }
+        }
+    }
+
+    m_xciGames = std::move(dedup);
+    rebuildAllLists(preserveFocus);
 }
 
 void VitaHomeActivity::rebuildAllLists(bool preserveFocus) {
@@ -359,23 +452,13 @@ void VitaHomeActivity::rebuildAllLists(bool preserveFocus) {
     const std::uint64_t mountedTid = m_xci.mountedTitleId();
     m_installedApps = xciflow::filterInstalledApps(m_rawInstalledGames, mountedTid, m_xciGames);
 
-    // Tab 1: XCI Cartridges
-    m_lists[1] = m_xciGames;
-    // Tab 2: Installed Switch Apps
-    m_lists[2] = m_installedApps;
-    // Tab 3: Homebrew NRO Apps
-    m_lists[3] = m_nroApps;
-
-    // Tab 0 (Inicio — Authentic PS Vita unified LiveArea):
-    // Mounted/Running items stay easy to spot, followed by installed apps, XCI cartridges,
-    // Homebrew NROs, and the 5 classic PS Vita System Bubbles.
-    auto& all = m_lists[0];
-    all.clear();
-    all.reserve(m_installedApps.size() + m_xciGames.size() + m_nroApps.size() + 6);
-    for (const auto& g : m_installedApps) all.push_back(g);
-    for (const auto& g : m_xciGames)      all.push_back(g);
-    for (const auto& g : m_nroApps)       all.push_back(g);
-    for (const auto& sb : makeSystemBubbles()) all.push_back(sb);
+    // Exact 3 top categories:
+    //   0: Juegos (XCI SD + USB)
+    //   1: Apps (installed HOS apps & forwarders)
+    //   2: Homebrews (standalone .nro apps)
+    m_lists[0] = m_xciGames;
+    m_lists[1] = m_installedApps;
+    m_lists[2] = m_nroApps;
 
     for (int c = 0; c < kCatCount; ++c) {
         auto& lst = m_lists[static_cast<std::size_t>(c)];
@@ -453,46 +536,26 @@ void VitaHomeActivity::jumpPage(int delta) {
     selectIndex(target, true, true);
 }
 
-void VitaHomeActivity::activateSystemBubble(std::uint64_t sysId) {
-    m_audio.play("select");
-    if (sysId == kSysBubbleSettings) {
-        openConsoleSettings();
-    } else if (sysId == kSysBubbleControllers) {
-        launchControllerSync();
-    } else if (sysId == kSysBubbleWallpaper) {
-        m_wavePaletteIdx = (m_wavePaletteIdx + 1) % VitaWaveBackground::kPaletteCount;
-        m_waveBg.setPalette(m_wavePaletteIdx, false);
-        saveViewState();
-        showToast(std::string("Fondo PS Vita: ") + VitaWaveBackground::paletteName(m_wavePaletteIdx));
-    } else if (sysId == kSysBubbleThemes) {
-        openThemeSwitchMenu();
-    } else if (sysId == kSysBubbleRescan) {
-        startXciScan(true);
-        startInstalledRefresh();
-        showToast("Escaneando cartuchos y aplicaciones...");
-    }
-}
-
 void VitaHomeActivity::activateBubble(const cards::Game& g, bool titleOverride) {
     if (isBusy() || m_actionCooldown > 0.f) return;
 
-    if (isSystemBubbleId(g.id)) {
-        activateSystemBubble(g.id);
-        return;
-    }
-
-    // Strict R+A Title Override bypasses LiveArea card immediately so R stays held for Atmosphère loader
+    // Strict R+A Title Override bypasses LiveArea immediately so R stays held for Atmosphère loader
     if (titleOverride && !g.isXci() && g.path.empty()) {
         launchInstalledApp(g, /*titleOverride=*/true);
         return;
     }
 
-    // Open authentic PS Vita full-screen LiveArea page with top-down film peel transition!
+    // Compute exact current screen position & radius of the selected bubble for 1:1 continuous 3D transition!
+    nxui::Vec2 originCenter{640.f, 362.f};
+    float originRadius = VitaBubbleGrid::kRestRadius * 1.135f;
+    m_bubbleGrid.queryBubblePose(activeSel(), g.id, activePageScroll(), m_edgeBounceY,
+                                 m_time, m_isTvMode, originCenter, originRadius);
+
     const bool mounted = g.isXci() && m_xci.isMounted(g);
     const std::uint64_t checkTid = g.isXci() ? g.xciTitleId : g.id;
     const bool running = (checkTid != 0 && g.path.empty()) && isTitleRunning(checkTid);
     pushRecentLiveAreaId(g.id);
-    m_liveArea.open(g, mounted, running, m_selectedUserName);
+    m_liveArea.open(g, mounted, running, m_selectedUserName, originCenter, originRadius);
     m_audio.play("peel_open");
     app().requestRedraw();
 }
@@ -1084,7 +1147,7 @@ void VitaHomeActivity::updateLiveAreaInput() {
         handleLiveAreaAction(m_liveArea.activateSelected());
     } else if (in.touchUp()) {
         const float tx = in.touchX(), ty = in.touchY();
-        if (m_statusBar.hitTestHomeHouse(tx, ty)) {
+        if (m_statusBar.hitTestHomeHouse(tx, ty, m_recentLiveIds.size())) {
             handleLiveAreaAction(VitaLiveAreaCard::Action::Back);
             return;
         }
@@ -1704,6 +1767,52 @@ void VitaHomeActivity::onUpdate(float dt) {
         }
     }
 
+    // Keep LiveArea origin bubble pose synced so closing (B) always lands pixel-perfectly on its grid slot!
+    if (m_liveArea.isOpen()) {
+        nxui::Vec2 originCenter{640.f, 362.f};
+        float originRadius = VitaBubbleGrid::kRestRadius * 1.135f;
+        m_bubbleGrid.queryBubblePose(activeSel(), m_liveArea.game().id, activePageScroll(), m_edgeBounceY,
+                                     m_time, m_isTvMode, originCenter, originRadius);
+        m_liveArea.updateOriginPose(originCenter, originRadius);
+    }
+
+    // Advance sequential randomized USB Zoom-In / Zoom-Out animations (completely non-blocking!)
+    if (!m_usbEnterAnims.empty()) {
+        for (auto it = m_usbEnterAnims.begin(); it != m_usbEnterAnims.end();) {
+            it->second.elapsed += clampedDt;
+            if (!it->second.sfxPlayed && it->second.elapsed >= it->second.delay) {
+                it->second.sfxPlayed = true;
+                if ((m_time - m_lastUsbPopSfxTime) >= 0.068f && m_category == VitaCategory::Games) {
+                    m_lastUsbPopSfxTime = m_time;
+                    m_audio.play("move");
+                }
+            }
+            if (it->second.elapsed >= it->second.delay + it->second.duration) {
+                it = m_usbEnterAnims.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (!m_usbExitingBubbles.empty()) {
+        for (auto& ex : m_usbExitingBubbles) {
+            ex.elapsed += clampedDt;
+            if (!ex.sfxPlayed && ex.elapsed >= ex.delay) {
+                ex.sfxPlayed = true;
+                if ((m_time - m_lastUsbPopSfxTime) >= 0.068f && m_category == VitaCategory::Games) {
+                    m_lastUsbPopSfxTime = m_time;
+                    m_audio.play("bounce");
+                }
+            }
+        }
+        m_usbExitingBubbles.erase(
+            std::remove_if(m_usbExitingBubbles.begin(), m_usbExitingBubbles.end(),
+                           [](const VitaBubbleGrid::UsbExitBubble& e) {
+                               return e.elapsed >= e.delay + e.duration;
+                           }),
+            m_usbExitingBubbles.end());
+    }
+
     // Poll async background jobs
     if (m_storageJob.valid() &&
         m_storageJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -1725,10 +1834,12 @@ void VitaHomeActivity::onUpdate(float dt) {
         m_xciScanJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         m_xciScanJob.get();
         m_storageSummary = m_xci.summary();
-        m_xciGames = m_xci.games(cards::XciFilter::All);
+        applyXciListUpdate(m_xci.games(cards::XciFilter::All),
+                           /*animateUsbDelta=*/m_hasUsbBaseline,
+                           /*preserveFocus=*/true);
+        m_hasUsbBaseline = true;
         if (m_xciScanWasForced) m_artCache.invalidateXci();
         else m_artCache.invalidateFallbackXci();
-        rebuildAllLists(true);
         m_artCache.prefetch(activeList(), activeSel(), 18);
     }
 
@@ -1755,11 +1866,12 @@ void VitaHomeActivity::onUpdate(float dt) {
         m_usbPollJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         if (m_usbPollJob.get()) {
             m_storageSummary = m_xci.summary();
-            m_xciGames = m_xci.games(cards::XciFilter::All);
+            applyXciListUpdate(m_xci.games(cards::XciFilter::All),
+                               /*animateUsbDelta=*/true,
+                               /*preserveFocus=*/true);
+            m_hasUsbBaseline = true;
             m_artCache.invalidateFallbackXci();
-            rebuildAllLists(true);
             m_artCache.prefetch(activeList(), activeSel(), 18);
-            m_audio.play("select");
         }
     }
 
@@ -2018,11 +2130,10 @@ void VitaHomeActivity::onUpdate(float dt) {
 }
 
 void VitaHomeActivity::drawBottomGuide(nxui::Renderer& r) {
-    const float a = m_introAlpha * (1.f - m_liveArea.peelProgress());
+    const float a = m_introAlpha * std::clamp(1.f - m_liveArea.transitionT() * 3.5f, 0.f, 1.f);
     if (a <= 0.02f) return;
 
-    // Ultra-clean whisper hint along bottom margin (preserves authentic uncluttered PS Vita aesthetic)
-    const char* guide = "[A] LiveArea   •   [Y] Color ondas   •   [ZL/ZR] Pagina   •   [L/R] Filtro   •   [+] Menu";
+    const char* guide = "[A] LiveArea   •   [Y] Color ondas   •   [ZL/ZR] Pagina   •   [L/R] Categoria   •   [+] Menu";
     const float sc = 0.68f;
     const nxui::Vec2 sz = m_subFont.measure(guide);
     const float tx = (1280.f - sz.x * sc) * 0.5f;
@@ -2034,12 +2145,12 @@ void VitaHomeActivity::drawBottomGuide(nxui::Renderer& r) {
 }
 
 void VitaHomeActivity::drawEmptyState(nxui::Renderer& r) {
-    const char* msg = (m_category == VitaCategory::Cartridges)
-        ? (m_xciScanJob.valid() ? "Escaneando cartuchos .xci en microSD y USB..."
-                                : "No se encontraron cartuchos .xci")
-        : (m_category == VitaCategory::Homebrew)
-            ? "No se encontraron aplicaciones .nro en sdmc:/switch/"
-            : "No hay aplicaciones en esta categoria";
+    const char* msg = (m_category == VitaCategory::Games)
+        ? (m_xciScanJob.valid() ? "Escaneando juegos .xci en microSD y USB..."
+                                : "No se encontraron juegos .xci (/games, /xci, / o USB)")
+        : (m_category == VitaCategory::Homebrews)
+            ? "No se encontraron homebrews .nro en sdmc:/switch/"
+            : "No hay aplicaciones instaladas";
     const nxui::Vec2 sz = m_subFont.measure(msg);
     const float pw = sz.x + 48.f;
     const nxui::Rect card{(1280.f - pw) * 0.5f, 330.f, pw, 72.f};
@@ -2209,14 +2320,25 @@ void VitaHomeActivity::drawOverlay(nxui::Renderer& r) {
 void VitaHomeActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
-    const float peel = m_liveArea.peelProgress();
+    const float transT = m_liveArea.transitionT();
 
-    // 1. Iconic dynamic PlayStation Vita silk-wave background (reactive to selection & scrolling)
+    // 1. Dynamic PlayStation Vita silk-wave background
     m_waveBg.draw(r, activePageScroll(), m_introAlpha);
 
-    // 2. Staggered 3-4-3 LiveArea circular bubble grid (recedes smoothly into 3D depth as LiveArea peels open)
+    // Build lightweight map of active USB Zoom-In progresses for Jogos (Juegos) tab
+    std::unordered_map<std::string, float> usbEnterMap;
+    if (m_category == VitaCategory::Games && !m_usbEnterAnims.empty()) {
+        usbEnterMap.reserve(m_usbEnterAnims.size());
+        for (const auto& [k, anim] : m_usbEnterAnims) {
+            const float p = (anim.elapsed - anim.delay) / std::max(0.01f, anim.duration);
+            usbEnterMap.emplace(k, std::clamp(p, 0.f, 1.f));
+        }
+    }
+
+    // 2. Staggered 3-4-3 LiveArea circular bubble grid (scatters radially + blurs out as LiveArea opens)
     const auto& list = activeList();
-    if (list.empty()) {
+    const bool hasExitingHere = (m_category == VitaCategory::Games) && !m_usbExitingBubbles.empty();
+    if (list.empty() && !hasExitingHere) {
         drawEmptyState(r);
     } else {
         VitaBubbleGrid::RenderParams gp{};
@@ -2227,19 +2349,29 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         gp.runningIndex = findRunningIndexIn(list);
         gp.nowSec = m_time;
         gp.alpha = m_introAlpha;
-        gp.liveAreaProgress = peel;
+        gp.liveAreaTransition = transT;
+        gp.transitionItemId = m_liveArea.isOpen() ? m_liveArea.game().id : 0;
         gp.isTvMode = m_isTvMode;
+        gp.usbEnterProgress = usbEnterMap.empty() ? nullptr : &usbEnterMap;
+        gp.usbExiting = hasExitingHere ? &m_usbExitingBubbles : nullptr;
         m_bubbleGrid.draw(r, list, m_artCache, &m_subFont, &m_badgeFont, gp);
     }
 
     drawBottomGuide(r);
 
-    // 3. Full-screen LiveArea page unfolding from beneath the black status bar like a glossy film!
+    // 3. Pass 1 of LiveArea continuous transition: rectangular LiveArea page emerges behind the 3D sphere
+    //    with its top-right physical folded corner unfolding smoothly (and folding back on B!)
     if (m_liveArea.isOpen()) {
-        m_liveArea.draw(r, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, m_time);
+        m_liveArea.drawLiveAreaSheet(r, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, m_time);
     }
 
-    // 4. Pure black PlayStation Vita top status bar + Home House + mini-icons + large corner orb ALWAYS on top!
+    // 4. Pass 2 of LiveArea continuous transition: selected 3D sphere sinks, rotates backward & upward
+    //    with dynamic specular sheen & dissolves into transparency (and spins back forward/down into slot on B!)
+    if (m_liveArea.isOpen()) {
+        m_liveArea.drawTransitionSphere3D(r, m_artCache, m_time);
+    }
+
+    // 5. Pure black PlayStation Vita top status bar + centered Home House + mini-icons + corner orb ALWAYS on top!
     {
         VitaStatusBar::DrawParams sp{};
         sp.category = m_category;
@@ -2260,7 +2392,7 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         m_statusBar.draw(r, m_artCache, &m_subFont, sp);
     }
 
-    // 5. System modals & overlays (Toast -> Quick Menu -> User Picker -> Console Settings -> Dialog)
+    // 6. System modals & overlays
     drawToast(r);
     drawOverlay(r);
     drawUserPicker(r);

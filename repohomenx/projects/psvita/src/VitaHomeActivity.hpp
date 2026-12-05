@@ -78,6 +78,13 @@ private:
         std::vector<cards::Game> nroApps;
     };
 
+    struct UsbEnterAnim {
+        float delay = 0.f;
+        float elapsed = 0.f;
+        float duration = 0.34f;
+        bool sfxPlayed = false;
+    };
+
     struct TitleUserPolicy {
         std::uint8_t account = 1;
         std::uint8_t option = 0;
@@ -95,6 +102,7 @@ private:
     const cards::Game* focusedItem() const;
 
     // Catalog building & navigation
+    void applyXciListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
     void rebuildAllLists(bool preserveFocus);
     void switchCategory(int delta);
     void setCategory(VitaCategory cat);
@@ -102,7 +110,6 @@ private:
     void jumpPage(int delta);
     void pushRecentLiveAreaId(std::uint64_t id);
     void activateBubble(const cards::Game& g, bool titleOverride = false);
-    void activateSystemBubble(std::uint64_t sysId);
 
     // Async scans & telemetry
     void startInitialScans();
@@ -216,15 +223,21 @@ private:
     std::vector<cards::Game> m_installedApps;
     std::vector<cards::Game> m_nroApps;
 
-    VitaCategory m_category = VitaCategory::All;
+    VitaCategory m_category = VitaCategory::Games;
     std::array<std::vector<cards::Game>, kCatCount> m_lists{};
-    std::array<int, kCatCount> m_sel{0, 0, 0, 0};
-    std::array<float, kCatCount> m_pageScroll{0.f, 0.f, 0.f, 0.f};
-    std::array<float, kCatCount> m_pageScrollVel{0.f, 0.f, 0.f, 0.f};
+    std::array<int, kCatCount> m_sel{0, 0, 0};
+    std::array<float, kCatCount> m_pageScroll{0.f, 0.f, 0.f};
+    std::array<float, kCatCount> m_pageScrollVel{0.f, 0.f, 0.f};
     float m_edgeBounceY = 0.f;
     float m_edgeBounceVel = 0.f;
     float m_preferredX = 0.f;
     std::vector<std::uint64_t> m_recentLiveIds;
+
+    // Sequential randomized USB hot-plug Zoom-In / Zoom-Out animations
+    bool m_hasUsbBaseline = false;
+    std::unordered_map<std::string, UsbEnterAnim> m_usbEnterAnims;
+    std::vector<VitaBubbleGrid::UsbExitBubble> m_usbExitingBubbles;
+    float m_lastUsbPopSfxTime = -10.f;
 
     // Theme preferences persisted in psvita_state.json
     int m_wavePaletteIdx = 0;

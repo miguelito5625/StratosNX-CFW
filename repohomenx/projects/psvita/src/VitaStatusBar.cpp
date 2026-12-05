@@ -7,16 +7,20 @@
 namespace psvita {
 namespace {
 
-constexpr const char* kTabLabels[4] = {
-    "Inicio",
-    "XCI",
+constexpr const char* kTabLabels[3] = {
+    "Juegos",
     "Apps",
-    "NRO",
+    "Homebrews",
+};
+
+constexpr float kTabWidths[3] = {
+    88.f,
+    72.f,
+    114.f,
 };
 
 constexpr float kTabStartX = 62.f;
-constexpr float kTabW      = 72.f;
-constexpr float kTabGap    = 5.f;
+constexpr float kTabGap    = 8.f;
 constexpr float kTabY      = 8.f;
 constexpr float kTabH      = 26.f;
 
@@ -24,9 +28,6 @@ constexpr float kTabH      = 26.f;
 constexpr float kOrbCenterX = 1258.f;
 constexpr float kOrbCenterY = 20.f;
 constexpr float kOrbRadius  = 50.f;
-
-// Center Home House icon X coordinate
-constexpr float kHomeHouseX = 560.f;
 
 void drawWifiGlyph(nxui::Renderer& r, float cx, float cy, bool connected, bool ethernet,
                    bool airplane, int strength, float alpha) {
@@ -56,11 +57,8 @@ void drawHomeHouseGlyph(nxui::Renderer& r, float cx, float cy, bool active, floa
     const nxui::Color col = active
         ? nxui::Color(0.96f, 0.98f, 1.f, alpha)
         : nxui::Color(0.62f, 0.68f, 0.76f, 0.78f * alpha);
-    // Roof triangle
     r.drawTriangle({cx, cy - 12.f}, {cx - 13.f, cy - 1.f}, {cx + 13.f, cy - 1.f}, col);
-    // House body
     r.drawRect({cx - 9.f, cy - 1.f, 18.f, 11.f}, col);
-    // Tiny black doorway cutout
     r.drawRect({cx - 2.6f, cy + 3.f, 5.2f, 7.5f}, nxui::Color(0.02f, 0.02f, 0.04f, alpha));
 }
 
@@ -72,14 +70,12 @@ void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool ch
     constexpr float bh = 19.f;
     const float y = cy - bh * 0.5f;
 
-    // Subtle emerald-cyan glow halo behind battery while charging
     if (charging) {
         const float pulse = 0.55f + 0.45f * std::sin(nowSec * 3.6f);
         r.drawRoundedRect({x - 3.f, y - 3.f, bw + 9.f, bh + 6.f},
                           nxui::Color(0.28f, 0.94f, 0.58f, 0.22f * pulse * alpha), 6.f);
     }
 
-    // Metallic dark-silver housing + right terminal nub
     const nxui::Color frameCol = charging
         ? nxui::Color(0.62f, 0.98f, 0.78f, 0.95f * alpha)
         : nxui::Color(0.64f, 0.68f, 0.72f, 0.92f * alpha);
@@ -92,7 +88,6 @@ void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool ch
         nxui::Color topCol(0.56f, 0.96f, 0.28f, 0.98f * alpha);
         nxui::Color botCol(0.24f, 0.68f, 0.10f, 0.98f * alpha);
         if (charging) {
-            // Vibrant animated charging emerald-lime gradient
             const float pulse = 0.5f + 0.5f * std::sin(nowSec * 3.6f);
             topCol = nxui::Color(0.40f + 0.24f * pulse, 1.00f, 0.52f + 0.20f * pulse, 0.98f * alpha);
             botCol = nxui::Color(0.10f, 0.72f, 0.34f, 0.98f * alpha);
@@ -107,10 +102,8 @@ void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool ch
         const float innerMaxW = bw - 5.f;
         const float fw = std::max(3.f, innerMaxW * ratio);
         r.drawGradientRect({x + 2.5f, y + 2.5f, fw, bh - 5.f}, topCol, botCol);
-        // Glossy top horizontal shine inside battery bar
         r.drawRect({x + 2.5f, y + 2.5f, fw, 3.2f}, nxui::Color(1.f, 1.f, 1.f, 0.34f * alpha));
 
-        // Subtle traveling charge gleam inside the battery while charging
         if (charging && fw > 8.f) {
             const float sweep = std::fmod(nowSec * 0.95f, 1.f);
             const float gx = x + 2.5f + sweep * std::max(0.f, fw - 7.f);
@@ -119,15 +112,12 @@ void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool ch
         }
     }
 
-    // Crisp high-contrast golden-white lightning bolt directly over the battery when CHARGING!
     if (charging) {
         const float bx = x + bw * 0.5f;
         const float by = cy;
-        // Dark contrast shadow behind bolt
         const nxui::Color sh(0.02f, 0.08f, 0.04f, 0.88f * alpha);
         r.drawTriangle({bx + 2.5f, by - 8.5f}, {bx - 6.0f, by + 1.5f}, {bx + 0.8f, by + 1.5f}, sh);
         r.drawTriangle({bx - 0.8f, by - 1.5f}, {bx + 6.0f, by - 1.5f}, {bx - 2.5f, by + 8.5f}, sh);
-        // Bright gold-white lightning bolt
         const nxui::Color bolt(1.f, 0.96f, 0.42f, alpha);
         r.drawTriangle({bx + 1.8f, by - 7.5f}, {bx - 4.8f, by + 0.8f}, {bx + 0.5f, by + 0.8f}, bolt);
         r.drawTriangle({bx - 0.5f, by - 0.8f}, {bx + 4.8f, by - 0.8f}, {bx - 1.8f, by + 7.5f}, bolt);
@@ -136,18 +126,42 @@ void drawVitaBatteryGlyph(nxui::Renderer& r, float x, float cy, int pct, bool ch
 
 } // namespace
 
+float VitaStatusBar::tabX(int idx) {
+    idx = std::clamp(idx, 0, kTabCount - 1);
+    float x = kTabStartX;
+    for (int i = 0; i < idx; ++i) x += kTabWidths[i] + kTabGap;
+    return x;
+}
+
+float VitaStatusBar::tabWidth(int idx) {
+    idx = std::clamp(idx, 0, kTabCount - 1);
+    return kTabWidths[idx];
+}
+
+float VitaStatusBar::homeHouseX(std::size_t recentCount) {
+    const std::size_t n = std::min<std::size_t>(recentCount, 4);
+    // Visually center [HomeHouse + n mini-icons] cleanly around x = 640
+    const float span = (n > 0) ? (34.f + static_cast<float>(n - 1) * 32.f) : 0.f;
+    return 640.f - span * 0.5f;
+}
+
 void VitaStatusBar::update(float dt, VitaCategory active) {
-    const float target = static_cast<float>(active);
-    const float k = 1.f - std::exp(-15.f * dt);
-    m_pillPos += (target - m_pillPos) * k;
-    if (std::abs(target - m_pillPos) < 0.002f) m_pillPos = target;
+    const int idx = std::clamp(static_cast<int>(active), 0, kTabCount - 1);
+    const float targetX = tabX(idx);
+    const float targetW = tabWidth(idx);
+    const float k = 1.f - std::exp(-16.f * dt);
+    m_pillX += (targetX - m_pillX) * k;
+    m_pillW += (targetW - m_pillW) * k;
+    if (std::abs(targetX - m_pillX) < 0.1f) m_pillX = targetX;
+    if (std::abs(targetW - m_pillW) < 0.1f) m_pillW = targetW;
 }
 
 int VitaStatusBar::hitTestTab(float x, float y) const {
     if (y > kBarH + 6.f) return -1;
     for (int i = 0; i < kTabCount; ++i) {
-        const float tx = kTabStartX + i * (kTabW + kTabGap);
-        if (x >= tx - 3.f && x <= tx + kTabW + 3.f) return i;
+        const float tx = tabX(i);
+        const float tw = tabWidth(i);
+        if (x >= tx - 3.f && x <= tx + tw + 3.f) return i;
     }
     return -1;
 }
@@ -158,8 +172,8 @@ bool VitaStatusBar::hitTestNotifOrb(float x, float y) const {
     return (dx * dx + dy * dy) <= (kOrbRadius + 10.f) * (kOrbRadius + 10.f);
 }
 
-bool VitaStatusBar::hitTestHomeHouse(float x, float y) const {
-    return y <= kBarH + 4.f && std::abs(x - kHomeHouseX) <= 22.f;
+bool VitaStatusBar::hitTestHomeHouse(float x, float y, std::size_t recentCount) const {
+    return y <= kBarH + 4.f && std::abs(x - homeHouseX(recentCount)) <= 24.f;
 }
 
 void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font, const DrawParams& p) const {
@@ -172,38 +186,39 @@ void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font,
                        nxui::Color(0.005f, 0.008f, 0.014f, 0.96f * a));
     r.drawRect({0.f, kBarH - 1.f, 1280.f, 1.f}, nxui::Color(0.28f, 0.36f, 0.48f, 0.30f * a));
 
-    // 2. Left side: Wi-Fi glyph + sleek category filter tabs
+    // 2. Left side: Wi-Fi glyph + 3 clean category tabs (Juegos / Apps / Homebrews)
     if (p.sys.valid) {
         drawWifiGlyph(r, 32.f, kBarH * 0.5f, p.sys.wifiConnected, p.sys.isEthernet,
                       p.sys.airplaneMode, p.sys.wifiStrength, a);
     }
 
     {
-        const float px = kTabStartX + m_pillPos * (kTabW + kTabGap);
-        r.drawRoundedRect({px, kTabY, kTabW, kTabH},
+        r.drawRoundedRect({m_pillX, kTabY, m_pillW, kTabH},
                           nxui::Color(0.18f, 0.62f, 1.f, 0.34f * a), 13.f);
-        r.drawRoundedRectOutline({px, kTabY, kTabW, kTabH},
+        r.drawRoundedRectOutline({m_pillX, kTabY, m_pillW, kTabH},
                                  nxui::Color(0.55f, 0.88f, 1.f, 0.72f * a), 13.f, 1.2f);
     }
     for (int i = 0; i < kTabCount; ++i) {
-        const float tx = kTabStartX + i * (kTabW + kTabGap);
+        const float tx = tabX(i);
+        const float tw = tabWidth(i);
         const bool active = (i == static_cast<int>(p.category));
-        const float sc = 0.72f;
+        const float sc = 0.74f;
         const nxui::Vec2 sz = font->measure(kTabLabels[i]);
         r.drawText(kTabLabels[i],
-                   {tx + (kTabW - sz.x * sc) * 0.5f, kTabY + (kTabH - sz.y * sc) * 0.5f},
+                   {tx + (tw - sz.x * sc) * 0.5f, kTabY + (kTabH - sz.y * sc) * 0.5f},
                    font,
-                   active ? nxui::Color(1.f, 1.f, 1.f, a) : nxui::Color(0.66f, 0.72f, 0.80f, 0.82f * a),
+                   active ? nxui::Color(1.f, 1.f, 1.f, a) : nxui::Color(0.68f, 0.74f, 0.82f, 0.84f * a),
                    sc);
     }
 
-    // 3. Center: Iconic PlayStation Vita Home House + circular LiveArea mini-icons strip!
-    drawHomeHouseGlyph(r, kHomeHouseX, kBarH * 0.5f, !p.liveAreaOpen, a);
-
+    // 3. Center: Visually centered Home House + recent LiveArea circular mini-icons
     const std::size_t miniCount = std::min<std::size_t>(p.recentBubbleIds.size(), 4);
+    const float hx = homeHouseX(miniCount);
+    drawHomeHouseGlyph(r, hx, kBarH * 0.5f, !p.liveAreaOpen, a);
+
     for (std::size_t i = 0; i < miniCount; ++i) {
         const std::uint64_t bid = p.recentBubbleIds[i];
-        const float mx = kHomeHouseX + 34.f + static_cast<float>(i) * 32.f;
+        const float mx = hx + 34.f + static_cast<float>(i) * 32.f;
         const float my = kBarH * 0.5f;
         const float mr = 12.f;
         const bool isActiveLive = p.liveAreaOpen && (bid == p.liveAreaItemId);
@@ -211,7 +226,7 @@ void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font,
 
         float fade = 0.f;
         if (const nxui::Texture* tex = art.find(bid, p.nowSec, fade)) {
-            const float ia = isActiveLive ? a : (0.58f * a);
+            const float ia = isActiveLive ? a : (0.60f * a);
             r.drawTextureRounded(tex, mrect, mr, nxui::Color(1.f, 1.f, 1.f, fade * ia));
         } else {
             r.drawCircle({mx, my}, mr, nxui::Color(0.22f, 0.44f, 0.72f, 0.65f * a), 18);
@@ -222,14 +237,13 @@ void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font,
         }
     }
 
-    // 4. Right side: Compact storage readout + Bold Vita Clock (9:34 PM) + Green PS Vita Battery
+    // 4. Right side: Compact storage readout + Bold Vita Clock + Battery with % & charging indicator
     float rightX = 1190.f;
 
     if (p.sys.valid && p.sys.batteryPercent >= 0) {
         rightX -= 46.f;
         drawVitaBatteryGlyph(r, rightX, kBarH * 0.5f, p.sys.batteryPercent, p.sys.charging, p.nowSec, a);
 
-        // Crisp battery percentage beside icon (bright mint-green when charging, clean white when on battery)
         char batBuf[16]{};
         std::snprintf(batBuf, sizeof(batBuf), "%d%%", p.sys.batteryPercent);
         const float bSc = 0.70f;
@@ -276,13 +290,11 @@ void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font,
                    font, nxui::Color(0.68f, 0.78f, 0.90f, 0.80f * a), sc);
     }
 
-    // 5. Iconic PlayStation Vita Top-Right Corner Notification Quarter-Sphere!
-    //    Overlaps slightly below the black bar just like the reference screenshot.
+    // 5. Iconic PlayStation Vita Top-Right Corner Notification Quarter-Sphere
     {
         const bool lit = p.hasMountedCart || p.hasRunningApp;
         const float pulse = lit ? (0.65f + 0.35f * std::sin(p.nowSec * 3.2f)) : 0.f;
 
-        // Soft cast shadow onto blue wallpaper beneath the protruding corner orb
         r.drawCircle({kOrbCenterX - 3.f, kOrbCenterY + 5.f}, kOrbRadius + 4.f,
                      nxui::Color(0.01f, 0.03f, 0.08f, 0.45f * a), 40);
 
@@ -291,22 +303,18 @@ void VitaStatusBar::draw(nxui::Renderer& r, VitaArtCache& art, nxui::Font* font,
                          nxui::Color(0.28f, 0.84f, 1.f, 0.24f * pulse * a), 40);
         }
 
-        // Translucent glossy sky-blue sphere body
         const nxui::Color baseCol = lit
             ? nxui::Color(0.18f, 0.62f, 0.96f, 0.96f * a)
             : nxui::Color(0.30f, 0.48f, 0.72f, 0.92f * a);
         r.drawCircle({kOrbCenterX, kOrbCenterY}, kOrbRadius, baseCol, 44);
 
-        // Lower-left luminous bounce highlight inside corner orb (matches screenshot's bright blue bottom-left rim)
         r.drawCircle({kOrbCenterX - 10.f, kOrbCenterY + 10.f}, kOrbRadius * 0.72f,
                      nxui::Color(0.64f, 0.84f, 1.f, 0.26f * a), 32);
 
-        // Crisp bright outer rim arc
         r.drawRoundedRectOutline(
             {kOrbCenterX - kOrbRadius, kOrbCenterY - kOrbRadius, kOrbRadius * 2.f, kOrbRadius * 2.f},
             nxui::Color(0.84f, 0.94f, 1.f, (0.68f + 0.24f * pulse) * a), kOrbRadius, 2.0f);
 
-        // Subtle notification badge dot when a cartridge is mounted or app is running
         if (lit) {
             const nxui::Color dot = p.hasRunningApp
                 ? nxui::Color(0.32f, 1.f, 0.66f, a)
