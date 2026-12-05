@@ -75,13 +75,14 @@ std::string tr(const char* key, const char* fallback) {
     return nxui::I18n::instance().tr(key, fallback);
 }
 
-// HOME's look, read by the menu when it starts: "cards" = CardsNX, "xciflow" = XCIFlow, else HomeNX.
+// HOME's look, read by the menu when it starts: "cards" = CardsNX, "xciflow" = XCIFlow, "psvita" = PS Vita, else HomeNX.
 constexpr const char* kHomeStyle = "sdmc:/config/SwitchU/frontend.txt";
 
 const char* styleId(ManagerActivity::HomeStyle style) {
     switch (style) {
         case ManagerActivity::HomeStyle::CardsNX: return "cards";
         case ManagerActivity::HomeStyle::XCIFlow: return "xciflow";
+        case ManagerActivity::HomeStyle::PSVita:  return "psvita";
         case ManagerActivity::HomeStyle::HomeNX:
         default: return "homenx";
     }
@@ -91,6 +92,7 @@ const char* styleDisplayName(ManagerActivity::HomeStyle style) {
     switch (style) {
         case ManagerActivity::HomeStyle::CardsNX: return "CardsNX";
         case ManagerActivity::HomeStyle::XCIFlow: return "XCIFlow";
+        case ManagerActivity::HomeStyle::PSVita:  return "PS Vita";
         case ManagerActivity::HomeStyle::HomeNX:
         default: return "HomeNX";
     }
@@ -110,7 +112,8 @@ ManagerActivity::HomeStyle readHomeStyle() {
     std::ifstream in(kHomeStyle);
     std::getline(in, line);
     if (line.rfind("xciflow", 0) == 0) return ManagerActivity::HomeStyle::XCIFlow;
-    if (line.rfind("cards", 0) == 0) return ManagerActivity::HomeStyle::CardsNX;
+    if (line.rfind("psvita", 0) == 0)  return ManagerActivity::HomeStyle::PSVita;
+    if (line.rfind("cards", 0) == 0)   return ManagerActivity::HomeStyle::CardsNX;
     return ManagerActivity::HomeStyle::HomeNX;
 }
 
@@ -189,7 +192,7 @@ bool ManagerActivity::onCreate() {
     rootBox().addChild(m_titleLabel);
 
     m_subtitleLabel = std::make_shared<nxui::Label>(
-        tr("manager.subtitle3", "Turn HOME on or off, pick HomeNX, CardsNX or XCIFlow as HOME, and keep them up to date."));
+        tr("manager.subtitle4", "Turn HOME on or off, pick HomeNX, CardsNX, XCIFlow or PS Vita as HOME, and keep them up to date."));
     m_subtitleLabel->setFont(&m_smallFont);
     m_subtitleLabel->setScale(0.86f);
     m_subtitleLabel->setTextColor(m_theme.textSecondary);
@@ -367,6 +370,8 @@ void ManagerActivity::refreshPresentation() {
     } else if (m_restartRequired && m_styleChanged) {
         if (m_homeStyle == HomeStyle::XCIFlow) {
             m_detailLabel->setText(tr("manager.next_boot_xciflow", "XCIFlow 3D will be your HOME after the restart."));
+        } else if (m_homeStyle == HomeStyle::PSVita) {
+            m_detailLabel->setText(tr("manager.next_boot_psvita", "PS Vita LiveArea will be your HOME after the restart."));
         } else if (m_homeStyle == HomeStyle::CardsNX) {
             m_detailLabel->setText(tr("manager.next_boot_cards", "CardsNX will be your HOME after the restart."));
         } else {
@@ -699,16 +704,18 @@ void ManagerActivity::requestHomeStyle() {
         focusFirstAvailable();
     };
 
-    const int initial = m_homeStyle == HomeStyle::XCIFlow ? 2
+    const int initial = m_homeStyle == HomeStyle::PSVita  ? 3
+                      : m_homeStyle == HomeStyle::XCIFlow ? 2
                       : m_homeStyle == HomeStyle::CardsNX ? 1 : 0;
     m_dialog->show(
         tr("manager.theme_title", "Choose HOME theme"),
-        tr("manager.theme_message",
-           "Pick HomeNX (folders), CardsNX (box-art cards) or XCIFlow (3D cartridge carousel). Press B to cancel. Changes take effect after a restart."),
+        tr("manager.theme_message4",
+           "Pick HomeNX (folders), CardsNX (box-art cards), XCIFlow (3D cartridges) or PS Vita (LiveArea bubbles). Press B to cancel. Changes take effect after a restart."),
         {
-            {"HomeNX", [applyStyle]() { applyStyle(HomeStyle::HomeNX); }, true},
+            {"HomeNX",  [applyStyle]() { applyStyle(HomeStyle::HomeNX); },  true},
             {"CardsNX", [applyStyle]() { applyStyle(HomeStyle::CardsNX); }, true},
             {"XCIFlow", [applyStyle]() { applyStyle(HomeStyle::XCIFlow); }, true},
+            {"PS Vita", [applyStyle]() { applyStyle(HomeStyle::PSVita); },  true},
         }, initial);
     focusManager().setFocus(m_dialog.get());
 }
@@ -875,7 +882,6 @@ void ManagerActivity::onRender(nxui::Renderer&) {
 void ManagerActivity::drawDecor(nxui::Renderer& r) {
     const float t = seconds();
     const nxui::Color text = m_theme.textPrimary;
-    const nxui::Color muted = m_theme.textSecondary;
 
     if (m_appIcon.valid())
         r.drawTextureRounded(&m_appIcon, {72.f, 44.f, 70.f, 70.f}, 18.f);
@@ -914,39 +920,50 @@ void ManagerActivity::drawDecor(nxui::Renderer& r) {
         r.drawCircle({u.x + 22.f, u.y - 22.f}, 7.f, nxui::Color(0.95f, 0.3f, 0.32f, 1.f), 20);
     r.drawText(tr("manager.updates", "Updates"), {752.f, 178.f}, &m_bodyFont, text, 1.f);
 
-    // Home screen: which look HOME has, the three themes side by side as mini cards.
+    // Home screen: which look HOME has, the four themes side by side as mini cards.
     r.drawText(tr("manager.home_screen", "Home screen"), {676.f, 418.f}, &m_bodyFont, text, 1.f);
     struct Look { const char* name; HomeStyle style; float x; };
     const Look looks[] = {
         {"HomeNX",  HomeStyle::HomeNX,  676.f},
-        {"CardsNX", HomeStyle::CardsNX, 846.f},
-        {"XCIFlow", HomeStyle::XCIFlow, 1016.f},
+        {"CardsNX", HomeStyle::CardsNX, 803.f},
+        {"XCIFlow", HomeStyle::XCIFlow, 930.f},
+        {"PS Vita", HomeStyle::PSVita,  1057.f},
     };
     for (const Look& l : looks) {
         const bool now = l.style == m_homeStyle;
-        const nxui::Rect box{l.x, 456.f, 160.f, 70.f};
-        r.drawRoundedRect(box, text.withAlpha(now ? 0.11f : 0.04f), 14.f);
+        const nxui::Rect box{l.x, 456.f, 119.f, 70.f};
+        r.drawRoundedRect(box, text.withAlpha(now ? 0.12f : 0.04f), 14.f);
         r.drawRoundedRectOutline(box, now ? nxui::Color(0.30f, 0.62f, 1.f, 1.f) : m_theme.panelBorder.withAlpha(0.5f), 14.f,
                                  now ? 2.5f : 1.2f);
+        const float cx = box.x + box.width * 0.5f;
         if (l.style == HomeStyle::CardsNX) { // three little vertical cards
             for (int i = 0; i < 3; ++i)
-                r.drawRoundedRect({box.x + 12.f + i * 14.f, box.y + 15.f, 11.f, 38.f},
+                r.drawRoundedRect({cx - 19.f + i * 14.f, box.y + 9.f, 10.f, 29.f},
                                   nxui::Color(0.95f, 0.55f + 0.15f * i, 0.4f + 0.2f * i, 0.9f), 3.f);
         } else if (l.style == HomeStyle::XCIFlow) { // 3D cartridge fan + slot LED
-            r.drawRoundedRect({box.x + 11.f, box.y + 20.f, 10.f, 28.f}, nxui::Color(0.32f, 0.35f, 0.42f, 0.9f), 2.5f);
-            r.drawRoundedRect({box.x + 39.f, box.y + 20.f, 10.f, 28.f}, nxui::Color(0.32f, 0.35f, 0.42f, 0.9f), 2.5f);
-            r.drawRoundedRect({box.x + 22.f, box.y + 13.f, 16.f, 36.f}, nxui::Color(0.18f, 0.20f, 0.24f, 1.f), 3.f);
-            r.drawRoundedRect({box.x + 24.f, box.y + 16.f, 12.f, 10.f}, nxui::Color(0.90f, 0.08f, 0.12f, 1.f), 1.5f);
-            r.drawRoundedRect({box.x + 16.f, box.y + 46.f, 28.f, 10.f}, nxui::Color(0.14f, 0.16f, 0.20f, 1.f), 3.f);
-            r.drawCircle({box.x + 39.f, box.y + 51.f}, 2.2f, nxui::Color(0.20f, 0.85f, 1.f, 1.f), 12);
-        } else { // a grid of icons
+            r.drawRoundedRect({cx - 19.f, box.y + 13.f, 9.f, 22.f}, nxui::Color(0.32f, 0.35f, 0.42f, 0.9f), 2.f);
+            r.drawRoundedRect({cx + 10.f, box.y + 13.f, 9.f, 22.f}, nxui::Color(0.32f, 0.35f, 0.42f, 0.9f), 2.f);
+            r.drawRoundedRect({cx - 7.f,  box.y + 8.f, 14.f, 28.f}, nxui::Color(0.18f, 0.20f, 0.24f, 1.f), 2.5f);
+            r.drawRoundedRect({cx - 5.f,  box.y + 11.f, 10.f, 8.f}, nxui::Color(0.90f, 0.08f, 0.12f, 1.f), 1.5f);
+            r.drawCircle({cx + 10.f, box.y + 37.f}, 2.f, nxui::Color(0.20f, 0.85f, 1.f, 1.f), 12);
+        } else if (l.style == HomeStyle::PSVita) { // PS Vita blue wave backdrop + glossy bubbles
+            r.drawRoundedRect({cx - 26.f, box.y + 8.f, 52.f, 30.f}, nxui::Color(0.05f, 0.36f, 0.78f, 0.92f), 7.f);
+            r.drawCircle({cx - 14.f, box.y + 18.f}, 5.5f, nxui::Color(0.35f, 0.85f, 1.f, 0.95f), 16);
+            r.drawCircle({cx,        box.y + 23.f}, 6.2f, nxui::Color(0.95f, 0.55f, 0.30f, 0.96f), 16);
+            r.drawCircle({cx + 14.f, box.y + 18.f}, 5.5f, nxui::Color(0.36f, 0.92f, 0.64f, 0.95f), 16);
+            r.drawCircle({cx - 1.5f, box.y + 20.5f}, 2.0f, nxui::Color(1.f, 1.f, 1.f, 0.55f), 12);
+        } else { // HomeNX grid of icons
             for (int i = 0; i < 6; ++i)
-                r.drawRoundedRect({box.x + 12.f + (i % 3) * 14.f, box.y + 18.f + (i / 3) * 18.f, 11.f, 11.f},
-                                  nxui::Color(0.3f, 0.62f, 1.f, 0.85f), 3.f);
+                r.drawRoundedRect({cx - 19.f + (i % 3) * 14.f, box.y + 10.f + (i / 3) * 14.f, 10.f, 10.f},
+                                  nxui::Color(0.3f, 0.62f, 1.f, 0.85f), 2.5f);
         }
-        r.drawText(l.name, {box.x + 62.f, box.y + 13.f}, &m_smallFont, text, 0.92f);
-        r.drawText(now ? tr("manager.style_now", "Active") : tr("manager.style_pick", "Theme"),
-                   {box.x + 62.f, box.y + 40.f}, &m_smallFont, now ? nxui::Color(0.40f, 0.76f, 1.f, 1.f) : muted, 0.74f);
+        const float nsc = 0.76f;
+        const nxui::Vec2 nsz = m_smallFont.measure(l.name);
+        r.drawText(l.name, {cx - nsz.x * nsc * 0.5f, box.y + 44.f}, &m_smallFont,
+                   now ? nxui::Color(0.55f, 0.88f, 1.f, 1.f) : text, nsc);
+        if (now) {
+            r.drawCircle({box.right() - 10.f, box.y + 10.f}, 3.6f, nxui::Color(0.32f, 0.86f, 1.f, 1.f), 14);
+        }
     }
 }
 

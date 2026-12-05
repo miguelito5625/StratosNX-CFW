@@ -8,7 +8,7 @@ namespace switchu::lock_screen {
 inline bool enabled() {
     std::string frontend;
     std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), frontend);
-    if (frontend.rfind("xciflow", 0) == 0) {
+    if (frontend.rfind("xciflow", 0) == 0 || frontend.rfind("psvita", 0) == 0) {
         return false;
     }
     if (frontend.rfind("cards", 0) == 0) {

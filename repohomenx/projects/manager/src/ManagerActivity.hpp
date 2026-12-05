@@ -28,6 +28,7 @@ public:
         HomeNX,
         CardsNX,
         XCIFlow,
+        PSVita,
     };
 
     bool onCreate() override;
@@ -87,7 +88,7 @@ private:
     std::shared_ptr<nxui::Label> m_helpLabel;
     ButtonView m_toggleButton;
     ButtonView m_updateButton;
-    ButtonView m_styleButton;   // Home screen: HomeNX, CardsNX or XCIFlow
+    ButtonView m_styleButton;   // Home screen: HomeNX, CardsNX, XCIFlow or PS Vita
     HomeStyle m_homeStyle = HomeStyle::HomeNX; // what sdmc:/config/SwitchU/frontend.txt says
     bool m_styleChanged = false;
     ButtonView m_rebootButton;
