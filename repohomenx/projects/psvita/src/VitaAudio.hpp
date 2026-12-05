@@ -27,7 +27,7 @@ public:
     bool soundsEnabled() const { return m_soundsEnabled; }
 
     // Plays a named synthesized PS Vita SFX:
-    // "move", "select", "page", "peel_open", "peel_close", "launch", "cancel", "mount"
+    // "move", "bounce", "select", "page", "peel_open", "peel_close", "launch", "cancel", "mount"
     void play(const char* sound);
 
     void fadeOut(int ms);

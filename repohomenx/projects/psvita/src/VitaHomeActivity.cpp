@@ -223,6 +223,17 @@ bool VitaHomeActivity::onCreate() {
     m_artCache.start(&m_xci, fontBold);
     m_artCache.prefetch(activeList(), activeSel(), 18);
 
+    // Seed initial top-bar recent LiveArea mini-icons with first few real items
+    for (const auto& item : activeList()) {
+        if (!isSystemBubbleId(item.id)) {
+            pushRecentLiveAreaId(item.id);
+            if (m_recentLiveIds.size() >= 4) break;
+        }
+    }
+    if (const cards::Game* cur = focusedItem()) {
+        m_bubbleGrid.notifySelectionChanged(cur->id);
+    }
+
     m_usersJob = std::async(std::launch::async, []() {
         pinWorkerCore();
         return cards::listUsers();
@@ -405,6 +416,14 @@ void VitaHomeActivity::setCategory(VitaCategory cat) {
     app().requestRedraw();
 }
 
+void VitaHomeActivity::pushRecentLiveAreaId(std::uint64_t id) {
+    if (id == 0 || isSystemBubbleId(id)) return;
+    m_recentLiveIds.erase(std::remove(m_recentLiveIds.begin(), m_recentLiveIds.end(), id),
+                          m_recentLiveIds.end());
+    m_recentLiveIds.insert(m_recentLiveIds.begin(), id);
+    if (m_recentLiveIds.size() > 4) m_recentLiveIds.resize(4);
+}
+
 void VitaHomeActivity::selectIndex(int idx, bool playSfx, bool pageChangedSfx) {
     const auto& list = activeList();
     if (list.empty()) return;
@@ -413,6 +432,7 @@ void VitaHomeActivity::selectIndex(int idx, bool playSfx, bool pageChangedSfx) {
     const int oldPage = VitaBubbleGrid::pageOf(activeSel());
     activeSel() = clamped;
     const int newPage = VitaBubbleGrid::pageOf(clamped);
+    m_bubbleGrid.notifySelectionChanged(list[static_cast<std::size_t>(clamped)].id);
     if (playSfx) {
         m_audio.play((pageChangedSfx || newPage != oldPage) ? "page" : "move");
     }
@@ -467,11 +487,12 @@ void VitaHomeActivity::activateBubble(const cards::Game& g, bool titleOverride) 
         return;
     }
 
-    // Open authentic PS Vita LiveArea info/start card for this bubble!
+    // Open authentic PS Vita full-screen LiveArea page with top-down film peel transition!
     const bool mounted = g.isXci() && m_xci.isMounted(g);
     const std::uint64_t checkTid = g.isXci() ? g.xciTitleId : g.id;
     const bool running = (checkTid != 0 && g.path.empty()) && isTitleRunning(checkTid);
-    m_liveArea.open(g, mounted, running);
+    pushRecentLiveAreaId(g.id);
+    m_liveArea.open(g, mounted, running, m_selectedUserName);
     m_audio.play("peel_open");
     app().requestRedraw();
 }
@@ -1015,6 +1036,26 @@ void VitaHomeActivity::handleLiveAreaAction(VitaLiveAreaCard::Action action) {
         } else if (g.isXci() && mounted) {
             beginEject();
         }
+    } else if (action == VitaLiveAreaCard::Action::TitleOverride) {
+        if (!g.isXci() && g.path.empty()) {
+            launchInstalledApp(g, /*titleOverride=*/true);
+        }
+    } else if (action == VitaLiveAreaCard::Action::PickProfile) {
+        openUserPicker("Perfil para " + g.name, [this](AccountUid uid) {
+            m_selectedUid = uid;
+            for (const auto& u : m_users) {
+                if (sameUid(u.uid, uid)) { m_selectedUserName = u.name; break; }
+            }
+            saveSelectedUserPreference(uid);
+            showToast("Perfil activo: " + m_selectedUserName);
+        });
+    } else if (action == VitaLiveAreaCard::Action::Rescan) {
+        startXciScan(true);
+        startInstalledRefresh();
+        m_audio.play("select");
+        showToast("Actualizando datos LiveArea...");
+    } else if (action == VitaLiveAreaCard::Action::OpenSettings) {
+        openConsoleSettings();
     }
 }
 
@@ -1027,14 +1068,31 @@ void VitaHomeActivity::updateLiveAreaInput() {
         handleLiveAreaAction(VitaLiveAreaCard::Action::Back);
         return;
     }
+    if (in.isDown(B::Plus) || in.isDown(B::Minus)) {
+        openQuickMenu();
+        return;
+    }
     if (in.isDown(B::DLeft) || in.isDown(B::LStickL)) {
-        if (m_liveArea.moveSelection(-1)) m_audio.play("move");
+        if (m_liveArea.navigate(-1, 0)) m_audio.play("move");
     } else if (in.isDown(B::DRight) || in.isDown(B::LStickR)) {
-        if (m_liveArea.moveSelection(+1)) m_audio.play("move");
+        if (m_liveArea.navigate(+1, 0)) m_audio.play("move");
+    } else if (in.isDown(B::DUp) || in.isDown(B::LStickU)) {
+        if (m_liveArea.navigate(0, -1)) m_audio.play("move");
+    } else if (in.isDown(B::DDown) || in.isDown(B::LStickD)) {
+        if (m_liveArea.navigate(0, +1)) m_audio.play("move");
     } else if (in.isDown(B::A)) {
         handleLiveAreaAction(m_liveArea.activateSelected());
     } else if (in.touchUp()) {
-        const auto act = m_liveArea.hitTestTouch(in.touchX(), in.touchY());
+        const float tx = in.touchX(), ty = in.touchY();
+        if (m_statusBar.hitTestHomeHouse(tx, ty)) {
+            handleLiveAreaAction(VitaLiveAreaCard::Action::Back);
+            return;
+        }
+        if (m_statusBar.hitTestNotifOrb(tx, ty)) {
+            openQuickMenu();
+            return;
+        }
+        const auto act = m_liveArea.hitTestTouch(tx, ty);
         if (act != VitaLiveAreaCard::Action::None) {
             handleLiveAreaAction(act);
         }
@@ -1577,17 +1635,53 @@ void VitaHomeActivity::onUpdate(float dt) {
         updateOperationMode();
     }
 
+    // Feed focus position, dominant cover accent color & vertical scroll momentum into dynamic wave background
+    {
+        nxui::Vec2 focusPos{640.f, 360.f};
+        nxui::Color accent{0.20f, 0.72f, 1.f, 1.f};
+        if (const cards::Game* cur = focusedItem()) {
+            focusPos = VitaBubbleGrid::slotCenter(VitaBubbleGrid::slotOf(activeSel()), m_isTvMode);
+            m_artCache.findAccentColor(cur->id, accent);
+        }
+        m_waveBg.setFocusReactive(focusPos, accent, m_pageScrollVel[static_cast<std::size_t>(m_category)]);
+    }
+
     // Advance background waves, status bar, bubble springs & LiveArea sheet
     m_waveBg.update(clampedDt);
     m_statusBar.update(clampedDt, m_category);
     m_bubbleGrid.update(clampedDt, activeSel(), activeList());
     m_liveArea.update(clampedDt);
 
+    // Damped harmonic spring for silky PS Vita vertical page transitions with inertia & gentle settle
+    const std::size_t catIdx = static_cast<std::size_t>(m_category);
     if (!m_touchSwiping) {
         const float targetPage = static_cast<float>(VitaBubbleGrid::pageOf(activeSel()));
-        const float k = 1.f - std::exp(-11.5f * clampedDt);
-        activePageScroll() += (targetPage - activePageScroll()) * k;
-        if (std::abs(targetPage - activePageScroll()) < 0.0015f) activePageScroll() = targetPage;
+        float& pos = m_pageScroll[catIdx];
+        float& vel = m_pageScrollVel[catIdx];
+        constexpr float kPageStiff = 148.f;
+        constexpr float kPageDamp  = 19.5f;
+        const float force = (targetPage - pos) * kPageStiff - vel * kPageDamp;
+        vel += force * clampedDt;
+        pos += vel * clampedDt;
+        if (std::abs(targetPage - pos) < 0.0012f && std::abs(vel) < 0.005f) {
+            pos = targetPage;
+            vel = 0.f;
+        }
+    } else {
+        m_pageScrollVel[catIdx] = 0.f;
+    }
+
+    // Elastic rubber-band bounce spring when nudging top/bottom page limits
+    {
+        constexpr float kBounceStiff = 260.f;
+        constexpr float kBounceDamp  = 18.f;
+        const float bf = -m_edgeBounceY * kBounceStiff - m_edgeBounceVel * kBounceDamp;
+        m_edgeBounceVel += bf * clampedDt;
+        m_edgeBounceY += m_edgeBounceVel * clampedDt;
+        if (std::abs(m_edgeBounceY) < 0.05f && std::abs(m_edgeBounceVel) < 0.2f) {
+            m_edgeBounceY = 0.f;
+            m_edgeBounceVel = 0.f;
+        }
     }
 
     // Advance User Picker animation
@@ -1723,7 +1817,7 @@ void VitaHomeActivity::onUpdate(float dt) {
         if (m_opState == OpState::Mounting) busyLabel = "Montando cartucho virtual XCI...";
         else if (m_opState == OpState::Ejecting) busyLabel = "Desmontando cartucho XCI...";
         else if (m_opState == OpState::Launching) busyLabel = "Iniciando aplicacion...";
-        m_liveArea.syncFlags(mounted, running, isBusy(), busyLabel);
+        m_liveArea.syncFlags(mounted, running, isBusy(), busyLabel, m_selectedUserName);
     }
 
     // Pump up to 2 decoded bubble textures onto GPU per frame
@@ -1808,6 +1902,10 @@ void VitaHomeActivity::onUpdate(float dt) {
                                                   dx, dy, m_preferredX, pageChanged);
         if (next != activeSel()) {
             selectIndex(next, true, pageChanged);
+        } else if (dy != 0) {
+            // Subtle elastic rubber-band bounce at first/last page limits (authentic PS Vita feel!)
+            m_edgeBounceVel = (dy < 0) ? 230.f : -230.f;
+            m_audio.play("bounce");
         }
     }
 
@@ -1893,6 +1991,8 @@ void VitaHomeActivity::onUpdate(float dt) {
                 openQuickMenu();
             } else if (const int tab = m_statusBar.hitTestTab(tx, ty); tab >= 0) {
                 setCategory(static_cast<VitaCategory>(tab));
+            } else if (VitaBubbleGrid::hitTestRightArrow(tx, ty)) {
+                switchCategory(+1);
             } else if (!activeList().empty()) {
                 const int pages = VitaBubbleGrid::totalPages(static_cast<int>(activeList().size()));
                 const int dot = VitaBubbleGrid::hitTestPageDot(tx, ty, pages);
@@ -1918,19 +2018,19 @@ void VitaHomeActivity::onUpdate(float dt) {
 }
 
 void VitaHomeActivity::drawBottomGuide(nxui::Renderer& r) {
-    const float a = m_introAlpha * (1.f - m_liveArea.animProgress());
+    const float a = m_introAlpha * (1.f - m_liveArea.peelProgress());
     if (a <= 0.02f) return;
 
-    const char* guide = "[A] Abrir burbuja   •   [Y] Color de ondas   •   [ZL/ZR] Pagina   •   [L/R] Filtro   •   [+] Menu";
-    const float sc = 0.72f;
+    // Ultra-clean whisper hint along bottom margin (preserves authentic uncluttered PS Vita aesthetic)
+    const char* guide = "[A] LiveArea   •   [Y] Color ondas   •   [ZL/ZR] Pagina   •   [L/R] Filtro   •   [+] Menu";
+    const float sc = 0.68f;
     const nxui::Vec2 sz = m_subFont.measure(guide);
-    const float pw = sz.x * sc + 34.f;
-    const float ph = 28.f;
-    const nxui::Rect pill{(1280.f - pw) * 0.5f, 682.f, pw, ph};
-    r.drawRoundedRect(pill, nxui::Color(0.02f, 0.05f, 0.11f, 0.58f * a), 14.f);
-    r.drawRoundedRectOutline(pill, nxui::Color(0.68f, 0.88f, 1.f, 0.24f * a), 14.f, 1.0f);
-    r.drawText(guide, {pill.x + 17.f, pill.y + (ph - sz.y * sc) * 0.5f},
-               &m_subFont, nxui::Color(0.88f, 0.94f, 1.f, 0.90f * a), sc);
+    const float tx = (1280.f - sz.x * sc) * 0.5f;
+    const float ty = 692.f;
+    r.drawText(guide, {tx + 1.f, ty + 1.2f}, &m_subFont,
+               nxui::Color(0.01f, 0.04f, 0.12f, 0.55f * a), sc);
+    r.drawText(guide, {tx, ty}, &m_subFont,
+               nxui::Color(0.92f, 0.97f, 1.f, 0.72f * a), sc);
 }
 
 void VitaHomeActivity::drawEmptyState(nxui::Renderer& r) {
@@ -2109,10 +2209,12 @@ void VitaHomeActivity::drawOverlay(nxui::Renderer& r) {
 void VitaHomeActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
-    // 1. Iconic dynamic PlayStation Vita silk-wave background
+    const float peel = m_liveArea.peelProgress();
+
+    // 1. Iconic dynamic PlayStation Vita silk-wave background (reactive to selection & scrolling)
     m_waveBg.draw(r, activePageScroll(), m_introAlpha);
 
-    // 2. Staggered 3-4-3 LiveArea circular bubble grid
+    // 2. Staggered 3-4-3 LiveArea circular bubble grid (recedes smoothly into 3D depth as LiveArea peels open)
     const auto& list = activeList();
     if (list.empty()) {
         drawEmptyState(r);
@@ -2120,16 +2222,24 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         VitaBubbleGrid::RenderParams gp{};
         gp.focusIndex = activeSel();
         gp.pageScroll = activePageScroll();
+        gp.edgeBounceY = m_edgeBounceY;
         gp.mountedIndex = findMountedIndexIn(list);
         gp.runningIndex = findRunningIndexIn(list);
         gp.nowSec = m_time;
         gp.alpha = m_introAlpha;
-        gp.cardOpenProgress = m_liveArea.animProgress();
+        gp.liveAreaProgress = peel;
         gp.isTvMode = m_isTvMode;
         m_bubbleGrid.draw(r, list, m_artCache, &m_subFont, &m_badgeFont, gp);
     }
 
-    // 3. PlayStation Vita sleek dark translucent top status bar + notification orb
+    drawBottomGuide(r);
+
+    // 3. Full-screen LiveArea page unfolding from beneath the black status bar like a glossy film!
+    if (m_liveArea.isOpen()) {
+        m_liveArea.draw(r, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, m_time);
+    }
+
+    // 4. Pure black PlayStation Vita top status bar + Home House + mini-icons + large corner orb ALWAYS on top!
     {
         VitaStatusBar::DrawParams sp{};
         sp.category = m_category;
@@ -2138,21 +2248,19 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         sp.totalItems = static_cast<int>(list.size());
         sp.hasMountedCart = hasMountedCartridge();
         sp.hasRunningApp = (runningTitleId() != 0);
+        sp.liveAreaOpen = m_liveArea.isOpen() && !m_liveArea.isClosing();
+        sp.liveAreaItemId = m_liveArea.isOpen() ? m_liveArea.game().id : 0;
+        sp.recentBubbleIds = m_recentLiveIds;
         sp.isTvMode = m_isTvMode;
         sp.storage = m_storageSummary;
         sp.clock = m_clock;
         sp.sys = m_sysStatus;
         sp.nowSec = m_time;
         sp.alpha = m_introAlpha;
-        m_statusBar.draw(r, &m_subFont, sp);
+        m_statusBar.draw(r, m_artCache, &m_subFont, sp);
     }
 
-    drawBottomGuide(r);
-
-    // 4. Modals & overlays (LiveArea Card -> Toast -> Quick Menu -> User Picker -> Console Settings -> Dialog)
-    if (m_liveArea.isOpen()) {
-        m_liveArea.draw(r, m_artCache, &m_titleFont, &m_subFont, m_time);
-    }
+    // 5. System modals & overlays (Toast -> Quick Menu -> User Picker -> Console Settings -> Dialog)
     drawToast(r);
     drawOverlay(r);
     drawUserPicker(r);

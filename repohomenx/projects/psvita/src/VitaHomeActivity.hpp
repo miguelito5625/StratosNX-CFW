@@ -100,6 +100,7 @@ private:
     void setCategory(VitaCategory cat);
     void selectIndex(int idx, bool playSfx = true, bool pageChangedSfx = false);
     void jumpPage(int delta);
+    void pushRecentLiveAreaId(std::uint64_t id);
     void activateBubble(const cards::Game& g, bool titleOverride = false);
     void activateSystemBubble(std::uint64_t sysId);
 
@@ -219,7 +220,11 @@ private:
     std::array<std::vector<cards::Game>, kCatCount> m_lists{};
     std::array<int, kCatCount> m_sel{0, 0, 0, 0};
     std::array<float, kCatCount> m_pageScroll{0.f, 0.f, 0.f, 0.f};
+    std::array<float, kCatCount> m_pageScrollVel{0.f, 0.f, 0.f, 0.f};
+    float m_edgeBounceY = 0.f;
+    float m_edgeBounceVel = 0.f;
     float m_preferredX = 0.f;
+    std::vector<std::uint64_t> m_recentLiveIds;
 
     // Theme preferences persisted in psvita_state.json
     int m_wavePaletteIdx = 0;

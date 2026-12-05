@@ -8,67 +8,92 @@
 #include <nxui/core/Types.hpp>
 
 #include <string>
+#include <vector>
 
 namespace psvita {
 
-// Iconic PlayStation Vita LiveArea unfold/gate screen shown when opening an app bubble.
-// Features the glossy LiveArea card tinted with the game's dominant color, full metadata
-// badges (version, update available, DLC, SD/USB size), the signature central "Iniciar"
-// button, and secondary actions (Unmount XCI / Close Running App / Peel Back).
+// Full-screen PlayStation Vita LiveArea page with authentic top-down film-peel transition.
+// - Opening: unfolds downward like peeling/unrolling a glossy film sheet from the top bar
+//   with a gleaming curled bottom edge and cast shadow over the receding bubble screen.
+// - Closing: reverses the exact peel-up animation smoothly back into the top edge (zero abrupt cuts).
+// - Layout: top circular LiveArea shortcut bubbles, iconic central framed Gate banner with
+//   overlapping glossy "Iniciar" button, lower LiveArea info/profile cards, and top-right peel corner.
 class VitaLiveAreaCard {
 public:
     enum class Action {
         None,
-        Primary,    // Start / Resume / Mount XCI
-        Secondary,  // Unmount XCI or Close running app (when present)
-        Back,       // Peel back to bubble grid
+        Primary,        // Start / Resume / Mount XCI
+        Secondary,      // Unmount XCI or Close running app
+        TitleOverride,  // Launch installed app with Title Override (R+A -> hbmenu)
+        PickProfile,    // Switch Switch user profile
+        Rescan,         // Rescan XCI & installed apps
+        OpenSettings,   // Open Console Settings
+        Back,           // Reverse-peel LiveArea back to bubble grid
     };
 
-    struct State {
-        bool open = false;
-        bool closing = false;
-        float anim = 0.f; // 0 = folded, 1 = fully unfolded
-        cards::Game game{};
-        bool isMounted = false;
-        bool isRunning = false;
-        bool isBusy = false;
-        std::string busyLabel;
-        int selectedButton = 0; // 0 = primary, 1 = secondary (if available)
+    struct ShortcutItem {
+        std::string label;
+        const char* glyph = "";
+        Action action = Action::None;
+        nxui::Color tint{0.16f, 0.56f, 0.94f, 1.f};
     };
 
-    void open(const cards::Game& g, bool isMounted, bool isRunning);
-    void syncFlags(bool isMounted, bool isRunning, bool isBusy, const std::string& busyLabel);
+    void open(const cards::Game& g, bool isMounted, bool isRunning, const std::string& activeUserName);
+    void syncFlags(bool isMounted, bool isRunning, bool isBusy,
+                   const std::string& busyLabel, const std::string& activeUserName);
     void beginClose();
     void closeImmediate();
 
-    bool isOpen() const { return m_state.open; }
-    bool isClosing() const { return m_state.closing; }
-    float animProgress() const { return m_state.anim; }
-    const cards::Game& game() const { return m_state.game; }
+    bool isOpen() const { return m_open; }
+    bool isClosing() const { return m_closing; }
+    // Smooth 0..1 eased film-peel progress (used by VitaBubbleGrid for 3D depth recession!)
+    float peelProgress() const;
+    float rawAnim() const { return m_anim; }
+    const cards::Game& game() const { return m_game; }
 
-    // Advances unfold/fold animation; returns true while animating.
+    // Advances peel-down / peel-up animation & focus springs; returns true while animating.
     bool update(float dt);
 
-    // Moves focus between primary & secondary button (returns true if changed).
-    bool moveSelection(int delta);
+    // 2D Joy-Con navigation inside LiveArea:
+    //   Row 0 = Top circular shortcut bubbles
+    //   Row 1 = Center Gate buttons (Iniciar / Secondary)
+    bool navigate(int dx, int dy);
     Action activateSelected() const;
     bool hasSecondaryAction() const;
 
-    // Touch hit test in logical 1280x720 coordinates.
+    // Touch hit-test across shortcuts, Gate buttons, and top-right peel corner.
     Action hitTestTouch(float x, float y);
 
     void draw(nxui::Renderer& r,
               VitaArtCache& art,
               nxui::Font* titleFont,
               nxui::Font* subFont,
+              nxui::Font* badgeFont,
               float nowSec) const;
 
 private:
-    nxui::Rect primaryBtnRect(float scale, float yShift) const;
-    nxui::Rect secondaryBtnRect(float scale, float yShift) const;
-    nxui::Rect peelCornerRect(float scale, float yShift) const;
+    void rebuildShortcuts();
+    nxui::Vec2 shortcutCenter(int index, float contentOffsetY) const;
+    nxui::Rect primaryBtnRect(float contentOffsetY) const;
+    nxui::Rect secondaryBtnRect(float contentOffsetY) const;
+    nxui::Rect peelCornerRect() const;
 
-    State m_state{};
+    bool m_open = false;
+    bool m_closing = false;
+    float m_anim = 0.f; // 0 = folded up behind top bar, 1 = fully unrolled
+
+    cards::Game m_game{};
+    bool m_isMounted = false;
+    bool m_isRunning = false;
+    bool m_isBusy = false;
+    std::string m_busyLabel;
+    std::string m_userName;
+
+    // Focus navigation: m_focusRow == 0 (top shortcuts), m_focusRow == 1 (gate buttons)
+    int m_focusRow = 1;
+    int m_shortcutSel = 0;
+    int m_gateBtnSel = 0;
+    std::vector<ShortcutItem> m_shortcuts;
 };
 
 } // namespace psvita
