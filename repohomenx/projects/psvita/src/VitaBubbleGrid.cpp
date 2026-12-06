@@ -454,12 +454,12 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                 if (g.isXci()) {
                     const nxui::Texture* srcIcon = g.xciIsUsb ? art.usbBadgeTexture() : art.sdBadgeTexture();
                     if (srcIcon) {
-                        const float iconSz = std::clamp(radius * 0.42f, 26.f, 34.f);
-                        const float ix = cx + radius * 0.64f;
-                        const float iy = cy + radius * 0.64f;
+                        const float iconSz = std::clamp(radius * 0.46f, 30.f, 40.f);
+                        const float ix = cx + radius * 0.65f;
+                        const float iy = cy + radius * 0.65f;
                         // Subtle drop shadow behind the glossy icon badge
                         r.drawCircle({ix + 1.5f, iy + 2.5f}, iconSz * 0.52f,
-                                     nxui::Color(0.0f, 0.03f, 0.08f, 0.55f * ba), 20);
+                                     nxui::Color(0.0f, 0.03f, 0.08f, 0.58f * ba), 20);
                         r.drawTexture(srcIcon,
                                       {ix - iconSz * 0.5f, iy - iconSz * 0.5f, iconSz, iconSz},
                                       nxui::Color(1.f, 1.f, 1.f, ba));

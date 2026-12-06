@@ -171,9 +171,9 @@ void fillTrianglePx(std::uint8_t* buf, int W, int H,
         const float len = std::max(1e-5f, std::sqrt(dx * dx + dy * dy));
         return ((px - vx0) * dy - (py - vy0) * dx) / len;
     };
-    // Ensure consistent winding sign
+    // Ensure interior points yield negative signed distance (d <= 0 inside triangle)
     const float orient = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    const float sign = (orient >= 0.f) ? -1.f : 1.f;
+    const float sign = (orient >= 0.f) ? 1.f : -1.f;
     for (int py = y0; py <= y1; ++py) {
         for (int px = x0; px <= x1; ++px) {
             const float fx = px + 0.5f;
@@ -865,7 +865,19 @@ void VitaArtCache::initSharedTextures(nxui::GpuDevice& gpu, nxui::Renderer& ren)
 }
 
 void VitaArtCache::start(cards::XciManager* xci, const std::string& fontPath) {
-    stop();
+    // Stop any previous worker & clear dynamic entries WITHOUT destroying shared GPU textures
+    // (m_glassDomeTex, m_softShadowTex, m_sphereBackTex, m_usbBadgeTex, m_sdBadgeTex).
+    m_stop.store(true, std::memory_order_release);
+    m_queueCv.notify_all();
+    if (m_worker.joinable()) m_worker.join();
+    {
+        std::lock_guard<std::mutex> lk(m_queueMutex);
+        m_jobs.clear();
+        m_done.clear();
+    }
+    m_entries.clear();
+    m_vramUsed = 0;
+
     m_xci = xci;
     m_fontPath = fontPath;
     m_stop.store(false, std::memory_order_release);
