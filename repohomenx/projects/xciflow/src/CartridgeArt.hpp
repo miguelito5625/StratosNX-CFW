@@ -6,6 +6,7 @@
 #include <nxui/core/Renderer.hpp>
 #include <nxui/core/Texture.hpp>
 
+#include <SDL2/SDL_ttf.h>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -64,6 +65,11 @@ public:
     // (avoids flickering or re-baking covers already loaded from control_cache).
     void invalidateFallbackCartridges();
 
+    // Returns (lazily building & caching on GPU thread) a crisp 2x supersampled
+    // dark-glass pill texture ("● 29", "● 1.2K") for 3D rendering on cartridges/icons.
+    const nxui::Texture* getNextendoBadge(nxui::GpuDevice& gpu, nxui::Renderer& ren,
+                                          int count, int& outW, int& outH);
+
 private:
     struct CacheKey {
         std::uint64_t id = 0;
@@ -104,11 +110,19 @@ private:
         nxui::Color accentColor{0.16f, 0.56f, 0.90f, 1.f};
     };
 
+    struct BadgeEntry {
+        std::unique_ptr<nxui::Texture> tex;
+        int w = 0;
+        int h = 0;
+    };
+
     void workerLoop();
     void evictIfNeeded(std::uint64_t incomingBytes);
 
     cards::XciManager* m_xci = nullptr;
     std::string m_fontPath;
+    TTF_Font* m_badgeFont = nullptr;
+    std::unordered_map<int, BadgeEntry> m_nextendoBadges;
 
     std::unordered_map<CacheKey, Entry, CacheKeyHash> m_entries;
     std::uint64_t m_vramUsed = 0;

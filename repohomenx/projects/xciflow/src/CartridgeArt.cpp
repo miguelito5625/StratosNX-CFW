@@ -489,8 +489,8 @@ std::vector<std::uint8_t> bakeCartridgeTexture(const cards::Game& g,
     drawTextRgba(out.data(), W, H, fontSmall, "N I N T E N D O", lblX + 94.f, lblY + 28.f, 255, 255, 255, 245, true);
     drawTextRgba(out.data(), W, H, fontSwitch, "SWITCH", lblX + 92.f, lblY + 54.f, 255, 255, 255, 255, true);
 
-    // Minimalist microSD / USB icon badge on top-right of red header for ALL cartridges
-    drawStorageBadge(out.data(), W, H, lblX + lblW - 34.f, lblY + 8.f, g.xciIsUsb);
+    // Minimalist microSD / USB icon badge on bottom-right of red header (leaves top-right clear for Nextendo badge)
+    drawStorageBadge(out.data(), W, H, lblX + lblW - 32.f, lblY + headerH - 29.f, g.xciIsUsb);
 
     // 4. Central game artwork area (square-ish 284x256 under red band)
     constexpr float artY = lblY + headerH;
@@ -625,7 +625,98 @@ void CartridgeArtCache::stop() {
         m_done.clear();
     }
     m_entries.clear();
+    m_nextendoBadges.clear();
+    if (m_badgeFont) {
+        TTF_CloseFont(m_badgeFont);
+        m_badgeFont = nullptr;
+    }
     m_vramUsed = 0;
+}
+
+namespace {
+
+std::string formatNextendoCount(int count) {
+    if (count < 1000) return std::to_string(count);
+    if (count < 10000) {
+        char buf[16]{};
+        std::snprintf(buf, sizeof(buf), "%d,%03d", count / 1000, count % 1000);
+        return buf;
+    }
+    char buf[16]{};
+    const float k = static_cast<float>(count) / 1000.f;
+    std::snprintf(buf, sizeof(buf), k >= 100.f ? "%.0fK" : "%.1fK", k);
+    return buf;
+}
+
+} // namespace
+
+const nxui::Texture* CartridgeArtCache::getNextendoBadge(nxui::GpuDevice& gpu, nxui::Renderer& ren,
+                                                         int count, int& outW, int& outH) {
+    outW = 0;
+    outH = 0;
+    if (count <= 0) return nullptr;
+
+    if (auto it = m_nextendoBadges.find(count); it != m_nextendoBadges.end()) {
+        if (it->second.tex && it->second.tex->valid()) {
+            outW = it->second.w;
+            outH = it->second.h;
+            return it->second.tex.get();
+        }
+    }
+
+    if (m_nextendoBadges.size() >= 64) {
+        m_nextendoBadges.clear();
+    }
+    if (!m_badgeFont && !m_fontPath.empty()) {
+        m_badgeFont = TTF_OpenFont(m_fontPath.c_str(), 32);
+    }
+
+    const std::string label = formatNextendoCount(count);
+    int tw = static_cast<int>(label.size()) * 18;
+    int th = 32;
+    if (m_badgeFont) {
+        TTF_SizeUTF8(m_badgeFont, label.c_str(), &tw, &th);
+    }
+
+    constexpr int H = 60;
+    const int W = std::clamp(16 + 18 + 12 + tw + 18, 104, 232);
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(W) * H * 4, 0);
+
+    const float rad = (static_cast<float>(H) - 3.f) * 0.5f;
+    // Dark charcoal-slate translucent pill with subtle rim (matches XCI Flow dark aesthetic)
+    fillRoundedRect(rgba.data(), W, H, 1.5f, 1.5f, static_cast<float>(W) - 3.f,
+                    static_cast<float>(H) - 3.f, rad, 18, 24, 32, 232);
+    strokeRoundedRect(rgba.data(), W, H, 1.5f, 1.5f, static_cast<float>(W) - 3.f,
+                      static_cast<float>(H) - 3.f, rad, 2.2f, 140, 172, 168, 118);
+
+    // Glowing emerald online dot on left
+    const float dotCx = 25.f;
+    const float dotCy = static_cast<float>(H) * 0.5f;
+    fillCircle(rgba.data(), W, H, dotCx, dotCy, 13.5f, 32, 232, 124, 78);
+    fillCircle(rgba.data(), W, H, dotCx, dotCy, 8.6f, 44, 242, 138, 255);
+    fillCircle(rgba.data(), W, H, dotCx - 2.3f, dotCy - 2.3f, 2.7f, 200, 255, 224, 185);
+
+    // Crisp bold white count on right with tight dark shadow
+    if (m_badgeFont) {
+        const float textX = dotCx + 17.5f;
+        const float textY = static_cast<float>(H) * 0.5f - 0.5f;
+        drawTextRgba(rgba.data(), W, H, m_badgeFont, label, textX + 1.5f, textY + 2.0f, 6, 10, 14, 165, true);
+        drawTextRgba(rgba.data(), W, H, m_badgeFont, label, textX, textY, 248, 252, 255, 255, true);
+    }
+
+    auto tex = std::make_unique<nxui::Texture>();
+    if (!tex->loadFromPixels(gpu, ren, rgba.data(), W, H)) {
+        return nullptr;
+    }
+    BadgeEntry entry;
+    entry.tex = std::move(tex);
+    entry.w = W;
+    entry.h = H;
+    const nxui::Texture* ptr = entry.tex.get();
+    m_nextendoBadges[count] = std::move(entry);
+    outW = W;
+    outH = H;
+    return ptr;
 }
 
 void CartridgeArtCache::invalidateStyle(ArtStyle style) {

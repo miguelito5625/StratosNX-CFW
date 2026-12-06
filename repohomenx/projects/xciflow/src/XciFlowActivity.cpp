@@ -243,6 +243,8 @@ bool XciFlowActivity::onCreate() {
     // Restore last viewed tab & selection, then sync if a virtual cartridge is mounted
     // (m_xci.init() already read the current mounted state)
     loadViewState();
+    loadNextendoDiskCache();
+    m_wasWifiConnected = m_sysStatus.wifiConnected;
     syncMountedCartridgeState(/*focusIfMounted=*/m_atBoot || m_category == Category::Cartridges);
     if (!m_atBoot && m_startRunning && m_startSuspended != 0) {
         const int runIdx = findRunningInstalledIndex();
@@ -277,6 +279,7 @@ bool XciFlowActivity::onCreate() {
 }
 
 void XciFlowActivity::onDestroy() {
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     saveViewState();
     m_dialog.reset();
     m_settings.reset();
@@ -292,6 +295,12 @@ void XciFlowActivity::onDestroy() {
     if (m_storageJob.valid()) m_storageJob.wait();
     if (m_usersJob.valid()) m_usersJob.wait();
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
+    if (m_nextendoJob.valid()) m_nextendoJob.wait();
+
+    if (m_netStarted) {
+        cards::stopNetwork();
+        m_netStarted = false;
+    }
 
     m_users.clear();
     m_ambientGlowTex = nxui::Texture{};
@@ -470,6 +479,7 @@ void XciFlowActivity::loadViewState() {
         if (!j.is_object()) return;
         const int cat = std::clamp(j.value("category", 0), 0, kCatCount - 1);
         m_category = static_cast<Category>(cat);
+        m_nextendoEnabled = j.value("nextendo", true);
         if (j.contains("sel") && j["sel"].is_array()) {
             for (int i = 0; i < kCatCount && i < static_cast<int>(j["sel"].size()); ++i) {
                 const int n = static_cast<int>(m_lists[static_cast<std::size_t>(i)].size());
@@ -485,6 +495,7 @@ void XciFlowActivity::saveViewState() const {
     try {
         nlohmann::json j = {
             {"category", static_cast<int>(m_category)},
+            {"nextendo", m_nextendoEnabled},
             {"sel", {m_sel[0], m_sel[1], m_sel[2]}},
         };
         cards::writeLater(kViewStateFile, j.dump());
@@ -514,6 +525,87 @@ void XciFlowActivity::startXciScan(bool forceRefresh) {
         pinWorkerCore();
         m_xci.rescan(forceRefresh);
     });
+}
+
+void XciFlowActivity::loadNextendoDiskCache() {
+    std::map<std::uint64_t, int> cached;
+    std::uint64_t savedEpoch = 0;
+    if (!cards::loadNextendoCache(cached, savedEpoch) || cached.empty()) {
+        m_nextendoNextPollAt = m_atBoot ? 6.0f : 3.5f;
+        return;
+    }
+
+    std::uint64_t nowEpoch = 0;
+#ifdef __SWITCH__
+    u64 posix = 0;
+    if (R_SUCCEEDED(timeGetCurrentTime(TimeType_Default, &posix)) && posix > 0) nowEpoch = posix;
+    else if (R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posix)) && posix > 0) nowEpoch = posix;
+#endif
+    if (nowEpoch == 0) {
+        const std::time_t t = std::time(nullptr);
+        if (t > 0) nowEpoch = static_cast<std::uint64_t>(t);
+    }
+
+    const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
+        ? (nowEpoch - savedEpoch) : 0ULL;
+    if (age <= 900ULL) {
+        m_nextendoPlayers = std::move(cached);
+        m_nextendoHasData = true;
+        m_nextendoNextPollAt = (age < 120ULL)
+            ? std::max(8.0f, 150.f - static_cast<float>(age))
+            : (m_atBoot ? 6.0f : 3.5f);
+    } else {
+        m_nextendoNextPollAt = m_atBoot ? 6.0f : 3.5f;
+    }
+}
+
+bool XciFlowActivity::ensureNextendoNetworkReady() {
+    std::lock_guard<std::mutex> lk(m_netMu);
+    if (m_netStarted) return true;
+    m_netStarted = cards::startNetwork();
+    return m_netStarted;
+}
+
+void XciFlowActivity::startNextendoPoll() {
+    if (m_nextendoJob.valid() || m_nextendoStop.load(std::memory_order_relaxed)) return;
+    m_nextendoJob = std::async(std::launch::async, [this]() {
+        pinWorkerCore();
+        NextendoBatchResult res;
+        if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
+            res.ok = cards::nextendoOnline(res.counts, &m_nextendoStop);
+        }
+        cards::threadDone();
+        return res;
+    });
+}
+
+void XciFlowActivity::updateNextendoPolling() {
+    if (m_nextendoJob.valid() &&
+        m_nextendoJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        NextendoBatchResult res = m_nextendoJob.get();
+        if (res.ok) {
+            m_nextendoPlayers = std::move(res.counts);
+            m_nextendoHasData = true;
+            cards::saveNextendoCache(m_nextendoPlayers);
+            m_nextendoNextPollAt = m_time + 150.f;
+            app().requestRedraw();
+        } else {
+            m_nextendoNextPollAt = m_time + 45.f;
+        }
+    }
+
+    if (m_sysStatus.wifiConnected && !m_wasWifiConnected && !m_nextendoHasData) {
+        m_nextendoNextPollAt = std::min(m_nextendoNextPollAt, m_time + 2.5f);
+    }
+    m_wasWifiConnected = m_sysStatus.wifiConnected;
+
+    if (!m_nextendoEnabled || m_asleep || !m_sysStatus.wifiConnected || isBusy()
+        || m_nextendoStop.load(std::memory_order_relaxed) || m_nextendoJob.valid()) {
+        return;
+    }
+    if (m_time >= m_nextendoNextPollAt) {
+        startNextendoPoll();
+    }
 }
 
 void XciFlowActivity::startInstalledRefresh() {
@@ -1191,6 +1283,7 @@ void XciFlowActivity::launchMountedCartridge(const cards::Game& g) {
 #ifdef SWITCHU_MENU
     if (isTitleRunning(tid)) {
         m_state = FlowState::Launching;
+        m_nextendoStop.store(true, std::memory_order_relaxed);
         m_audio.play("launch_game");
         m_launcher.resumeApplication();
         return;
@@ -1217,11 +1310,13 @@ void XciFlowActivity::launchMountedCartridgeWithUser(const cards::Game& g, Accou
 
 #ifdef SWITCHU_MENU
     m_state = FlowState::Launching;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch_game");
     saveViewState();
     AppletLauncher::restoreHbmenu();
     if (!m_launcher.requestLaunch(tid, uid)) {
         m_state = FlowState::Mounted;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo iniciar el cartucho montado", true);
         return;
     }
@@ -1237,6 +1332,7 @@ void XciFlowActivity::launchInstalledApp(const cards::Game& g, bool titleOverrid
 #ifdef SWITCHU_MENU
     if (isTitleRunning(g.id) && !titleOverride) {
         m_state = FlowState::Launching;
+        m_nextendoStop.store(true, std::memory_order_relaxed);
         m_audio.play("launch_game");
         m_launcher.resumeApplication();
         return;
@@ -1273,6 +1369,7 @@ void XciFlowActivity::launchInstalledApp(const cards::Game& g, bool titleOverrid
 void XciFlowActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool /*titleOverride*/) {
 #ifdef SWITCHU_MENU
     m_state = FlowState::Launching;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch_game");
     saveViewState();
     // Ensure user's real sdmc:/hbmenu.nro is restored so Atmosphère R+A Title Override opens hbmenu directly.
@@ -1280,6 +1377,7 @@ void XciFlowActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUi
     // Immediate launch without slow transition so holding R stays active when Atmosphere loader reads HID.
     if (!m_launcher.requestLaunch(g.id, uid)) {
         m_state = (findMountedCartridgeIndex() >= 0) ? FlowState::Mounted : FlowState::Idle;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo abrir la aplicacion", true);
         return;
     }
@@ -1292,10 +1390,12 @@ void XciFlowActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUi
 
 void XciFlowActivity::launchAppletNro(const cards::Game& g) {
     if (g.path.empty()) return;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("activation");
     saveViewState();
 #ifdef SWITCHU_MENU
     if (!m_launcher.launchNroApplet(g.path)) {
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo abrir el NRO en modo applet", true);
     }
 #else
@@ -1303,6 +1403,7 @@ void XciFlowActivity::launchAppletNro(const cards::Game& g) {
     if (R_SUCCEEDED(envSetNextLoad(g.path.c_str(), args.c_str()))) {
         app().requestExit();
     } else {
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo cargar el NRO", true);
     }
 #endif
@@ -1448,7 +1549,21 @@ void XciFlowActivity::openQuickMenu() {
         closeOverlay();
         startXciScan(true);
         startInstalledRefresh();
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextPollAt = m_time + 0.1f;
+        }
         showToast("Escaneando cartuchos y apps...");
+    }, false});
+
+    const std::string nxLabel = std::string("Jugadores Nextendo: ") + (m_nextendoEnabled ? "SI" : "NO");
+    m_overlayItems.push_back({nxLabel, [this]() {
+        m_nextendoEnabled = !m_nextendoEnabled;
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextPollAt = m_time + 0.3f;
+        }
+        saveViewState();
+        m_audio.play("select");
+        openQuickMenu();
     }, false});
 
     if (m_state == FlowState::Mounted || !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0) {
@@ -1884,6 +1999,7 @@ void XciFlowActivity::handleHomeButton() {
 #ifdef SWITCHU_MENU
     if (runningTitleId() != 0 && !isBusy()) {
         m_state = FlowState::Launching;
+        m_nextendoStop.store(true, std::memory_order_relaxed);
         m_launcher.resumeApplication();
     }
 #endif
@@ -1941,6 +2057,7 @@ void XciFlowActivity::pumpDaemon() {
                 break;
             case M::WakeUp:
                 m_asleep = false;
+                m_nextendoNextPollAt = std::max(m_nextendoNextPollAt, m_time + 5.0f);
                 m_audio.resume();
                 app().requestRedraw();
                 break;
@@ -2046,6 +2163,7 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     // 1. Poll background jobs
+    updateNextendoPolling();
     if (m_storageJob.valid() &&
         m_storageJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const cards::XciStorageSummary sdOnly = m_storageJob.get();
@@ -2498,6 +2616,9 @@ void XciFlowActivity::onUpdate(float dt) {
 
     if (in.isDown(B::X)) {
         if (m_rDown) m_rConsumed = true;
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextPollAt = m_time + 0.1f;
+        }
         if (m_category == Category::Cartridges) {
             startXciScan(true);
             showToast("Re-escaneando cartuchos XCI...");
@@ -2878,6 +2999,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         params.particles = (m_category == Category::Cartridges) ? &m_slotParticles : nullptr;
         params.enterProgress = enterProgress.empty() ? nullptr : &enterProgress;
         params.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
+        params.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
 
         m_carousel.draw(r, list, m_artCache, m_slotView, params);
     }

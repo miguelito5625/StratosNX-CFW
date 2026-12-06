@@ -24,7 +24,9 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -83,6 +85,11 @@ private:
         std::vector<cards::Game> nroApps;
     };
 
+    struct NextendoBatchResult {
+        bool ok = false;
+        std::map<std::uint64_t, int> counts;
+    };
+
     struct UsbEnterAnim {
         float delay = 0.f;
         float elapsed = 0.f;
@@ -116,6 +123,10 @@ private:
     void startXciScan(bool forceRefresh);
     void startInstalledRefresh();
     void startStorageRefresh();
+    void loadNextendoDiskCache();
+    bool ensureNextendoNetworkReady();
+    void startNextendoPoll();
+    void updateNextendoPolling();
     void updateLocalClock(bool requestRedrawOnChange);
     void updateSystemStatus(bool requestRedrawOnChange);
     void initAmbientGlowTexture();
@@ -275,6 +286,7 @@ private:
     std::future<cards::XciMountResult> m_mountJob;
     std::future<std::string> m_ejectJob;
     std::future<bool> m_usbPollJob;
+    std::future<NextendoBatchResult> m_nextendoJob;
     bool m_xciScanWasForced = false;
     bool m_mountResultReady = false;
     cards::XciMountResult m_mountResult{};
@@ -325,6 +337,16 @@ private:
     // Active Nintendo Switch user profile (required for games with needs_user=1 like MK8D)
     AccountUid m_selectedUid{};
     std::string m_selectedUserName;
+
+    // Nextendo online player counts (shared disk cache + abortable async polling)
+    bool m_nextendoEnabled = true;
+    std::map<std::uint64_t, int> m_nextendoPlayers;
+    bool m_nextendoHasData = false;
+    float m_nextendoNextPollAt = 6.0f;
+    bool m_wasWifiConnected = false;
+    std::atomic<bool> m_nextendoStop{false};
+    std::mutex m_netMu;
+    bool m_netStarted = false;
 };
 
 } // namespace xciflow

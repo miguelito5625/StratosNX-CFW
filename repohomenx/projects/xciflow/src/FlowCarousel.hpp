@@ -6,6 +6,7 @@
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Renderer.hpp>
 #include <nxui/core/Texture.hpp>
+#include <map>
 #include <vector>
 
 namespace xciflow {
@@ -41,6 +42,7 @@ public:
         const SlotParticlePool* particles = nullptr;
         const std::vector<float>* enterProgress = nullptr;      // Optional per-item 0..1 enter progress
         const std::vector<ExitingItem>* exitingItems = nullptr; // Optional disconnecting USB ghost cartridges
+        const std::map<std::uint64_t, int>* nextendoPlayers = nullptr; // Optional Nextendo counts by Title ID
     };
 
     // Single source of truth for resolution-proportional slot layout (shared with particle emitter)

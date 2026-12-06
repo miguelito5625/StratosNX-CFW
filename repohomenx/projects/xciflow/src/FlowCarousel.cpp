@@ -404,6 +404,45 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
         }
 
+        // Perspective-locked Nextendo active players pill in the top-right corner of the cartridge header
+        if (params.nextendoPlayers && !params.nextendoPlayers->empty()) {
+            const std::uint64_t nxTid = cards::nextendoTitleId(item);
+            int onlineCount = 0;
+            if (nxTid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, nxTid, onlineCount)
+                && onlineCount > 0) {
+                int bw = 0, bh = 0;
+                if (const nxui::Texture* badgeTex = artCache.getNextendoBadge(r.gpu(), r, onlineCount, bw, bh);
+                    badgeTex && bw > 0 && bh > 0) {
+                    float localX = 0.f, localY = 0.f, bHalfW = 0.f, bHalfH = 0.f;
+                    if (params.style == ArtStyle::Cartridge) {
+                        constexpr float kTexToLocalX = (2.f * kCartHalfW) / static_cast<float>(CartridgeArtCache::kCartW);
+                        constexpr float kTexToLocalY = (2.f * kCartHalfH) / static_cast<float>(CartridgeArtCache::kCartH);
+                        constexpr float kPillH_px = 31.f;
+                        const float pillW_px = std::min(118.f, kPillH_px * (static_cast<float>(bw) / static_cast<float>(bh)));
+                        const float right_px = 295.f;
+                        const float top_px = 31.f;
+                        const float cx_px = right_px - pillW_px * 0.5f;
+                        const float cy_px = top_px + kPillH_px * 0.5f;
+                        localX = (cx_px - 160.f) * kTexToLocalX;
+                        localY = (224.f - cy_px) * kTexToLocalY;
+                        bHalfW = pillW_px * 0.5f * kTexToLocalX;
+                        bHalfH = kPillH_px * 0.5f * kTexToLocalY;
+                    } else {
+                        bHalfH = 14.0f;
+                        bHalfW = std::min(56.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
+                        localX = halfW - 10.f - bHalfW;
+                        localY = halfH - 10.f - bHalfH;
+                    }
+                    const Mat4 badgeModel = Mat4::multiply(modelBase, Mat4::translate(localX, localY, 0.5f));
+                    const Mat4 badgeMvp = Mat4::multiply(vp, badgeModel);
+                    const float ba = a * (tex ? texFade : 1.f);
+                    const nxui::Color bcL(pose.shadeL, pose.shadeL, pose.shadeL, ba);
+                    const nxui::Color bcR(pose.shadeR, pose.shadeR, pose.shadeR, ba);
+                    r.drawQuad3D(badgeTex, badgeMvp.m, bHalfW, bHalfH, 0.f, bcL, bcR);
+                }
+            }
+        }
+
         // Crisp rim outline (luminous green on running app, subtle cyan on mounted cartridge, silver on focused)
         if (isRunning || params.style == ArtStyle::SquareIcon || isMountedCart || isCenter) {
             nxui::Color borderCol(0.46f, 0.50f, 0.58f, (isCenter ? 0.42f : 0.22f) * a);
