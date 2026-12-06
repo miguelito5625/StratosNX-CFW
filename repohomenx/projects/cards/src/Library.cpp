@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <atomic>
@@ -54,8 +55,22 @@ namespace {
 
 constexpr const char* kCacheDir = "sdmc:/config/SwitchU/cards";
 constexpr const char* kSettings = "sdmc:/config/SwitchU/settings.json";
+constexpr const char* kNextendoCache = "sdmc:/config/SwitchU/nextendo_counts.json";
 constexpr const char* kSteamGridDb = "https://www.steamgriddb.com/api/v2";
 constexpr const char* kNextendo = "https://nextendo.network";
+
+std::uint64_t currentEpochSec() {
+    u64 posix = 0;
+    if (R_SUCCEEDED(timeGetCurrentTime(TimeType_Default, &posix)) && posix > 0) return posix;
+    if (R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posix)) && posix > 0) return posix;
+    const std::time_t now = std::time(nullptr);
+    return now > 0 ? static_cast<std::uint64_t>(now) : 0ULL;
+}
+
+int curlAbortIfStopped(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto* stop = static_cast<const std::atomic<bool>*>(user);
+    return (stop && stop->load(std::memory_order_relaxed)) ? 1 : 0;
+}
 
 std::string hexId(std::uint64_t id) {
     char buf[17];
@@ -73,9 +88,11 @@ size_t toString(char* p, size_t size, size_t n, void* user) {
 thread_local CURL* t_curl = nullptr; // each worker's: its connections stay open
 
 // GET, the body in `out`; the HTTP status (0: no answer).
-long get(const std::string& url, std::string& out, const std::vector<std::string>& headers = {}) {
+long get(const std::string& url, std::string& out, const std::vector<std::string>& headers = {},
+         const std::atomic<bool>* stop = nullptr, long connectTimeoutSec = 10L, long timeoutSec = 30L) {
     out.clear();
     if (g_safeStart) return 0;
+    if (stop && stop->load(std::memory_order_relaxed)) return 0;
     if (!t_curl) t_curl = curl_easy_init();
     CURL* c = t_curl;
     if (!c) return 0;
@@ -89,16 +106,22 @@ long get(const std::string& url, std::string& out, const std::vector<std::string
     curl_easy_setopt(c, CURLOPT_USERAGENT, "CardsNX");
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, connectTimeoutSec);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeoutSec);
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, list);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, toString);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &out);
+    if (stop) {
+        curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, curlAbortIfStopped);
+        curl_easy_setopt(c, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool>*>(stop));
+    }
     long status = 0;
     CURLcode rc = switchu::tls::perform(c, url, std::string(kAssets) + "certs/", [&out]() { out.clear(); });
     if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
-    else switchu::tls::noteFailure(url, rc, "sdmc:/config/CardsNX/net.log"); // (for the next bug report)
+    else if (rc != CURLE_ABORTED_BY_CALLBACK)
+        switchu::tls::noteFailure(url, rc, "sdmc:/config/CardsNX/net.log"); // (for the next bug report)
     curl_slist_free_all(list);
     return status;
 }
@@ -1804,11 +1827,33 @@ bool removedNotice(const std::uint8_t* rgba, int w, int h) {
     return near * 10 > kSteps * kSteps * 8;
 }
 
+namespace {
+
+struct NextendoOwnEndpoint {
+    const char* path;
+    std::uint64_t id;
+    bool needsOnline;
+};
+
+constexpr NextendoOwnEndpoint kNextendoOwn[] = {
+    {"/game-stats/sm3dw", 0x010028600EBDA000ULL, false},
+    {"/game-stats/jamboree", 0x0100965017338000ULL, true},
+    {"/game-stats/stardew", 0x0100E65002BB8000ULL, true},
+    {"/game-stats/kirby", 0x0100A8E016236000ULL, true},
+    {"/game-stats/justdance22", 0x0100EA6014BB8000ULL, true},
+    {"/game-stats/uno-count", 0x0100B6E012EBE000ULL, false},
+};
+
+} // namespace
+
 // As nextendo.network's own pages count them (assets/js/*-counts.js): the
 // service's list, Nintendo Classics from its catalogue, and the games with
 // their own servers.
-bool nextendoOnline(std::map<std::uint64_t, int>& out) {
+bool nextendoOnline(std::map<std::uint64_t, int>& out, const std::atomic<bool>* stop) {
     std::string body;
+    const long connTimeout = stop ? 5L : 10L;
+    const long reqTimeout  = stop ? 10L : 30L;
+    auto stopped = [&]() { return stop && stop->load(std::memory_order_relaxed); };
     auto readCounts = [&out](const nlohmann::json& counts, bool onlyNew) {
         if (!counts.is_object()) return;
         for (auto it = counts.begin(); it != counts.end(); ++it) {
@@ -1819,30 +1864,25 @@ bool nextendoOnline(std::map<std::uint64_t, int>& out) {
     };
     out.clear();
     bool any = false;
-    if (get(std::string(kNextendo) + "/api/online-counts", body) == 200) {
+    if (stopped()) return false;
+    if (get(std::string(kNextendo) + "/api/online-counts", body, {}, stop, connTimeout, reqTimeout) == 200) {
         try {
             readCounts(nlohmann::json::parse(body).value("counts", nlohmann::json::object()), false);
             any = true;
         } catch (...) {
         }
     }
-    if (get(std::string(kNextendo) + "/service-catalog/v1/online-counts", body) == 200) {
+    if (stopped()) return false;
+    if (get(std::string(kNextendo) + "/service-catalog/v1/online-counts", body, {}, stop, connTimeout, reqTimeout) == 200) {
         try {
             readCounts(nlohmann::json::parse(body).value("counts", nlohmann::json::object()), true);
             any = true;
         } catch (...) {
         }
     }
-    static const struct { const char* path; std::uint64_t id; bool needsOnline; } kOwn[] = {
-        {"/game-stats/sm3dw", 0x010028600EBDA000ULL, false},
-        {"/game-stats/jamboree", 0x0100965017338000ULL, true},
-        {"/game-stats/stardew", 0x0100E65002BB8000ULL, true},
-        {"/game-stats/kirby", 0x0100A8E016236000ULL, true},
-        {"/game-stats/justdance22", 0x0100EA6014BB8000ULL, true},
-        {"/game-stats/uno-count", 0x0100B6E012EBE000ULL, false},
-    };
-    for (const auto& own : kOwn) {
-        if (get(std::string(kNextendo) + own.path, body) != 200) continue;
+    for (const auto& own : kNextendoOwn) {
+        if (stopped()) return false;
+        if (get(std::string(kNextendo) + own.path, body, {}, stop, connTimeout, reqTimeout) != 200) continue;
         try {
             const auto j = nlohmann::json::parse(body);
             if (own.needsOnline && !j.value("online", false)) continue;
@@ -1853,7 +1893,121 @@ bool nextendoOnline(std::map<std::uint64_t, int>& out) {
         } catch (...) {
         }
     }
-    return any;
+    return any && !stopped();
+}
+
+bool nextendoOnline(std::map<std::uint64_t, int>& out) {
+    return nextendoOnline(out, nullptr);
+}
+
+bool nextendoOnlineForTitle(std::uint64_t titleId, int& outCount, bool& outSupported,
+                            const std::atomic<bool>* stop) {
+    outCount = -1;
+    outSupported = false;
+    if (titleId == 0) return false;
+    auto stopped = [&]() { return stop && stop->load(std::memory_order_relaxed); };
+    if (stopped()) return false;
+
+    const std::uint64_t base = titleId & ~0xFFFULL;
+    std::string body;
+
+    // 1. Dedicated per-game server endpoint (1 single lightweight GET)
+    for (const auto& own : kNextendoOwn) {
+        if ((own.id & ~0xFFFULL) == base) {
+            if (get(std::string(kNextendo) + own.path, body, {}, stop, 5L, 10L) != 200) return false;
+            try {
+                const auto j = nlohmann::json::parse(body);
+                outSupported = true;
+                if (own.needsOnline && !j.value("online", false)) {
+                    outCount = 0;
+                    return true;
+                }
+                if (j.contains("connected") && j["connected"].is_number_integer()) {
+                    outCount = j["connected"].get<int>();
+                    return true;
+                }
+            } catch (...) {
+            }
+            return false;
+        }
+    }
+
+    auto extractMatch = [&](const nlohmann::json& counts) -> bool {
+        if (!counts.is_object()) return false;
+        for (auto it = counts.begin(); it != counts.end(); ++it) {
+            if (!it.value().is_number_integer()) continue;
+            const std::uint64_t id = std::strtoull(it.key().c_str(), nullptr, 16);
+            if (id == titleId || (id & ~0xFFFULL) == base) {
+                outSupported = true;
+                outCount = it.value().get<int>();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    bool anyHttp = false;
+    // 2. Primary aggregated counts endpoint
+    if (get(std::string(kNextendo) + "/api/online-counts", body, {}, stop, 5L, 10L) == 200) {
+        anyHttp = true;
+        try {
+            if (extractMatch(nlohmann::json::parse(body).value("counts", nlohmann::json::object()))) {
+                return true;
+            }
+        } catch (...) {
+        }
+    }
+    if (stopped()) return false;
+
+    // 3. Secondary catalog counts endpoint (Nintendo Classics & catalog titles)
+    if (get(std::string(kNextendo) + "/service-catalog/v1/online-counts", body, {}, stop, 5L, 10L) == 200) {
+        anyHttp = true;
+        try {
+            if (extractMatch(nlohmann::json::parse(body).value("counts", nlohmann::json::object()))) {
+                return true;
+            }
+        } catch (...) {
+        }
+    }
+    return anyHttp && !stopped();
+}
+
+bool loadNextendoCache(std::map<std::uint64_t, int>& out, std::uint64_t& savedEpochSec) {
+    out.clear();
+    savedEpochSec = 0;
+    try {
+        std::ifstream in(kNextendoCache);
+        if (!in) return false;
+        const auto j = nlohmann::json::parse(in, nullptr, false);
+        if (!j.is_object()) return false;
+        savedEpochSec = j.value("saved", std::uint64_t{0});
+        const auto counts = j.value("counts", nlohmann::json::object());
+        if (!counts.is_object()) return false;
+        for (auto it = counts.begin(); it != counts.end(); ++it) {
+            if (!it.value().is_number_integer()) continue;
+            const std::uint64_t id = std::strtoull(it.key().c_str(), nullptr, 16);
+            if (id) out[id] = it.value().get<int>();
+        }
+        return !out.empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+void saveNextendoCache(const std::map<std::uint64_t, int>& counts) {
+    if (counts.empty()) return;
+    try {
+        nlohmann::json cmap = nlohmann::json::object();
+        for (const auto& [id, n] : counts) {
+            cmap[hexId(id)] = n;
+        }
+        nlohmann::json j = {
+            {"saved", currentEpochSec()},
+            {"counts", std::move(cmap)},
+        };
+        writeLater(kNextendoCache, j.dump());
+    } catch (...) {
+    }
 }
 
 namespace {

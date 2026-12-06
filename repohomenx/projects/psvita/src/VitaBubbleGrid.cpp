@@ -514,6 +514,32 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                         r.drawText(up, {uc.x - usz.x * sc * 0.5f, uc.y - usz.y * sc * 0.45f},
                                    badgeFont, nxui::Color(0.10f, 0.06f, 0.02f, ba), sc);
                     }
+
+                    // Discrete Nextendo online players pill (top-left rim of bubble, only when > 0 active)
+                    if (params.nextendoPlayers && !params.nextendoPlayers->empty()) {
+                        const std::uint64_t nxTid = cards::nextendoTitleId(g);
+                        int onlineCount = 0;
+                        if (nxTid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, nxTid, onlineCount)
+                            && onlineCount > 0) {
+                            const std::string countTxt = (onlineCount > 999) ? "999+" : std::to_string(onlineCount);
+                            const float sc = 0.60f;
+                            const nxui::Vec2 csz = badgeFont->measure(countTxt);
+                            const float bh = 19.f;
+                            const float bw = std::max(34.f, 19.f + csz.x * sc + 8.f);
+                            const nxui::Rect np{cx - radius * 0.90f, cy - radius * 0.86f, bw, bh};
+                            r.drawRoundedRect({np.x + 1.2f, np.y + 2.0f, np.width, np.height},
+                                              nxui::Color(0.0f, 0.03f, 0.08f, 0.48f * ba), bh * 0.5f);
+                            r.drawRoundedRect(np, nxui::Color(0.03f, 0.15f, 0.14f, 0.90f * ba), bh * 0.5f);
+                            r.drawRoundedRectOutline(np, nxui::Color(0.36f, 0.96f, 0.66f, 0.82f * ba), bh * 0.5f, 1.2f);
+                            const float breathe = 0.5f + 0.5f * std::sin(params.nowSec * 3.0f);
+                            const nxui::Vec2 dotC{np.x + 9.5f, np.y + bh * 0.5f};
+                            r.drawCircle(dotC, 3.3f + 2.2f * breathe,
+                                         nxui::Color(0.22f, 0.96f, 0.56f, 0.30f * (1.f - breathe) * ba), 16);
+                            r.drawCircle(dotC, 3.2f, nxui::Color(0.24f, 0.98f, 0.58f, ba), 16);
+                            r.drawText(countTxt, {np.x + 16.5f, np.y + (bh - csz.y * sc) * 0.5f - 0.5f},
+                                       badgeFont, nxui::Color(0.96f, 1.f, 0.98f, ba), sc);
+                        }
+                    }
                 }
             }
 

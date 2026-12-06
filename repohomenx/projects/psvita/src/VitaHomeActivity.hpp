@@ -21,10 +21,13 @@
 #include "widgets/OverlayDialog.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -91,6 +94,18 @@ private:
         bool known = false;
     };
 
+    struct NextendoBatchResult {
+        bool ok = false;
+        std::map<std::uint64_t, int> counts;
+    };
+
+    struct NextendoSingleResult {
+        std::uint64_t titleId = 0;
+        bool ok = false;
+        bool supported = false;
+        int players = -1;
+    };
+
     static constexpr int kCatCount = static_cast<int>(VitaCategory::Count);
 
     std::vector<cards::Game>& activeList() { return m_lists[static_cast<std::size_t>(m_category)]; }
@@ -116,6 +131,12 @@ private:
     void startXciScan(bool forceRefresh);
     void startInstalledRefresh();
     void startStorageRefresh();
+    void loadNextendoDiskCache();
+    bool ensureNextendoNetworkReady();
+    void startNextendoGridPoll();
+    void startNextendoLivePoll(std::uint64_t titleId);
+    void updateNextendoPolling();
+    VitaLiveAreaCard::NextendoStatus buildLiveAreaNextendoStatus(const cards::Game& g) const;
     void updateLocalClock();
     void updateSystemStatus();
     void updateOperationMode();
@@ -242,6 +263,20 @@ private:
     // Theme preferences persisted in psvita_state.json
     int m_wavePaletteIdx = 0;
     bool m_musicEnabled = true;
+    bool m_nextendoEnabled = true;
+
+    // Nextendo online player tracking (shared disk cache + async grid & LiveArea polling)
+    std::map<std::uint64_t, int> m_nextendoPlayers;
+    bool m_nextendoHasData = false;
+    float m_nextendoLastUpdateTime = -1000.f;
+    float m_nextendoNextGridPollAt = 6.0f;
+    float m_nextendoNextLivePollAt = 0.f;
+    std::uint64_t m_nextendoLiveLastTid = 0;
+    float m_nextendoLiveLastUpdateTime = -1000.f;
+    bool m_wasWifiConnected = false;
+    std::atomic<bool> m_nextendoStop{false};
+    std::mutex m_netMu;
+    bool m_netStarted = false;
 
     // State machine & timers
     OpState m_opState = OpState::Idle;
@@ -277,6 +312,8 @@ private:
     std::future<cards::XciMountResult> m_mountJob;
     std::future<std::string> m_ejectJob;
     std::future<bool> m_usbPollJob;
+    std::future<NextendoBatchResult> m_nextendoGridJob;
+    std::future<NextendoSingleResult> m_nextendoLiveJob;
     bool m_xciScanWasForced = false;
 
     // Telemetry

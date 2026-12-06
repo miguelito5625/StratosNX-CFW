@@ -285,6 +285,41 @@ bool keptBack(std::uint64_t id, const char* ext);      // the one put aside by f
 
 // Players online in Nextendo (nextendo.network) by title, as its site counts them.
 bool nextendoOnline(std::map<std::uint64_t, int>& out);
+// Abortable variant with shorter timeouts for fast HOME exit / game launch.
+bool nextendoOnline(std::map<std::uint64_t, int>& out, const std::atomic<bool>* stop);
+// Fast single-title query for LiveArea periodic refresh (1-2 HTTP GETs instead of all 8).
+// Returns true if the network query succeeded; outSupported indicates whether the title
+// exists on Nextendo, and outCount holds active players (>= 0) when supported.
+bool nextendoOnlineForTitle(std::uint64_t titleId, int& outCount, bool& outSupported,
+                            const std::atomic<bool>* stop = nullptr);
+// Shared disk cache (sdmc:/config/SwitchU/nextendo_counts.json) for instant restore after game exit.
+bool loadNextendoCache(std::map<std::uint64_t, int>& out, std::uint64_t& savedEpochSec);
+void saveNextendoCache(const std::map<std::uint64_t, int>& counts);
+
+// Resolves the real Nintendo Switch Title ID for Nextendo lookups (0 for homebrew/system entries).
+inline std::uint64_t nextendoTitleId(const Game& g) {
+    if (!g.path.empty() || !g.action.empty()) return 0;
+    const std::uint64_t tid = g.isXci() ? g.xciTitleId : g.id;
+    if (tid == 0 || (tid >> 56) >= 0xFDULL) return 0;
+    return tid;
+}
+
+// Looks up a Title ID in Nextendo counts (exact match, then same base Title ID range).
+inline bool findNextendoPlayers(const std::map<std::uint64_t, int>& counts,
+                                std::uint64_t titleId, int& outCount) {
+    if (titleId == 0 || counts.empty()) return false;
+    if (auto it = counts.find(titleId); it != counts.end()) {
+        outCount = it->second;
+        return true;
+    }
+    const std::uint64_t base = titleId & ~0xFFFULL;
+    auto it = counts.lower_bound(base);
+    if (it != counts.end() && (it->first & ~0xFFFULL) == base) {
+        outCount = it->second;
+        return true;
+    }
+    return false;
+}
 
 // Starts a game once this app has closed: as an application, through the
 // system; as an applet (from the homebrew menu), HomeNX's HOME starts it

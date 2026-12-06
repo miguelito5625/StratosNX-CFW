@@ -201,6 +201,8 @@ bool VitaHomeActivity::onCreate() {
     }
 
     loadViewState();
+    loadNextendoDiskCache();
+    m_wasWifiConnected = m_sysStatus.wifiConnected;
     m_waveBg.setPalette(m_wavePaletteIdx, true);
     rebuildAllLists(/*preserveFocus=*/false);
 
@@ -243,6 +245,7 @@ bool VitaHomeActivity::onCreate() {
 }
 
 void VitaHomeActivity::onDestroy() {
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     saveViewState();
     m_dialog.reset();
     m_settings.reset();
@@ -257,6 +260,13 @@ void VitaHomeActivity::onDestroy() {
     if (m_storageJob.valid()) m_storageJob.wait();
     if (m_usersJob.valid()) m_usersJob.wait();
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
+    if (m_nextendoGridJob.valid()) m_nextendoGridJob.wait();
+    if (m_nextendoLiveJob.valid()) m_nextendoLiveJob.wait();
+
+    if (m_netStarted) {
+        cards::stopNetwork();
+        m_netStarted = false;
+    }
 
     m_users.clear();
     m_xci.shutdown();
@@ -308,6 +318,7 @@ void VitaHomeActivity::loadViewState() {
         m_category = static_cast<VitaCategory>(cat);
         m_wavePaletteIdx = std::clamp(j.value("palette", 0), 0, VitaWaveBackground::kPaletteCount - 1);
         m_musicEnabled = j.value("music", true);
+        m_nextendoEnabled = j.value("nextendo", true);
         if (j.contains("sel") && j["sel"].is_array()) {
             for (int i = 0; i < kCatCount && i < static_cast<int>(j["sel"].size()); ++i) {
                 m_sel[static_cast<std::size_t>(i)] = std::max(0, j["sel"][static_cast<std::size_t>(i)].get<int>());
@@ -322,6 +333,7 @@ void VitaHomeActivity::saveViewState() const {
             {"category", static_cast<int>(m_category)},
             {"palette", m_wavePaletteIdx},
             {"music", m_musicEnabled},
+            {"nextendo", m_nextendoEnabled},
             {"sel", {m_sel[0], m_sel[1], m_sel[2]}},
         };
         cards::writeLater(kStateFile, j.dump());
@@ -556,6 +568,18 @@ void VitaHomeActivity::activateBubble(const cards::Game& g, bool titleOverride) 
     const bool running = (checkTid != 0 && g.path.empty()) && isTitleRunning(checkTid);
     pushRecentLiveAreaId(g.id);
     m_liveArea.open(g, mounted, running, m_selectedUserName, originCenter, originRadius);
+    m_liveArea.syncNextendo(buildLiveAreaNextendoStatus(g));
+    if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+        const std::uint64_t nxTid = cards::nextendoTitleId(g);
+        if (nxTid != 0) {
+            const float staleAge = (m_nextendoLiveLastTid == nxTid && m_nextendoLiveLastUpdateTime > -900.f)
+                ? (m_time - m_nextendoLiveLastUpdateTime)
+                : (m_time - m_nextendoLastUpdateTime);
+            m_nextendoNextLivePollAt = (!m_nextendoHasData || staleAge > 25.f)
+                ? (m_time + 0.40f)
+                : (m_time + 30.f);
+        }
+    }
     m_audio.play("peel_open");
     app().requestRedraw();
 }
@@ -618,6 +642,171 @@ void VitaHomeActivity::startStorageRefresh() {
         cards::XciManager::refreshSdStorageOnly(next);
         return next;
     });
+}
+
+void VitaHomeActivity::loadNextendoDiskCache() {
+    std::map<std::uint64_t, int> cached;
+    std::uint64_t savedEpoch = 0;
+    if (!cards::loadNextendoCache(cached, savedEpoch) || cached.empty()) {
+        m_nextendoNextGridPollAt = m_atBoot ? 6.0f : 3.5f;
+        return;
+    }
+
+    std::uint64_t nowEpoch = 0;
+#ifdef __SWITCH__
+    u64 posix = 0;
+    if (R_SUCCEEDED(timeGetCurrentTime(TimeType_Default, &posix)) && posix > 0) nowEpoch = posix;
+    else if (R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &posix)) && posix > 0) nowEpoch = posix;
+#endif
+    if (nowEpoch == 0) {
+        const std::time_t t = std::time(nullptr);
+        if (t > 0) nowEpoch = static_cast<std::uint64_t>(t);
+    }
+
+    const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
+        ? (nowEpoch - savedEpoch) : 0ULL;
+    if (age <= 900ULL) { // accept cached counts up to 15 min old for immediate display
+        m_nextendoPlayers = std::move(cached);
+        m_nextendoHasData = true;
+        m_nextendoLastUpdateTime = m_time - static_cast<float>(age);
+        m_nextendoNextGridPollAt = (age < 120ULL)
+            ? std::max(8.0f, 150.f - static_cast<float>(age))
+            : (m_atBoot ? 6.0f : 3.5f);
+    } else {
+        m_nextendoNextGridPollAt = m_atBoot ? 6.0f : 3.5f;
+    }
+}
+
+bool VitaHomeActivity::ensureNextendoNetworkReady() {
+    std::lock_guard<std::mutex> lk(m_netMu);
+    if (m_netStarted) return true;
+    m_netStarted = cards::startNetwork();
+    return m_netStarted;
+}
+
+void VitaHomeActivity::startNextendoGridPoll() {
+    if (m_nextendoGridJob.valid() || m_nextendoLiveJob.valid() || m_nextendoStop.load(std::memory_order_relaxed)) {
+        return;
+    }
+    m_nextendoGridJob = std::async(std::launch::async, [this]() {
+        pinWorkerCore();
+        NextendoBatchResult res;
+        if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
+            res.ok = cards::nextendoOnline(res.counts, &m_nextendoStop);
+        }
+        cards::threadDone();
+        return res;
+    });
+}
+
+void VitaHomeActivity::startNextendoLivePoll(std::uint64_t titleId) {
+    if (titleId == 0 || m_nextendoGridJob.valid() || m_nextendoLiveJob.valid()
+        || m_nextendoStop.load(std::memory_order_relaxed)) {
+        return;
+    }
+    m_nextendoLiveJob = std::async(std::launch::async, [this, titleId]() {
+        pinWorkerCore();
+        NextendoSingleResult res;
+        res.titleId = titleId;
+        if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
+            res.ok = cards::nextendoOnlineForTitle(titleId, res.players, res.supported, &m_nextendoStop);
+        }
+        cards::threadDone();
+        return res;
+    });
+}
+
+void VitaHomeActivity::updateNextendoPolling() {
+    if (m_nextendoGridJob.valid() &&
+        m_nextendoGridJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        NextendoBatchResult res = m_nextendoGridJob.get();
+        if (res.ok) {
+            m_nextendoPlayers = std::move(res.counts);
+            m_nextendoHasData = true;
+            m_nextendoLastUpdateTime = m_time;
+            if (m_liveArea.isOpen()) {
+                const std::uint64_t openTid = cards::nextendoTitleId(m_liveArea.game());
+                if (openTid != 0) {
+                    m_nextendoLiveLastTid = openTid;
+                    m_nextendoLiveLastUpdateTime = m_time;
+                }
+            }
+            cards::saveNextendoCache(m_nextendoPlayers);
+            m_nextendoNextGridPollAt = m_time + 150.f;
+        } else {
+            m_nextendoNextGridPollAt = m_time + 45.f;
+        }
+    }
+
+    if (m_nextendoLiveJob.valid() &&
+        m_nextendoLiveJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const NextendoSingleResult res = m_nextendoLiveJob.get();
+        if (res.ok && res.titleId != 0) {
+            if (res.supported && res.players >= 0) {
+                const std::uint64_t base = res.titleId & ~0xFFFULL;
+                bool updatedExisting = false;
+                for (auto& [k, v] : m_nextendoPlayers) {
+                    if (k == res.titleId || (k & ~0xFFFULL) == base) {
+                        v = res.players;
+                        updatedExisting = true;
+                    }
+                }
+                if (!updatedExisting) m_nextendoPlayers[res.titleId] = res.players;
+                m_nextendoHasData = true;
+                cards::saveNextendoCache(m_nextendoPlayers);
+            }
+            m_nextendoLiveLastTid = res.titleId;
+            m_nextendoLiveLastUpdateTime = m_time;
+            m_nextendoNextLivePollAt = m_time + 30.f;
+        } else {
+            m_nextendoNextLivePollAt = m_time + 20.f;
+        }
+    }
+
+    if (m_sysStatus.wifiConnected && !m_wasWifiConnected) {
+        if (!m_nextendoHasData) m_nextendoNextGridPollAt = std::min(m_nextendoNextGridPollAt, m_time + 2.5f);
+        if (m_liveArea.isOpen()) m_nextendoNextLivePollAt = std::min(m_nextendoNextLivePollAt, m_time + 1.5f);
+    }
+    m_wasWifiConnected = m_sysStatus.wifiConnected;
+
+    if (!m_nextendoEnabled || m_asleep || !m_sysStatus.wifiConnected || isBusy()
+        || m_nextendoStop.load(std::memory_order_relaxed)
+        || m_nextendoGridJob.valid() || m_nextendoLiveJob.valid()) {
+        return;
+    }
+
+    if (m_liveArea.isOpen() && !m_liveArea.isClosing()) {
+        const std::uint64_t tid = cards::nextendoTitleId(m_liveArea.game());
+        if (tid != 0 && m_time >= m_nextendoNextLivePollAt) {
+            startNextendoLivePoll(tid);
+        }
+    } else if (m_time >= m_nextendoNextGridPollAt) {
+        startNextendoGridPoll();
+    }
+}
+
+VitaLiveAreaCard::NextendoStatus VitaHomeActivity::buildLiveAreaNextendoStatus(const cards::Game& g) const {
+    VitaLiveAreaCard::NextendoStatus st{};
+    st.enabled = m_nextendoEnabled;
+    st.wifiConnected = m_sysStatus.wifiConnected;
+    st.fetching = m_nextendoGridJob.valid() || m_nextendoLiveJob.valid();
+    st.hasData = m_nextendoHasData;
+    const std::uint64_t tid = cards::nextendoTitleId(g);
+    if (tid != 0) {
+        int count = -1;
+        if (cards::findNextendoPlayers(m_nextendoPlayers, tid, count)) {
+            st.supported = true;
+            st.players = count;
+        }
+        float refTime = m_nextendoLastUpdateTime;
+        if (m_nextendoLiveLastTid == tid && m_nextendoLiveLastUpdateTime > refTime) {
+            refTime = m_nextendoLiveLastUpdateTime;
+        }
+        if (refTime > -900.f) {
+            st.updatedAgoSec = std::max(0.f, m_time - refTime);
+        }
+    }
+    return st;
 }
 
 void VitaHomeActivity::updateLocalClock() {
@@ -736,6 +925,7 @@ void VitaHomeActivity::launchMountedCartridge(const cards::Game& g) {
 #ifdef SWITCHU_MENU
     if (isTitleRunning(tid)) {
         m_opState = OpState::Launching;
+        m_nextendoStop.store(true, std::memory_order_relaxed);
         m_audio.play("launch");
         m_audio.fadeOut(180);
         m_launcher.resumeApplication();
@@ -761,12 +951,14 @@ void VitaHomeActivity::launchMountedCartridgeWithUser(const cards::Game& g, Acco
     if (!tid) return;
 #ifdef SWITCHU_MENU
     m_opState = OpState::Launching;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch");
     m_audio.fadeOut(180);
     saveViewState();
     AppletLauncher::restoreHbmenu();
     if (!m_launcher.requestLaunch(tid, uid)) {
         m_opState = OpState::Idle;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo iniciar el cartucho montado", true);
         return;
     }
@@ -781,6 +973,7 @@ void VitaHomeActivity::launchInstalledApp(const cards::Game& g, bool titleOverri
 #ifdef SWITCHU_MENU
     if (isTitleRunning(g.id) && !titleOverride) {
         m_opState = OpState::Launching;
+        m_nextendoStop.store(true, std::memory_order_relaxed);
         m_audio.play("launch");
         m_audio.fadeOut(180);
         m_launcher.resumeApplication();
@@ -812,12 +1005,14 @@ void VitaHomeActivity::launchInstalledApp(const cards::Game& g, bool titleOverri
 void VitaHomeActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool /*titleOverride*/) {
 #ifdef SWITCHU_MENU
     m_opState = OpState::Launching;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch");
     m_audio.fadeOut(180);
     saveViewState();
     AppletLauncher::restoreHbmenu();
     if (!m_launcher.requestLaunch(g.id, uid)) {
         m_opState = OpState::Idle;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo abrir la aplicacion", true);
         return;
     }
@@ -829,17 +1024,22 @@ void VitaHomeActivity::launchInstalledAppWithUser(const cards::Game& g, AccountU
 
 void VitaHomeActivity::launchAppletNro(const cards::Game& g) {
     if (g.path.empty()) return;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch");
     m_audio.fadeOut(160);
     saveViewState();
 #ifdef SWITCHU_MENU
     if (!m_launcher.launchNroApplet(g.path)) {
+        m_nextendoStop.store(false, std::memory_order_relaxed);
         showToast("No se pudo abrir el NRO en modo applet", true);
     }
 #else
     std::string args = "\"" + g.path + "\"";
     if (R_SUCCEEDED(envSetNextLoad(g.path.c_str(), args.c_str()))) app().requestExit();
-    else showToast("No se pudo cargar el NRO", true);
+    else {
+        m_nextendoStop.store(false, std::memory_order_relaxed);
+        showToast("No se pudo cargar el NRO", true);
+    }
 #endif
 }
 
@@ -1116,6 +1316,10 @@ void VitaHomeActivity::handleLiveAreaAction(VitaLiveAreaCard::Action action) {
     } else if (action == VitaLiveAreaCard::Action::Rescan) {
         startXciScan(true);
         startInstalledRefresh();
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextLivePollAt = m_time + 0.1f;
+            m_nextendoNextGridPollAt = m_time + 0.1f;
+        }
         m_audio.play("select");
         showToast("Actualizando datos LiveArea...");
     } else if (action == VitaLiveAreaCard::Action::OpenSettings) {
@@ -1234,6 +1438,18 @@ void VitaHomeActivity::openQuickMenu() {
     m_overlayItems.push_back({musicLabel, [this]() {
         m_musicEnabled = !m_musicEnabled;
         m_audio.setMusicEnabled(m_musicEnabled, 36);
+        saveViewState();
+        m_audio.play("select");
+        openQuickMenu();
+    }, false});
+
+    const std::string nxLabel = std::string("Jugadores Nextendo: ") + (m_nextendoEnabled ? "SI" : "NO");
+    m_overlayItems.push_back({nxLabel, [this]() {
+        m_nextendoEnabled = !m_nextendoEnabled;
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextGridPollAt = m_time + 0.3f;
+            m_nextendoNextLivePollAt = m_time + 0.3f;
+        }
         saveViewState();
         m_audio.play("select");
         openQuickMenu();
@@ -1568,6 +1784,8 @@ void VitaHomeActivity::pumpDaemon() {
             case M::WakeUp:
                 m_asleep = false;
                 updateOperationMode();
+                m_nextendoNextGridPollAt = std::max(m_nextendoNextGridPollAt, m_time + 5.0f);
+                m_nextendoNextLivePollAt = std::max(m_nextendoNextLivePollAt, m_time + 5.0f);
                 m_audio.resume();
                 break;
             default:
@@ -1924,6 +2142,7 @@ void VitaHomeActivity::onUpdate(float dt) {
     }
 
     // Keep open LiveArea card synchronized with live mount/run/busy status
+    updateNextendoPolling();
     if (m_liveArea.isOpen()) {
         const auto& lg = m_liveArea.game();
         const bool mounted = lg.isXci() && m_xci.isMounted(lg);
@@ -1934,6 +2153,7 @@ void VitaHomeActivity::onUpdate(float dt) {
         else if (m_opState == OpState::Ejecting) busyLabel = "Desmontando cartucho XCI...";
         else if (m_opState == OpState::Launching) busyLabel = "Iniciando aplicacion...";
         m_liveArea.syncFlags(mounted, running, isBusy(), busyLabel, m_selectedUserName);
+        m_liveArea.syncNextendo(buildLiveAreaNextendoStatus(lg));
     }
 
     // Pump up to 2 decoded bubble textures onto GPU per frame
@@ -2054,6 +2274,9 @@ void VitaHomeActivity::onUpdate(float dt) {
         }
         startXciScan(true);
         startInstalledRefresh();
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextGridPollAt = m_time + 0.1f;
+        }
         m_audio.play("select");
         showToast("Re-escaneando cartuchos y aplicaciones...");
         return;
@@ -2362,6 +2585,7 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         gp.isTvMode = m_isTvMode;
         gp.usbEnterProgress = usbEnterMap.empty() ? nullptr : &usbEnterMap;
         gp.usbExiting = hasExitingHere ? &m_usbExitingBubbles : nullptr;
+        gp.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
         m_bubbleGrid.draw(r, list, m_artCache, &m_subFont, &m_badgeFont, gp);
     }
 

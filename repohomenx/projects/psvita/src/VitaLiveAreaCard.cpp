@@ -649,6 +649,80 @@ void VitaLiveAreaCard::drawLiveAreaSheet(nxui::Renderer& r,
             const float segX = bar.x + (bar.width - segW) * (0.5f - 0.5f * std::cos(slide * 6.2831853f));
             r.drawRoundedRect({segX, bar.y, segW, bar.height},
                               nxui::Color(0.42f, 0.90f, 1.f, 0.96f * uiAlpha), 4.f * scale);
+        } else if (m_nextendo.enabled && cards::nextendoTitleId(m_game) != 0) {
+            const float nxH = 28.f * scale;
+            const float nxY = gate.y + 210.f * scale;
+            std::string mainTxt;
+            std::string metaTxt;
+            nxui::Color pillBg(0.05f, 0.12f, 0.22f, 0.78f);
+            nxui::Color pillRim(0.48f, 0.72f, 0.90f, 0.46f);
+            nxui::Color dotCol(0.56f, 0.70f, 0.84f, 1.f);
+            bool pulseDot = false;
+
+            if (m_nextendo.supported && m_nextendo.players >= 0) {
+                if (m_nextendo.players == 1) mainTxt = "1 jugador activo en Nextendo";
+                else mainTxt = std::to_string(m_nextendo.players) + " jugadores activos en Nextendo";
+                if (m_nextendo.players > 0) {
+                    pillBg  = {0.03f, 0.19f, 0.16f, 0.88f};
+                    pillRim = {0.34f, 0.96f, 0.66f, 0.86f};
+                    dotCol  = {0.22f, 0.98f, 0.58f, 1.f};
+                    pulseDot = true;
+                } else {
+                    pillBg  = {0.05f, 0.14f, 0.22f, 0.82f};
+                    pillRim = {0.44f, 0.76f, 0.92f, 0.58f};
+                    dotCol  = {0.42f, 0.78f, 0.94f, 1.f};
+                }
+                if (m_nextendo.fetching) {
+                    metaTxt = "Actualizando...";
+                } else if (m_nextendo.updatedAgoSec >= 0.f) {
+                    const int sec = static_cast<int>(m_nextendo.updatedAgoSec);
+                    if (sec < 5) metaTxt = "En vivo";
+                    else if (sec < 60) metaTxt = "Hace " + std::to_string(sec) + " s";
+                    else metaTxt = "Hace " + std::to_string(sec / 60) + " min";
+                }
+            } else if (m_nextendo.fetching) {
+                mainTxt = "Consultando jugadores en Nextendo...";
+                pillBg  = {0.05f, 0.15f, 0.26f, 0.80f};
+                pillRim = {0.42f, 0.82f, 1.f, 0.62f};
+                dotCol  = {0.38f, 0.86f, 1.f, 1.f};
+                pulseDot = true;
+            } else if (!m_nextendo.wifiConnected) {
+                mainTxt = "Nextendo: sin conexion a Internet";
+            } else if (m_nextendo.hasData) {
+                mainTxt = "Nextendo: titulo sin soporte online";
+            } else {
+                mainTxt = "Nextendo: esperando sincronizacion...";
+            }
+
+            const float sc = 0.74f * scale;
+            const std::string fitMain = fitSingleLine(mainTxt, badgeFont, sc, infoMaxW - 140.f * scale);
+            const nxui::Vec2 msz = badgeFont->measure(fitMain);
+            const float pw = std::min(infoMaxW, 28.f * scale + msz.x * sc + 14.f * scale);
+            const nxui::Rect nxPill{infoX, nxY, pw, nxH};
+            r.drawRoundedRect(nxPill, pillBg.withAlpha(pillBg.a * uiAlpha), nxH * 0.5f);
+            r.drawRoundedRectOutline(nxPill, pillRim.withAlpha(pillRim.a * uiAlpha), nxH * 0.5f, 1.25f);
+
+            const nxui::Vec2 dc{nxPill.x + 14.f * scale, nxPill.y + nxH * 0.5f};
+            if (pulseDot) {
+                const float breathe = 0.5f + 0.5f * std::sin(nowSec * 3.2f);
+                r.drawCircle(dc, (4.4f + 3.2f * breathe) * scale,
+                             dotCol.withAlpha(0.32f * (1.f - breathe) * uiAlpha), 18);
+            }
+            r.drawCircle(dc, 4.3f * scale, dotCol.withAlpha(uiAlpha), 18);
+            r.drawText(fitMain, {nxPill.x + 25.f * scale, nxPill.y + (nxH - msz.y * sc) * 0.5f - 0.5f * scale},
+                       badgeFont, nxui::Color(0.96f, 0.99f, 1.f, uiAlpha), sc);
+
+            if (!metaTxt.empty()) {
+                const float metaX = nxPill.right() + 12.f * scale;
+                const float avail = gate.right() - 26.f * scale - metaX;
+                if (avail > 54.f * scale) {
+                    const float msc = 0.72f * scale;
+                    const std::string fitMeta = fitSingleLine(metaTxt, subFont, msc, avail);
+                    const nxui::Vec2 tsz = subFont->measure(fitMeta);
+                    r.drawText(fitMeta, {metaX, nxPill.y + (nxH - tsz.y * msc) * 0.5f},
+                               subFont, nxui::Color(0.76f, 0.88f, 0.98f, 0.85f * uiAlpha), msc);
+                }
+            }
         }
     }
 

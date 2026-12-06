@@ -45,11 +45,22 @@ public:
         nxui::Color tint{0.16f, 0.56f, 0.94f, 1.f};
     };
 
+    struct NextendoStatus {
+        bool enabled = true;
+        bool wifiConnected = false;
+        bool fetching = false;
+        bool hasData = false;
+        bool supported = false;
+        int players = -1;
+        float updatedAgoSec = -1.f;
+    };
+
     void open(const cards::Game& g, bool isMounted, bool isRunning,
               const std::string& activeUserName,
               nxui::Vec2 originBubbleCenter, float originBubbleRadius);
     void syncFlags(bool isMounted, bool isRunning, bool isBusy,
                    const std::string& busyLabel, const std::string& activeUserName);
+    void syncNextendo(const NextendoStatus& status) { m_nextendo = status; }
     void updateOriginPose(nxui::Vec2 originBubbleCenter, float originBubbleRadius);
     void beginClose(bool viaPeel = false);
     void closeImmediate();
@@ -120,6 +131,7 @@ private:
     bool m_isBusy = false;
     std::string m_busyLabel;
     std::string m_userName;
+    NextendoStatus m_nextendo{};
 
     int m_focusRow = 1;
     int m_shortcutSel = 0;
