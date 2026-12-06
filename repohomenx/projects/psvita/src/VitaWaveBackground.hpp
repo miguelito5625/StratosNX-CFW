@@ -23,6 +23,10 @@ public:
     int paletteIndex() const { return m_paletteIdx; }
     static const char* paletteName(int index);
 
+    // Live interpolated colors derived from the active Wave background palette
+    nxui::Color midColor() const { return m_mid; }
+    nxui::Color accentColor() const;
+
     // Feeds live focus/scroll context and LiveArea depth zoom target (0 = Home, 1 = LiveArea open)
     void setFocusReactive(nxui::Vec2 focusScreenPos, const nxui::Color& accentColor, float scrollVelocity);
     void setLiveAreaOpen(bool open);

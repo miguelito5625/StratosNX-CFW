@@ -52,6 +52,22 @@ const char* VitaWaveBackground::paletteName(int index) {
     return paletteAt(index).name;
 }
 
+nxui::Color VitaWaveBackground::accentColor() const {
+    const float maxC = std::max({m_mid.r, m_mid.g, m_mid.b, 0.01f});
+    const float scale = std::min(3.4f, 0.96f / maxC);
+    const float nr = std::min(1.f, m_mid.r * scale);
+    const float ng = std::min(1.f, m_mid.g * scale);
+    const float nb = std::min(1.f, m_mid.b * scale);
+    // Lift slightly toward luminous white so deep palettes glow crisply against the jet-black navbar
+    constexpr float kLift = 0.18f;
+    return {
+        nr + (1.f - nr) * kLift,
+        ng + (1.f - ng) * kLift,
+        nb + (1.f - nb) * kLift,
+        1.f,
+    };
+}
+
 VitaWaveBackground::VitaWaveBackground() {
     setPalette(0, true);
 

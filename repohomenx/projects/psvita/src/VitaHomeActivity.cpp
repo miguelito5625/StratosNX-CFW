@@ -189,6 +189,7 @@ bool VitaHomeActivity::onCreate() {
 
     updateLocalClock();
     updateSystemStatus();
+    m_statusBar.seedStorage(m_storageSummary);
     startStorageRefresh();
 
     std::vector<cards::Game> cachedGames, cachedHb;
@@ -218,11 +219,6 @@ bool VitaHomeActivity::onCreate() {
     m_artCache.start(&m_xci, fontBold);
     m_artCache.prefetch(activeList(), activeSel(), 18);
 
-    // Seed initial top-bar recent LiveArea mini-icons with first few items
-    for (const auto& item : activeList()) {
-        pushRecentLiveAreaId(item.id);
-        if (m_recentLiveIds.size() >= 4) break;
-    }
     if (const cards::Game* cur = focusedItem()) {
         m_bubbleGrid.notifySelectionChanged(cur->id);
     }
@@ -511,14 +507,6 @@ void VitaHomeActivity::setCategory(VitaCategory cat) {
     app().requestRedraw();
 }
 
-void VitaHomeActivity::pushRecentLiveAreaId(std::uint64_t id) {
-    if (id == 0 || isSystemBubbleId(id)) return;
-    m_recentLiveIds.erase(std::remove(m_recentLiveIds.begin(), m_recentLiveIds.end(), id),
-                          m_recentLiveIds.end());
-    m_recentLiveIds.insert(m_recentLiveIds.begin(), id);
-    if (m_recentLiveIds.size() > 4) m_recentLiveIds.resize(4);
-}
-
 void VitaHomeActivity::selectIndex(int idx, bool playSfx, bool pageChangedSfx) {
     const auto& list = activeList();
     if (list.empty()) return;
@@ -566,7 +554,6 @@ void VitaHomeActivity::activateBubble(const cards::Game& g, bool titleOverride) 
     const bool mounted = g.isXci() && m_xci.isMounted(g);
     const std::uint64_t checkTid = g.isXci() ? g.xciTitleId : g.id;
     const bool running = (checkTid != 0 && g.path.empty()) && isTitleRunning(checkTid);
-    pushRecentLiveAreaId(g.id);
     m_liveArea.open(g, mounted, running, m_selectedUserName, originCenter, originRadius);
     m_liveArea.syncNextendo(buildLiveAreaNextendoStatus(g));
     if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
@@ -1352,10 +1339,6 @@ void VitaHomeActivity::updateLiveAreaInput() {
         handleLiveAreaAction(m_liveArea.activateSelected());
     } else if (in.touchUp()) {
         const float tx = in.touchX(), ty = in.touchY();
-        if (m_statusBar.hitTestHomeHouse(tx, ty, m_recentLiveIds.size())) {
-            handleLiveAreaAction(VitaLiveAreaCard::Action::Back);
-            return;
-        }
         if (m_statusBar.hitTestNotifOrb(tx, ty)) {
             openQuickMenu();
             return;
@@ -1933,7 +1916,7 @@ void VitaHomeActivity::onUpdate(float dt) {
     // Advance background waves, status bar, bubble springs & LiveArea sheet
     m_waveBg.setLiveAreaOpen(m_liveArea.waveZoomActive());
     m_waveBg.update(clampedDt);
-    m_statusBar.update(clampedDt, m_category);
+    m_statusBar.update(clampedDt, m_category, m_storageSummary);
     m_bubbleGrid.update(clampedDt, activeSel(), activeList());
     m_liveArea.update(clampedDt);
 
@@ -2074,9 +2057,9 @@ void VitaHomeActivity::onUpdate(float dt) {
         m_artCache.prefetch(activeList(), activeSel(), 18);
     }
 
-    // Periodic USB hot-plug poll (1.2s, non-blocking)
+    // Periodic USB hot-plug poll (0.65s lock-free 12-byte header check, non-blocking)
     m_hotplugTimer += clampedDt;
-    if (m_initialScansStarted && m_hotplugTimer >= 1.2f &&
+    if (m_initialScansStarted && m_hotplugTimer >= 0.65f &&
         !m_usbPollJob.valid() && !m_xciScanJob.valid() && m_opState == OpState::Idle) {
         m_hotplugTimer = 0.f;
         m_usbPollJob = std::async(std::launch::async, [this]() {
@@ -2087,7 +2070,17 @@ void VitaHomeActivity::onUpdate(float dt) {
     if (m_usbPollJob.valid() &&
         m_usbPollJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         if (m_usbPollJob.get()) {
+            const bool prevUsbConn = m_storageSummary.usbConnected;
             m_storageSummary = m_xci.summary();
+            if (!prevUsbConn && m_storageSummary.usbConnected) {
+                m_audio.play("mount");
+            } else if (prevUsbConn && !m_storageSummary.usbConnected) {
+                m_audio.play("cancel");
+            } else if (prevUsbConn && m_storageSummary.usbConnected) {
+                // USB drive swapped while connected: replay the luminous fill animation
+                m_statusBar.triggerUsbConnectAnim();
+                m_audio.play("mount");
+            }
             applyXciListUpdate(m_xci.games(cards::XciFilter::All),
                                /*animateUsbDelta=*/true,
                                /*preserveFocus=*/true);
@@ -2603,7 +2596,7 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         m_liveArea.drawTransitionSphere3D(r, m_artCache, m_time);
     }
 
-    // 5. Pure black PlayStation Vita top status bar + centered Home House + mini-icons + corner orb ALWAYS on top!
+    // 5. Pure black PlayStation Vita top status bar + centered Wave-tinted storage pills + corner orb ALWAYS on top!
     {
         VitaStatusBar::DrawParams sp{};
         sp.category = m_category;
@@ -2612,16 +2605,15 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         sp.totalItems = static_cast<int>(list.size());
         sp.hasMountedCart = hasMountedCartridge();
         sp.hasRunningApp = (runningTitleId() != 0);
-        sp.liveAreaOpen = m_liveArea.isOpen() && !m_liveArea.isClosing();
-        sp.liveAreaItemId = m_liveArea.isOpen() ? m_liveArea.game().id : 0;
-        sp.recentBubbleIds = m_recentLiveIds;
         sp.isTvMode = m_isTvMode;
         sp.storage = m_storageSummary;
+        sp.waveAccent = m_waveBg.accentColor();
+        sp.waveMid = m_waveBg.midColor();
         sp.clock = m_clock;
         sp.sys = m_sysStatus;
         sp.nowSec = m_time;
         sp.alpha = m_introAlpha;
-        m_statusBar.draw(r, m_artCache, &m_subFont, sp);
+        m_statusBar.draw(r, m_artCache, &m_subFont, &m_badgeFont, sp);
     }
 
     // 6. System modals & overlays

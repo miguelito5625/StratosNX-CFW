@@ -862,6 +862,49 @@ void VitaArtCache::initSharedTextures(nxui::GpuDevice& gpu, nxui::Renderer& ren)
 
         m_sdBadgeTex.loadFromPixels(gpu, ren, px.data(), S, S);
     }
+
+    // 6. Pre-bake crisp 64x64 pure-white outline microSD icon (tintable at runtime by Wave color)
+    if (!m_sdOutlineIconTex.valid()) {
+        constexpr int S = 64;
+        std::vector<std::uint8_t> px(static_cast<std::size_t>(S) * S * 4, 0);
+        constexpr float t = 4.4f;
+        // Card perimeter: left, bottom, right (lower + subtle notch + upper), top-right chamfer, top
+        strokeSegmentPx(px.data(), S, S, 16.f, 11.f, 16.f, 53.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 16.f, 53.f, 48.f, 53.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 48.f, 53.f, 48.f, 36.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 48.f, 36.f, 45.f, 33.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 45.f, 33.f, 48.f, 30.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 48.f, 30.f, 48.f, 20.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 48.f, 20.f, 39.f, 11.f, t, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 39.f, 11.f, 16.f, 11.f, t, 255, 255, 255, 255);
+        // 3 clean vertical contact pin ticks near the upper interior
+        strokeSegmentPx(px.data(), S, S, 23.5f, 18.f, 23.5f, 26.f, 3.2f, 255, 255, 255, 235);
+        strokeSegmentPx(px.data(), S, S, 29.5f, 18.f, 29.5f, 26.f, 3.2f, 255, 255, 255, 235);
+        strokeSegmentPx(px.data(), S, S, 35.5f, 18.f, 35.5f, 26.f, 3.2f, 255, 255, 255, 235);
+        m_sdOutlineIconTex.loadFromPixels(gpu, ren, px.data(), S, S);
+    }
+
+    // 7. Pre-bake crisp 64x64 pure-white outline USB trident icon (tintable at runtime by Wave color)
+    if (!m_usbOutlineIconTex.valid()) {
+        constexpr int S = 64;
+        std::vector<std::uint8_t> px(static_cast<std::size_t>(S) * S * 4, 0);
+        constexpr float t = 4.4f;
+        // Central vertical stem
+        strokeSegmentPx(px.data(), S, S, 32.f, 16.f, 32.f, 46.f, t, 255, 255, 255, 255);
+        // Bottom anchor ring (hollow circle matching sleek glowing USB icon)
+        strokeRingPx(px.data(), S, S, 32.f, 51.f, 5.2f, 4.0f, 255, 255, 255, 255);
+        // Top arrowhead triangle
+        fillTrianglePx(px.data(), S, S, 32.f, 7.5f, 24.5f, 18.5f, 39.5f, 18.5f, 255, 255, 255, 255);
+        // Left branch -> circle
+        strokeSegmentPx(px.data(), S, S, 32.f, 40.f, 18.f, 31.f, 3.8f, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 18.f, 31.f, 18.f, 25.f, 3.8f, 255, 255, 255, 255);
+        fillCirclePx(px.data(), S, S, 18.f, 23.5f, 4.6f, 255, 255, 255, 255);
+        // Right branch -> square
+        strokeSegmentPx(px.data(), S, S, 32.f, 34.f, 46.f, 26.f, 3.8f, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 46.f, 26.f, 46.f, 20.5f, 3.8f, 255, 255, 255, 255);
+        fillRoundedRectPx(px.data(), S, S, 41.5f, 16.f, 9.0f, 9.0f, 1.6f, 255, 255, 255, 255);
+        m_usbOutlineIconTex.loadFromPixels(gpu, ren, px.data(), S, S);
+    }
 }
 
 void VitaArtCache::start(cards::XciManager* xci, const std::string& fontPath) {
@@ -900,6 +943,8 @@ void VitaArtCache::stop() {
     m_sphereBackTex = nxui::Texture{};
     m_usbBadgeTex = nxui::Texture{};
     m_sdBadgeTex = nxui::Texture{};
+    m_sdOutlineIconTex = nxui::Texture{};
+    m_usbOutlineIconTex = nxui::Texture{};
 }
 
 void VitaArtCache::invalidateXci() {

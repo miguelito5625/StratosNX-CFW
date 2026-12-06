@@ -77,6 +77,12 @@ public:
     const nxui::Texture* sdBadgeTexture() const {
         return m_sdBadgeTex.valid() ? &m_sdBadgeTex : nullptr;
     }
+    const nxui::Texture* sdOutlineIconTexture() const {
+        return m_sdOutlineIconTex.valid() ? &m_sdOutlineIconTex : nullptr;
+    }
+    const nxui::Texture* usbOutlineIconTexture() const {
+        return m_usbOutlineIconTex.valid() ? &m_usbOutlineIconTex : nullptr;
+    }
 
 private:
     struct Entry {
@@ -118,6 +124,8 @@ private:
     nxui::Texture m_sphereBackTex;
     nxui::Texture m_usbBadgeTex;
     nxui::Texture m_sdBadgeTex;
+    nxui::Texture m_sdOutlineIconTex;
+    nxui::Texture m_usbOutlineIconTex;
 
     std::unordered_map<std::uint64_t, Entry> m_entries;
     std::uint64_t m_vramUsed = 0;

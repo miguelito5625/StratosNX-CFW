@@ -123,7 +123,6 @@ private:
     void setCategory(VitaCategory cat);
     void selectIndex(int idx, bool playSfx = true, bool pageChangedSfx = false);
     void jumpPage(int delta);
-    void pushRecentLiveAreaId(std::uint64_t id);
     void activateBubble(const cards::Game& g, bool titleOverride = false);
 
     // Async scans & telemetry
@@ -252,7 +251,6 @@ private:
     float m_edgeBounceY = 0.f;
     float m_edgeBounceVel = 0.f;
     float m_preferredX = 0.f;
-    std::vector<std::uint64_t> m_recentLiveIds;
 
     // Sequential randomized USB hot-plug Zoom-In / Zoom-Out animations
     bool m_hasUsbBaseline = false;
