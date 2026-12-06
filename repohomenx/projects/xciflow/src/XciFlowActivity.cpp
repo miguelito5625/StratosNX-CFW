@@ -2940,6 +2940,14 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
             hdr.focused.useUpdatePrefix = false;
             hdr.focused.sizeBytes = cur->xciSizeBytes;
         }
+        if (m_nextendoEnabled && !m_nextendoPlayers.empty()) {
+            const std::uint64_t nxTid = cards::nextendoTitleId(*cur);
+            int nxCount = 0;
+            if (nxTid != 0 && cards::findNextendoPlayers(m_nextendoPlayers, nxTid, nxCount)) {
+                hdr.focused.hasNextendo = true;
+                hdr.focused.nextendoPlayers = nxCount;
+            }
+        }
     }
 
     if (m_category == Category::Cartridges) {

@@ -486,9 +486,9 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
                            const TopCategoryBar::FocusedMeta& meta, float nowSec, float alpha) {
     if (!subFont) return;
 
-    const float pillH = 31.f;
+    const float pillH = 30.f;
     const float pillR = pillH * 0.5f;
-    const float pillY = 154.f;
+    const float pillY = 150.f;
     const float pillCy = pillY + pillH * 0.5f;
     const float gap = 12.f;
     const float textScale = 0.78f;
@@ -512,8 +512,9 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
     const bool showDlc = meta.hasDlc;
     const bool showSize = (meta.sizeBytes > 0);
     const bool showRunning = meta.isRunning;
+    const bool showNextendo = meta.hasNextendo && meta.nextendoPlayers >= 0;
 
-    if (!showVer && !showDlc && !showSize && !showRunning) return;
+    if (!showVer && !showDlc && !showSize && !showRunning && !showNextendo) return;
 
     // 1. Measure Update / Version badge
     std::string updLabel;
@@ -679,6 +680,66 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         r.drawText(runLabel, {x0 + kDotR * 2.f + kDotGap, pillY + (pillH - rsz.y * textScale) * 0.5f},
                    subFont, nxui::Color(0.94f, 1.0f, 0.96f, alpha), textScale);
     }
+
+    // Second row centered directly below Update/Size: Nextendo active players pill for selected title
+    if (showNextendo) {
+        std::string countStr;
+        if (meta.nextendoPlayers >= 1000) {
+            char buf[24]{};
+            std::snprintf(buf, sizeof(buf), "%d,%03d", meta.nextendoPlayers / 1000, meta.nextendoPlayers % 1000);
+            countStr = buf;
+        } else {
+            countStr = std::to_string(meta.nextendoPlayers);
+        }
+        const std::string nxLabel = (meta.nextendoPlayers == 1)
+            ? "1 jugador activo en Nextendo"
+            : (countStr + " jugadores activos en Nextendo");
+
+        const float nxScale = 0.76f;
+        const float nxH = 27.f;
+        const float nxR = nxH * 0.5f;
+        const bool hasRowAbove = showVer || showDlc || showSize || showRunning;
+        const float nxY = hasRowAbove ? (pillY + pillH + 8.f) : pillY;
+        const float nxCy = nxY + nxH * 0.5f;
+        constexpr float kNxDotR = 4.2f;
+        constexpr float kNxDotGap = 8.f;
+
+        const nxui::Vec2 nsz = subFont->measure(nxLabel);
+        const float innerW = kNxDotR * 2.f + kNxDotGap + nsz.x * nxScale;
+        const float nxW = innerW + 28.f;
+        const float nxX = (1280.f - nxW) * 0.5f;
+        const nxui::Rect nxPill{nxX, nxY, nxW, nxH};
+        const bool active = (meta.nextendoPlayers > 0);
+
+        if (active) {
+            r.drawRoundedRect({nxPill.x - 4.0f, nxPill.y - 4.0f, nxPill.width + 8.f, nxPill.height + 8.f},
+                              nxui::Color(0.14f, 0.88f, 0.48f, 0.16f * pulse * alpha), nxR + 4.0f);
+            r.drawRoundedRect({nxPill.x - 1.5f, nxPill.y - 1.5f, nxPill.width + 3.f, nxPill.height + 3.f},
+                              nxui::Color(0.24f, 0.94f, 0.54f, 0.24f * pulse * alpha), nxR + 1.5f);
+            r.drawRoundedRect(nxPill, nxui::Color(0.06f, 0.16f, 0.11f, 0.92f * alpha), nxR);
+            r.drawRoundedRectOutline(nxPill, nxui::Color(0.30f, 0.92f, 0.56f, 0.90f * alpha), nxR, 1.5f);
+        } else {
+            r.drawRoundedRect(nxPill, nxui::Color(0.07f, 0.10f, 0.14f, 0.90f * alpha), nxR);
+            r.drawRoundedRectOutline(nxPill, nxui::Color(0.38f, 0.52f, 0.60f, 0.72f * alpha), nxR, 1.3f);
+        }
+
+        const float x0 = nxX + (nxW - innerW) * 0.5f;
+        if (active) {
+            r.drawCircle({x0 + kNxDotR, nxCy}, kNxDotR + 2.6f,
+                         nxui::Color(0.24f, 1.0f, 0.58f, 0.30f * pulse * alpha), 16);
+            r.drawCircle({x0 + kNxDotR, nxCy}, kNxDotR,
+                         nxui::Color(0.26f, 0.98f, 0.56f, alpha), 16);
+        } else {
+            r.drawCircle({x0 + kNxDotR, nxCy}, kNxDotR,
+                         nxui::Color(0.42f, 0.66f, 0.78f, 0.92f * alpha), 16);
+        }
+
+        r.drawText(nxLabel, {x0 + kNxDotR * 2.f + kNxDotGap, nxY + (nxH - nsz.y * nxScale) * 0.5f},
+                   subFont,
+                   active ? nxui::Color(0.94f, 0.99f, 0.96f, alpha)
+                          : nxui::Color(0.76f, 0.84f, 0.90f, 0.94f * alpha),
+                   nxScale);
+    }
 }
 
 } // namespace
@@ -799,7 +860,7 @@ void TopCategoryBar::draw(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* ti
             sz = titleFont->measure(display);
         }
         const float tx = (1280.f - sz.x * scale) * 0.5f;
-        const float ty = 112.f;
+        const float ty = 109.f;
         r.drawText(display, {tx, ty}, titleFont, nxui::Color(0.97f, 0.98f, 1.0f, alpha), scale);
     }
 

@@ -57,6 +57,8 @@ public:
         bool useUpdatePrefix = true;   // true -> "Update v1.3.2", false -> "v1.3.2"
         std::uint64_t sizeBytes = 0;   // > 0 renders glowing cyan storage-size pill
         bool isRunning = false;
+        bool hasNextendo = false;
+        int nextendoPlayers = 0;       // >= 0 when hasNextendo is true
         std::string statusNote;        // transient status (e.g. "Montando cartucho virtual...")
     };
 
