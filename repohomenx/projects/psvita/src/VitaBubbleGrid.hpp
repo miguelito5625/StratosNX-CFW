@@ -46,7 +46,11 @@ public:
         int runningIndex = -1;
         float nowSec = 0.f;
         float alpha = 1.f;
-        float liveAreaTransition = 0.f;   // 0 = Home grid, 0..1 = continuous PS Vita LiveArea transition
+        float liveAreaTransition = 0.f;   // 0 = Home grid, 0..1 = LiveArea transition scalar
+        float scatterProgress = 0.f;      // HTML radial scatter (0 = grid, 1 = dispersed; <0 on elastic return)
+        float scatterAlpha = 1.f;         // HTML peripheral bubble fade (1 = visible, 0 = dispersed)
+        bool hideSelectedBubble = false;  // Matches HTML .launching-hidden while 3D sphere flies
+        nxui::Vec2 scatterOrigin{640.f, 360.f};
         std::uint64_t transitionItemId = 0;
         bool isTvMode = false;
         // Optional USB enter progress (0..1 per lowercase xciPath) and exiting USB bubbles

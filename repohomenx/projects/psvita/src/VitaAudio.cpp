@@ -84,172 +84,197 @@ inline std::int16_t toPcm16(float x) {
     return static_cast<std::int16_t>(clamped * 31000.f);
 }
 
-// 1. Bubble cursor movement: warm, velvety, ultra-pleasant PS Vita water-droplet / marimba bubble tap (~68 ms)
+// Web Audio API BiquadFilterNode (type="bandpass") exact Audio EQ Cookbook implementation
+struct BiquadBandpass {
+    float z1 = 0.f, z2 = 0.f;
+    float process(float x, float freqHz, float q, float sampleRate) {
+        const float clampedF = std::clamp(freqHz, 20.f, sampleRate * 0.45f);
+        const float w0 = kTwoPi * clampedF / sampleRate;
+        const float cosW0 = std::cos(w0);
+        const float alpha = std::sin(w0) / (2.f * std::max(0.1f, q));
+        const float a0Inv = 1.f / (1.f + alpha);
+        const float b0 = alpha * a0Inv;
+        const float b2 = -alpha * a0Inv;
+        const float a1 = (-2.f * cosW0) * a0Inv;
+        const float a2 = (1.f - alpha) * a0Inv;
+        const float y = b0 * x + z1;
+        z1 = (-a1 * y) + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
+
+inline float expRamp(float v0, float v1, float t, float t0, float t1) {
+    if (t <= t0) return v0;
+    if (t >= t1) return v1;
+    const float u = (t - t0) / (t1 - t0);
+    return v0 * std::pow(v1 / v0, u);
+}
+
+// 1. HTML playCursorMove(): crisp crystalline PS Vita cursor click (sine 880 -> 1180 Hz, 65 ms)
 std::vector<unsigned char> buildMoveSfx() {
     constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.068f;
+    constexpr float kDur = 0.065f;
     const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
     auto wav = makeWavBuffer(kSr, frames);
     auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
-    float ph1 = 0.f, ph2 = 0.f;
+    float ph = 0.f;
 
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = static_cast<float>(i) / kSr;
-        // Smooth, warm mid-range upward liquid droplet glide (470 -> 610 Hz, never shrill!)
-        const float glide = 1.f - std::exp(-t * 58.f);
-        const float f1 = 470.f + 140.f * glide;
-        const float f2 = f1 * 1.498f; // soft musical perfect fifth harmonic
-        ph1 += kTwoPi * f1 / kSr;
-        ph2 += kTwoPi * f2 / kSr;
+        const float freq = expRamp(880.f, 1180.f, t, 0.f, 0.045f);
+        ph += kTwoPi * freq / kSr;
 
-        // Silky cosine soft attack (4.5 ms) + velvety decay
-        const float att = (t < 0.0045f) ? (0.5f - 0.5f * std::cos(3.14159265f * t / 0.0045f)) : 1.f;
-        const float dec = std::exp(-t * 54.f);
-        const float tail = std::clamp((kDur - t) / 0.012f, 0.f, 1.f);
-        const float env = att * dec * tail;
+        float env = 0.f;
+        if (t < 0.008f) {
+            env = 0.001f + (0.055f - 0.001f) * (t / 0.008f);
+        } else if (t < 0.060f) {
+            env = expRamp(0.055f, 0.0008f, t, 0.008f, 0.060f);
+        }
+        const float s = std::sin(ph) * env * 4.2f; // scaled for balanced SDL_mixer headroom
+        pcm[i * 2 + 0] = toPcm16(s);
+        pcm[i * 2 + 1] = toPcm16(s);
+    }
+    return wav;
+}
 
-        const float body = std::sin(ph1) * 0.84f + std::sin(ph2) * 0.16f;
-        const float sL = body * env * 0.36f;
-        const float sR = body * env * 0.34f;
+// 2. HTML playNotice() (used for select/confirm): bright 660 Hz -> 880 Hz double sine chime
+std::vector<unsigned char> buildSelectSfx() {
+    constexpr std::uint32_t kSr = 44100;
+    constexpr float kDur = 0.255f;
+    const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
+    auto wav = makeWavBuffer(kSr, frames);
+    auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
+    constexpr float kFreqs[2]  = {660.f, 880.f};
+    constexpr float kStarts[2] = {0.000f, 0.075f};
+
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const float t = static_cast<float>(i) / kSr;
+        float sL = 0.f, sR = 0.f;
+        for (int n = 0; n < 2; ++n) {
+            const float dt = t - kStarts[n];
+            if (dt < 0.f || dt > 0.17f) continue;
+            float env = 0.f;
+            if (dt < 0.015f) env = 0.001f + (0.09f - 0.001f) * (dt / 0.015f);
+            else if (dt < 0.16f) env = expRamp(0.09f, 0.0008f, dt, 0.015f, 0.16f);
+            const float o = std::sin(kTwoPi * kFreqs[n] * dt) * env * 3.8f;
+            sL += o * (n == 0 ? 0.96f : 1.04f);
+            sR += o * (n == 0 ? 1.04f : 0.96f);
+        }
         pcm[i * 2 + 0] = toPcm16(sL);
         pcm[i * 2 + 1] = toPcm16(sR);
     }
     return wav;
 }
 
-// 2. Bubble select / pop: luminous rising liquid bubble chime (~140 ms)
-std::vector<unsigned char> buildSelectSfx() {
-    constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.145f;
-    const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
-    auto wav = makeWavBuffer(kSr, frames);
-    auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
-    float ph1 = 0.f;
-
-    for (std::uint32_t i = 0; i < frames; ++i) {
-        const float t = static_cast<float>(i) / kSr;
-        // Quick liquid upward pitch bend (bubble pop)
-        const float popFreq = 720.f + 560.f * (1.f - std::exp(-t * 68.f));
-        ph1 += kTwoPi * popFreq / kSr;
-        const float env1 = std::min(1.f, t / 0.003f) * std::exp(-t * 30.f);
-        float sL = std::sin(ph1) * env1 * 0.40f;
-        float sR = sL;
-
-        // Subtle crystalline upper sparkle
-        if (t >= 0.022f) {
-            const float dt = t - 0.022f;
-            const float env2 = std::min(1.f, dt / 0.004f) * std::exp(-dt * 24.f);
-            const float bell = std::sin(kTwoPi * 1567.98f * dt) * 0.70f
-                             + std::sin(kTwoPi * 2349.32f * dt) * 0.22f;
-            sL += bell * env2 * 0.24f;
-            sR += bell * env2 * 0.27f;
-        }
-        const float tail = std::clamp((kDur - t) / 0.015f, 0.f, 1.f);
-        pcm[i * 2 + 0] = toPcm16(sL * tail);
-        pcm[i * 2 + 1] = toPcm16(sR * tail);
-    }
-    return wav;
-}
-
-// 3. Vertical LiveArea page flip: airy glassy whoosh + chime shimmer (~190 ms)
+// 3. HTML playPageSwitch(): smooth upward vertical page glide (sine 340 -> 510 Hz, 150 ms)
 std::vector<unsigned char> buildPageSfx() {
     constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.19f;
+    constexpr float kDur = 0.150f;
     const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
     auto wav = makeWavBuffer(kSr, frames);
     auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
-    std::uint32_t rng = 0x51A7F3C1u;
-    float lp = 0.f;
     float ph = 0.f;
 
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = static_cast<float>(i) / kSr;
-        const float u = t / kDur;
-        rng = rng * 1664525u + 1013904223u;
-        const float noise = static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f);
-        lp += (noise - lp) * 0.14f;
-        const float whooshEnv = std::sin(u * 3.14159265f) * std::exp(-t * 8.f);
-        const float air = (noise - lp) * whooshEnv * 0.14f;
+        const float freq = expRamp(340.f, 510.f, t, 0.f, 0.120f);
+        ph += kTwoPi * freq / kSr;
 
-        const float f = 540.f + 420.f * u;
-        ph += kTwoPi * f / kSr;
-        const float toneEnv = std::min(1.f, t / 0.018f) * std::exp(-t * 16.f);
-        const float tone = (std::sin(ph) * 0.65f + std::sin(ph * 2.f) * 0.25f) * toneEnv * 0.26f;
-
-        const float tail = std::clamp((kDur - t) / 0.02f, 0.f, 1.f);
-        pcm[i * 2 + 0] = toPcm16((air + tone * 1.04f) * tail);
-        pcm[i * 2 + 1] = toPcm16((air + tone * 0.96f) * tail);
+        float env = 0.f;
+        if (t < 0.020f) env = 0.001f + (0.075f - 0.001f) * (t / 0.020f);
+        else if (t < 0.140f) env = expRamp(0.075f, 0.0008f, t, 0.020f, 0.140f);
+        const float s = std::sin(ph) * env * 4.0f;
+        pcm[i * 2 + 0] = toPcm16(s);
+        pcm[i * 2 + 1] = toPcm16(s);
     }
     return wav;
 }
 
-// 4. LiveArea film peel open: airy satin film unroll sweep + rising dreamy glassy triad (~320 ms)
+// 4. HTML playBubbleLaunch(): resonant water-bubble pop (480->1260->920 Hz) + rising 3D spin whoosh (bandpass 320->1950 Hz, Q=2.4)
 std::vector<unsigned char> buildPeelOpenSfx() {
     constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.32f;
+    constexpr float kDur = 0.520f;
     const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
     auto wav = makeWavBuffer(kSr, frames);
     auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
-    const float notes[3] = {587.33f, 880.00f, 1174.66f}; // D5 - A5 - D6 glassy sparkle
-    const float starts[3] = {0.025f, 0.068f, 0.115f};
+    float popPh = 0.f;
     std::uint32_t rng = 0x73B19E45u;
-    float lp = 0.f, bp = 0.f;
+    BiquadBandpass bpL, bpR;
 
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = static_cast<float>(i) / kSr;
-        const float u = t / kDur;
-        // Soft silky film-peel air swish (0..220ms)
-        rng = rng * 1664525u + 1013904223u;
-        const float n = static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f);
-        lp += (n - lp) * (0.08f + 0.18f * u);
-        bp += (lp - bp) * 0.05f;
-        const float swishEnv = std::sin(std::min(1.f, t / 0.22f) * 3.14159265f) * 0.16f;
-        float sL = (lp - bp) * swishEnv;
-        float sR = sL * 0.96f;
 
-        for (int k = 0; k < 3; ++k) {
-            if (t < starts[k]) continue;
-            const float dt = t - starts[k];
-            const float env = std::min(1.f, dt / 0.006f) * std::exp(-dt * 12.5f);
-            const float osc = std::sin(kTwoPi * notes[k] * dt) * 0.78f
-                            + std::sin(kTwoPi * notes[k] * 2.f * dt) * 0.22f;
-            const float pan = (k == 0) ? 0.90f : (k == 2 ? 1.10f : 1.0f);
-            sL += osc * env * 0.21f * pan;
-            sR += osc * env * 0.21f * (2.f - pan);
+        // 1) Initial resonant bubble droplet pop (0..210 ms)
+        float pop = 0.f;
+        if (t < 0.210f) {
+            const float f = (t < 0.090f)
+                ? expRamp(480.f, 1260.f, t, 0.f, 0.090f)
+                : expRamp(1260.f, 920.f, t, 0.090f, 0.160f);
+            popPh += kTwoPi * f / kSr;
+            float env = 0.f;
+            if (t < 0.018f) env = 0.001f + (0.16f - 0.001f) * (t / 0.018f);
+            else if (t < 0.200f) env = expRamp(0.16f, 0.0008f, t, 0.018f, 0.200f);
+            pop = std::sin(popPh) * env * 3.4f;
         }
-        const float tail = std::clamp((kDur - t) / 0.03f, 0.f, 1.f);
-        pcm[i * 2 + 0] = toPcm16(sL * tail);
-        pcm[i * 2 + 1] = toPcm16(sR * tail);
+
+        // 2) Rising bandpass whoosh synchronized with the 2 full 3D spins (0.030..0.510 s)
+        float whooshL = 0.f, whooshR = 0.f;
+        if (t >= 0.030f && t < 0.510f) {
+            const float wt = t - 0.030f;
+            const float u = std::clamp(wt / 0.480f, 0.f, 1.f);
+            rng = rng * 1664525u + 1013904223u;
+            const float nL = (static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f)) * std::sin(u * 3.14159265f);
+            rng = rng * 1664525u + 1013904223u;
+            const float nR = (static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f)) * std::sin(u * 3.14159265f);
+
+            const float bpFreq = expRamp(320.f, 1950.f, t, 0.040f, 0.440f);
+            const float fL = bpL.process(nL, bpFreq, 2.4f, static_cast<float>(kSr));
+            const float fR = bpR.process(nR, bpFreq, 2.4f, static_cast<float>(kSr));
+
+            float wEnv = 0.f;
+            if (t < 0.220f) wEnv = 0.001f + (0.12f - 0.001f) * ((t - 0.030f) / 0.190f);
+            else if (t < 0.480f) wEnv = expRamp(0.12f, 0.0008f, t, 0.220f, 0.480f);
+            whooshL = fL * wEnv * 5.2f;
+            whooshR = fR * wEnv * 5.2f;
+        }
+
+        const float tail = std::clamp((kDur - t) / 0.015f, 0.f, 1.f);
+        pcm[i * 2 + 0] = toPcm16((pop + whooshL) * tail);
+        pcm[i * 2 + 1] = toPcm16((pop + whooshR) * tail);
     }
     return wav;
 }
 
-// 5. LiveArea film peel close / fold back: silky reverse peel-up sweep + descending glassy drop (~240 ms)
+// 5. HTML playPeelClose(): silky downward peel/fold bandpass whoosh (1600 -> 380 Hz, Q=1.6, 280 ms)
 std::vector<unsigned char> buildPeelCloseSfx() {
     constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.24f;
+    constexpr float kDur = 0.285f;
     const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
     auto wav = makeWavBuffer(kSr, frames);
     auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
-    float ph = 0.f;
     std::uint32_t rng = 0x19C4A27Bu;
-    float lp = 0.f;
+    BiquadBandpass bpL, bpR;
 
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = static_cast<float>(i) / kSr;
-        const float u = t / kDur;
+        const float u = std::clamp(t / 0.280f, 0.f, 1.f);
         rng = rng * 1664525u + 1013904223u;
-        const float n = static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f);
-        lp += (n - lp) * (0.24f - 0.16f * u);
-        const float swish = (n - lp) * std::sin(u * 3.14159265f) * 0.11f;
+        const float nL = (static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f)) * (1.f - u);
+        rng = rng * 1664525u + 1013904223u;
+        const float nR = (static_cast<float>(static_cast<std::int32_t>(rng >> 8)) * (1.f / 8388608.f)) * (1.f - u);
 
-        const float f = 980.f * std::exp(-t * 5.8f) + 320.f;
-        ph += kTwoPi * f / kSr;
-        const float env = std::min(1.f, t / 0.005f) * std::exp(-t * 16.5f);
-        const float tone = (std::sin(ph) * 0.74f + std::sin(ph * 1.5f) * 0.18f) * env * 0.30f;
-        const float tail = std::clamp((kDur - t) / 0.025f, 0.f, 1.f);
-        pcm[i * 2 + 0] = toPcm16((swish + tone) * tail);
-        pcm[i * 2 + 1] = toPcm16((swish + tone * 0.96f) * tail);
+        const float bpFreq = expRamp(1600.f, 380.f, t, 0.f, 0.260f);
+        const float fL = bpL.process(nL, bpFreq, 1.6f, static_cast<float>(kSr));
+        const float fR = bpR.process(nR, bpFreq, 1.6f, static_cast<float>(kSr));
+
+        float env = 0.f;
+        if (t < 0.030f) env = 0.001f + (0.14f - 0.001f) * (t / 0.030f);
+        else if (t < 0.280f) env = expRamp(0.14f, 0.001f, t, 0.030f, 0.280f);
+
+        const float tail = std::clamp((kDur - t) / 0.012f, 0.f, 1.f);
+        pcm[i * 2 + 0] = toPcm16(fL * env * 4.8f * tail);
+        pcm[i * 2 + 1] = toPcm16(fR * env * 4.8f * tail);
     }
     return wav;
 }
@@ -276,35 +301,9 @@ std::vector<unsigned char> buildBounceSfx() {
     return wav;
 }
 
-// 6. Launch Start button: iconic warm luminous Vita LiveArea start chord (~380 ms)
+// 6. Launch Start button: HTML playNotice() crisp PS Vita double chime (660 Hz -> 880 Hz)
 std::vector<unsigned char> buildLaunchSfx() {
-    constexpr std::uint32_t kSr = 44100;
-    constexpr float kDur = 0.38f;
-    const std::uint32_t frames = static_cast<std::uint32_t>(kSr * kDur);
-    auto wav = makeWavBuffer(kSr, frames);
-    auto* pcm = reinterpret_cast<std::int16_t*>(wav.data() + 44);
-    const float chord[4] = {523.25f, 659.25f, 783.99f, 1174.66f}; // Cmaj9 sparkle
-    const float starts[4] = {0.000f, 0.024f, 0.050f, 0.078f};
-
-    for (std::uint32_t i = 0; i < frames; ++i) {
-        const float t = static_cast<float>(i) / kSr;
-        float sL = 0.f, sR = 0.f;
-        for (int n = 0; n < 4; ++n) {
-            if (t < starts[n]) continue;
-            const float dt = t - starts[n];
-            const float env = std::min(1.f, dt / 0.008f) * std::exp(-dt * 9.5f);
-            const float osc = std::sin(kTwoPi * chord[n] * dt) * 0.76f
-                            + std::sin(kTwoPi * chord[n] * 2.f * dt) * 0.18f
-                            + std::sin(kTwoPi * chord[n] * 3.f * dt) * 0.06f;
-            const float pan = (n & 1) ? 1.07f : 0.93f;
-            sL += osc * env * 0.19f * pan;
-            sR += osc * env * 0.19f * (2.f - pan);
-        }
-        const float tail = std::clamp((kDur - t) / 0.04f, 0.f, 1.f);
-        pcm[i * 2 + 0] = toPcm16(sL * tail);
-        pcm[i * 2 + 1] = toPcm16(sR * tail);
-    }
-    return wav;
+    return buildSelectSfx();
 }
 
 // 7. Cancel: soft low muted water drop (~95 ms)

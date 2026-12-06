@@ -12,18 +12,18 @@
 
 namespace psvita {
 
-// Full-screen PlayStation Vita LiveArea screen with authentic unified continuous transition:
+// Full-screen PlayStation Vita LiveArea screen with the exact 3D animations from the HTML LiveArea simulator:
 // Opening (A):
-//   1. Selected 3D sphere sinks slightly as if pressed.
-//   2. Sphere rotates backward & upward in real 3D perspective while scaling up with dynamic
-//      specular reflection and fading smoothly to transparent.
-//   3. Peripheral bubbles simultaneously scatter toward screen edges with progressive blur.
-//   4. Behind the sphere, the rectangular LiveArea page emerges with a dramatic top-right folded
-//      corner, then smoothly unfolds into the full LiveArea screen (artwork, shortcuts, Iniciar).
-// Closing (B):
-//   Executes the EXACT mathematical reverse: corner folds back in, page shrinks toward center,
-//   transforms back into the glossy 3D sphere rotating forward & downward into its grid slot
-//   while all other bubbles smoothly glide back from the edges.
+//   1. Cyan tap-ripple bursts from the selected bubble (420ms).
+//   2. Peripheral bubbles scatter radially with 3D perspective tilt & fade (440ms) while Wave background zooms 1.09x.
+//   3. Selected bubble performs a 560ms 3D flight to screen center with 2 FULL 360deg Y-SPINS (720deg),
+//      revealing the glowing blue PS Vita back emblem between flips, cyan halo & diagonal specular glint,
+//      scaling up 1.0 -> 3.95x and dissolving cleanly into the LiveArea panel (starting at 420ms, scale 0.86 -> 1.0).
+// Closing (B or Peel Corner):
+//   1. LiveArea sheet folds back (B: scale 1.0 -> 0.84) or peels away down-left (Peel corner).
+//   2. After 140ms (260ms peel), Wave background zooms back out, peripheral bubbles glide back with gentle
+//      elastic bounce (540ms, cubic-bezier(0.22, 1.18, 0.36, 1)), and the 3D sphere flies back from center
+//      to its exact grid slot with 2 REVERSE SPINS (-720deg -> 0deg, 520ms).
 class VitaLiveAreaCard {
 public:
     enum class Action {
@@ -34,7 +34,8 @@ public:
         PickProfile,    // Switch Switch user profile
         Rescan,         // Rescan XCI & installed apps
         OpenSettings,   // Open Console Settings
-        Back,           // Reverse transition back to bubble grid
+        Back,           // Close via button B (folding-back + reverse 720deg flight)
+        BackPeel,       // Close via top-right folded corner (peeling-close + reverse 720deg flight)
     };
 
     struct ShortcutItem {
@@ -50,14 +51,27 @@ public:
     void syncFlags(bool isMounted, bool isRunning, bool isBusy,
                    const std::string& busyLabel, const std::string& activeUserName);
     void updateOriginPose(nxui::Vec2 originBubbleCenter, float originBubbleRadius);
-    void beginClose();
+    void beginClose(bool viaPeel = false);
     void closeImmediate();
 
-    bool isOpen() const { return m_open; }
-    bool isClosing() const { return m_closing; }
-    // Unified continuous transition scalar t in [0..1] (0 = Home grid, 1 = LiveArea fully open)
-    float transitionT() const { return m_open ? m_anim : 0.f; }
-    bool isInteractive() const { return m_open && !m_closing && m_anim >= 0.85f && !m_isBusy; }
+    bool isOpen() const { return m_phase != Phase::Closed; }
+    bool isClosing() const { return m_phase == Phase::Closing; }
+    bool isAnimating() const { return m_phase == Phase::Opening || m_phase == Phase::Closing; }
+    bool isInteractive() const { return m_phase == Phase::Open && !m_isBusy; }
+
+    // Synchronized animation channels for VitaBubbleGrid, VitaWaveBackground & HUD:
+    // - transitionT: 0 (Home) .. 1 (LiveArea fully open) for general fades (bottom guide, side dots)
+    float transitionT() const;
+    // - bubbleScatterProgress: 0 = in grid, 1 = dispersed radially (can slightly overshoot <0 on return bounce!)
+    float bubbleScatterProgress() const;
+    // - bubbleScatterAlpha: 1 = visible in grid, 0 = dispersed invisible
+    float bubbleScatterAlpha() const;
+    // - isSelectedBubbleHidden: true while the 3D flying sphere owns the selected bubble (matches .launching-hidden)
+    bool isSelectedBubbleHidden() const { return m_phase != Phase::Closed; }
+    // - waveZoomActive: true while Wave background should zoom 1.09x & dim 0.76x (matches body.livearea-open)
+    bool waveZoomActive() const;
+    nxui::Vec2 originCenter() const { return m_originPos; }
+
     const cards::Game& game() const { return m_game; }
 
     bool update(float dt);
@@ -66,7 +80,7 @@ public:
     bool hasSecondaryAction() const;
     Action hitTestTouch(float x, float y);
 
-    // Pass 1 (behind the 3D spinning sphere, above scattering bubbles): rectangular LiveArea page + unfolding corner
+    // Pass 1: LiveArea sheet (scale 0.86->1.0 fade-in at 420ms on open; folding-back or peeling-close on close)
     void drawLiveAreaSheet(nxui::Renderer& r,
                            VitaArtCache& art,
                            nxui::Font* titleFont,
@@ -74,21 +88,28 @@ public:
                            nxui::Font* badgeFont,
                            float nowSec) const;
 
-    // Pass 2 (above emerging LiveArea page while 0 < t < 0.62): sinking -> 3D backward-upward flipping sphere + dynamic glare
+    // Pass 2: 3D flying sphere with 2 full spins (720deg open / -720deg close), PS back face, halo, glint & tap ripple
     void drawTransitionSphere3D(nxui::Renderer& r,
                                 VitaArtCache& art,
                                 float nowSec) const;
 
 private:
+    enum class Phase {
+        Closed,
+        Opening,
+        Open,
+        Closing,
+    };
+
     void rebuildShortcuts();
     nxui::Vec2 shortcutCenter(int index, float scale, nxui::Vec2 pageCenter) const;
     nxui::Rect primaryBtnRect(float scale, nxui::Vec2 pageCenter) const;
     nxui::Rect secondaryBtnRect(float scale, nxui::Vec2 pageCenter) const;
     nxui::Rect peelCornerRect() const;
 
-    bool m_open = false;
-    bool m_closing = false;
-    float m_anim = 0.f; // single continuous parameter 0..1
+    Phase m_phase = Phase::Closed;
+    float m_phaseTime = 0.f;
+    bool m_closeViaPeel = false;
 
     nxui::Vec2 m_originPos{640.f, 362.f};
     float m_originRadius = 84.f;

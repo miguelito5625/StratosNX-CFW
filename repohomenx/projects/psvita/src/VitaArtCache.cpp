@@ -131,6 +131,65 @@ void fillRoundedRectPx(std::uint8_t* buf, int W, int H,
     }
 }
 
+void strokeSegmentPx(std::uint8_t* buf, int W, int H,
+                     float x0, float y0, float x1, float y1, float thick,
+                     std::uint8_t cr, std::uint8_t cg, std::uint8_t cb, std::uint8_t ca) {
+    const float halfT = thick * 0.5f;
+    const int bx0 = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - halfT - 2.f)));
+    const int by0 = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - halfT - 2.f)));
+    const int bx1 = std::min(W - 1, static_cast<int>(std::ceil(std::max(x0, x1) + halfT + 2.f)));
+    const int by1 = std::min(H - 1, static_cast<int>(std::ceil(std::max(y0, y1) + halfT + 2.f)));
+    const float vx = x1 - x0;
+    const float vy = y1 - y0;
+    const float len2 = std::max(1e-5f, vx * vx + vy * vy);
+    for (int py = by0; py <= by1; ++py) {
+        for (int px = bx0; px <= bx1; ++px) {
+            const float fx = px + 0.5f - x0;
+            const float fy = py + 0.5f - y0;
+            const float h = std::clamp((fx * vx + fy * vy) / len2, 0.f, 1.f);
+            const float dx = fx - vx * h;
+            const float dy = fy - vy * h;
+            const float d = std::sqrt(dx * dx + dy * dy) - halfT;
+            if (d > 0.8f) continue;
+            const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+            blendPixel(buf + (static_cast<std::size_t>(py) * W + px) * 4,
+                       cr, cg, cb, static_cast<std::uint8_t>(std::lround(ca * cov)));
+        }
+    }
+}
+
+void fillTrianglePx(std::uint8_t* buf, int W, int H,
+                    float ax, float ay, float bx, float by, float cx, float cy,
+                    std::uint8_t cr, std::uint8_t cg, std::uint8_t cb, std::uint8_t ca) {
+    const int x0 = std::max(0, static_cast<int>(std::floor(std::min({ax, bx, cx}) - 1.f)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(std::min({ay, by, cy}) - 1.f)));
+    const int x1 = std::min(W - 1, static_cast<int>(std::ceil(std::max({ax, bx, cx}) + 1.f)));
+    const int y1 = std::min(H - 1, static_cast<int>(std::ceil(std::max({ay, by, cy}) + 1.f)));
+    auto edge = [](float px, float py, float vx0, float vy0, float vx1, float vy1) -> float {
+        const float dx = vx1 - vx0;
+        const float dy = vy1 - vy0;
+        const float len = std::max(1e-5f, std::sqrt(dx * dx + dy * dy));
+        return ((px - vx0) * dy - (py - vy0) * dx) / len;
+    };
+    // Ensure consistent winding sign
+    const float orient = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const float sign = (orient >= 0.f) ? -1.f : 1.f;
+    for (int py = y0; py <= y1; ++py) {
+        for (int px = x0; px <= x1; ++px) {
+            const float fx = px + 0.5f;
+            const float fy = py + 0.5f;
+            const float d0 = sign * edge(fx, fy, ax, ay, bx, by);
+            const float d1 = sign * edge(fx, fy, bx, by, cx, cy);
+            const float d2 = sign * edge(fx, fy, cx, cy, ax, ay);
+            const float d = std::max({d0, d1, d2});
+            if (d > 0.8f) continue;
+            const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+            blendPixel(buf + (static_cast<std::size_t>(py) * W + px) * 4,
+                       cr, cg, cb, static_cast<std::uint8_t>(std::lround(ca * cov)));
+        }
+    }
+}
+
 void fillRadialGradientBg(std::uint8_t* buf, int S,
                           nxui::Color topCol, nxui::Color botCol, nxui::Color glowCol) {
     const float half = (S - 1) * 0.5f;
@@ -603,6 +662,206 @@ void VitaArtCache::initSharedTextures(nxui::GpuDevice& gpu, nxui::Renderer& ren)
         }
         m_softShadowTex.loadFromPixels(gpu, ren, px.data(), S, S);
     }
+
+    // 3. Pre-bake 256x256 PS Vita 3D Sphere Back Face matching HTML .sphere-face.back + .back-emblem
+    if (!m_sphereBackTex.valid()) {
+        constexpr int S = 256;
+        std::vector<std::uint8_t> px(static_cast<std::size_t>(S) * S * 4, 0);
+        const float half = (S - 1) * 0.5f;
+        const float gx0 = S * 0.35f;
+        const float gy0 = S * 0.30f;
+
+        // Radial gradient #7ce8ff (0%) -> #0066cc (55%) -> #002359 (100%)
+        for (int y = 0; y < S; ++y) {
+            const float ny = (static_cast<float>(y) - half) / half;
+            for (int x = 0; x < S; ++x) {
+                const float nx = (static_cast<float>(x) - half) / half;
+                const float r = std::sqrt(nx * nx + ny * ny);
+                if (r > 1.0f) continue;
+                const float mask = std::clamp((1.0f - r) * 56.f, 0.f, 1.f);
+
+                const float dx = (x - gx0) / (S * 0.72f);
+                const float dy = (y - gy0) / (S * 0.72f);
+                const float gd = std::clamp(std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
+
+                float cr, cg, cb;
+                if (gd < 0.55f) {
+                    const float u = gd / 0.55f;
+                    cr = (124.f + (0.f - 124.f) * u) / 255.f;
+                    cg = (232.f + (102.f - 232.f) * u) / 255.f;
+                    cb = (255.f + (204.f - 255.f) * u) / 255.f;
+                } else {
+                    const float u = (gd - 0.55f) / 0.45f;
+                    cr = 0.f;
+                    cg = (102.f + (35.f - 102.f) * u) / 255.f;
+                    cb = (204.f + (89.f - 204.f) * u) / 255.f;
+                }
+
+                // Upper glossy half-moon highlight (matching .sphere-face::before)
+                if (ny < -0.05f) {
+                    const float hx = nx / 0.74f;
+                    const float hy = (ny + 0.54f) / 0.44f;
+                    const float hd = hx * hx + hy * hy;
+                    if (hd < 1.f) {
+                        const float h = std::pow(1.f - hd, 1.4f) * 0.56f;
+                        cr = std::min(1.f, cr + h);
+                        cg = std::min(1.f, cg + h);
+                        cb = std::min(1.f, cb + h);
+                    }
+                }
+
+                // Soft central emblem radial glow
+                if (r < 0.56f) {
+                    const float eg = (1.f - r / 0.56f) * 0.22f;
+                    cr = std::min(1.f, cr + eg);
+                    cg = std::min(1.f, cg + eg);
+                    cb = std::min(1.f, cb + eg);
+                }
+
+                const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
+                px[idx + 0] = clampU8(static_cast<int>(cr * 255.f));
+                px[idx + 1] = clampU8(static_cast<int>(cg * 255.f));
+                px[idx + 2] = clampU8(static_cast<int>(cb * 255.f));
+                px[idx + 3] = clampU8(static_cast<int>(mask * 255.f));
+            }
+        }
+
+        // Crisp glossy outer rim & central emblem ring (56% diameter)
+        strokeRingPx(px.data(), S, S, half, half, half - 3.f, 4.5f, 255, 255, 255, 200);
+        strokeRingPx(px.data(), S, S, half, half, S * 0.28f, 4.2f, 235, 250, 255, 175);
+
+        // Bold crisp geometric "PS" monogram inside the back emblem
+        // 'P' on left (x: 84..122, y: 94..162)
+        strokeSegmentPx(px.data(), S, S, 88.f, 98.f, 88.f, 158.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 88.f, 98.f, 110.f, 98.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 88.f, 130.f, 110.f, 130.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 110.f, 98.f, 120.f, 108.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 120.f, 108.f, 120.f, 120.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 120.f, 120.f, 110.f, 130.f, 9.5f, 248, 253, 255, 240);
+        // 'S' on right (x: 136..170, y: 94..162)
+        strokeSegmentPx(px.data(), S, S, 168.f, 102.f, 148.f, 97.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 148.f, 97.f, 137.f, 108.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 137.f, 108.f, 144.f, 122.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 144.f, 122.f, 162.f, 132.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 162.f, 132.f, 169.f, 146.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 169.f, 146.f, 157.f, 158.f, 9.5f, 248, 253, 255, 240);
+        strokeSegmentPx(px.data(), S, S, 157.f, 158.f, 136.f, 154.f, 9.5f, 248, 253, 255, 240);
+
+        m_sphereBackTex.loadFromPixels(gpu, ren, px.data(), S, S);
+    }
+
+    // 4. Pre-bake crisp 64x64 glossy USB Trident Icon badge (for USB XCI bubbles)
+    if (!m_usbBadgeTex.valid()) {
+        constexpr int S = 64;
+        std::vector<std::uint8_t> px(static_cast<std::size_t>(S) * S * 4, 0);
+        const float c = (S - 1) * 0.5f;
+
+        // Glossy deep-sky circular badge
+        for (int y = 0; y < S; ++y) {
+            const float ny = (static_cast<float>(y) - c) / (c - 2.f);
+            for (int x = 0; x < S; ++x) {
+                const float nx = (static_cast<float>(x) - c) / (c - 2.f);
+                const float r = std::sqrt(nx * nx + ny * ny);
+                if (r > 1.04f) continue;
+                const float cov = std::clamp((1.0f - r) * 18.f, 0.f, 1.f);
+                const float vy = std::clamp((ny + 1.f) * 0.5f, 0.f, 1.f);
+                float cr = 0.06f + (0.02f - 0.06f) * vy;
+                float cg = 0.54f + (0.24f - 0.54f) * vy;
+                float cb = 0.94f + (0.62f - 0.94f) * vy;
+                // Glossy upper glass crescent
+                if (ny < 0.0f) {
+                    const float hx = nx / 0.72f;
+                    const float hy = (ny + 0.54f) / 0.40f;
+                    const float hd = hx * hx + hy * hy;
+                    if (hd < 1.f) {
+                        const float h = (1.f - hd) * 0.34f;
+                        cr = std::min(1.f, cr + h);
+                        cg = std::min(1.f, cg + h);
+                        cb = std::min(1.f, cb + h);
+                    }
+                }
+                const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
+                px[idx + 0] = clampU8(static_cast<int>(cr * 255.f));
+                px[idx + 1] = clampU8(static_cast<int>(cg * 255.f));
+                px[idx + 2] = clampU8(static_cast<int>(cb * 255.f));
+                px[idx + 3] = clampU8(static_cast<int>(cov * 244.f));
+            }
+        }
+        strokeRingPx(px.data(), S, S, c, c, c - 3.0f, 2.4f, 185, 240, 255, 235);
+
+        // Universal USB Trident symbol in crisp pure white
+        // Main vertical stem
+        strokeSegmentPx(px.data(), S, S, 32.f, 17.f, 32.f, 47.f, 3.6f, 255, 255, 255, 255);
+        // Bottom anchor circle
+        fillCirclePx(px.data(), S, S, 32.f, 48.f, 5.2f, 255, 255, 255, 255);
+        // Top arrowhead triangle
+        fillTrianglePx(px.data(), S, S, 32.f, 10.5f, 26.2f, 19.5f, 37.8f, 19.5f, 255, 255, 255, 255);
+        // Left branch -> circle
+        strokeSegmentPx(px.data(), S, S, 32.f, 40.f, 20.5f, 32.f, 3.2f, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 20.5f, 32.f, 20.5f, 25.5f, 3.2f, 255, 255, 255, 255);
+        fillCirclePx(px.data(), S, S, 20.5f, 24.5f, 3.8f, 255, 255, 255, 255);
+        // Right branch -> square
+        strokeSegmentPx(px.data(), S, S, 32.f, 35.f, 43.5f, 27.5f, 3.2f, 255, 255, 255, 255);
+        strokeSegmentPx(px.data(), S, S, 43.5f, 27.5f, 43.5f, 22.f, 3.2f, 255, 255, 255, 255);
+        fillRoundedRectPx(px.data(), S, S, 39.8f, 18.2f, 7.4f, 7.4f, 1.3f, 255, 255, 255, 255);
+
+        m_usbBadgeTex.loadFromPixels(gpu, ren, px.data(), S, S);
+    }
+
+    // 5. Pre-bake crisp 64x64 glossy microSD Card Icon badge (for microSD XCI bubbles)
+    if (!m_sdBadgeTex.valid()) {
+        constexpr int S = 64;
+        std::vector<std::uint8_t> px(static_cast<std::size_t>(S) * S * 4, 0);
+        const float c = (S - 1) * 0.5f;
+
+        // Glossy deep-emerald/teal circular badge (instantly distinguishable from blue USB!)
+        for (int y = 0; y < S; ++y) {
+            const float ny = (static_cast<float>(y) - c) / (c - 2.f);
+            for (int x = 0; x < S; ++x) {
+                const float nx = (static_cast<float>(x) - c) / (c - 2.f);
+                const float r = std::sqrt(nx * nx + ny * ny);
+                if (r > 1.04f) continue;
+                const float cov = std::clamp((1.0f - r) * 18.f, 0.f, 1.f);
+                const float vy = std::clamp((ny + 1.f) * 0.5f, 0.f, 1.f);
+                float cr = 0.05f + (0.02f - 0.05f) * vy;
+                float cg = 0.56f + (0.28f - 0.56f) * vy;
+                float cb = 0.44f + (0.26f - 0.44f) * vy;
+                if (ny < 0.0f) {
+                    const float hx = nx / 0.72f;
+                    const float hy = (ny + 0.54f) / 0.40f;
+                    const float hd = hx * hx + hy * hy;
+                    if (hd < 1.f) {
+                        const float h = (1.f - hd) * 0.34f;
+                        cr = std::min(1.f, cr + h);
+                        cg = std::min(1.f, cg + h);
+                        cb = std::min(1.f, cb + h);
+                    }
+                }
+                const std::size_t idx = (static_cast<std::size_t>(y) * S + x) * 4;
+                px[idx + 0] = clampU8(static_cast<int>(cr * 255.f));
+                px[idx + 1] = clampU8(static_cast<int>(cg * 255.f));
+                px[idx + 2] = clampU8(static_cast<int>(cb * 255.f));
+                px[idx + 3] = clampU8(static_cast<int>(cov * 244.f));
+            }
+        }
+        strokeRingPx(px.data(), S, S, c, c, c - 3.0f, 2.4f, 175, 255, 224, 235);
+
+        // Universal microSD Card silhouette (notched top-right corner + side step + gold pins)
+        // Upper narrow body
+        fillRoundedRectPx(px.data(), S, S, 19.f, 14.f, 22.f, 20.f, 2.8f, 255, 255, 255, 255);
+        // Chamfer triangle transitioning to wider lower section on the right
+        fillTrianglePx(px.data(), S, S, 41.f, 23.f, 45.f, 29.f, 41.f, 29.f, 255, 255, 255, 255);
+        // Lower wider card body
+        fillRoundedRectPx(px.data(), S, S, 19.f, 28.f, 26.f, 22.f, 2.8f, 255, 255, 255, 255);
+        // Inner lower decorative microSD grip bar
+        fillRoundedRectPx(px.data(), S, S, 23.f, 39.f, 18.f, 4.5f, 1.5f, 18, 118, 92, 165);
+        // 4 crisp golden-amber microSD contact pins along top edge
+        for (int p = 0; p < 4; ++p) {
+            fillRoundedRectPx(px.data(), S, S, 21.8f + p * 4.4f, 17.5f, 2.5f, 8.0f, 0.8f, 248, 192, 54, 255);
+        }
+
+        m_sdBadgeTex.loadFromPixels(gpu, ren, px.data(), S, S);
+    }
 }
 
 void VitaArtCache::start(cards::XciManager* xci, const std::string& fontPath) {
@@ -626,6 +885,9 @@ void VitaArtCache::stop() {
     m_vramUsed = 0;
     m_glassDomeTex = nxui::Texture{};
     m_softShadowTex = nxui::Texture{};
+    m_sphereBackTex = nxui::Texture{};
+    m_usbBadgeTex = nxui::Texture{};
+    m_sdBadgeTex = nxui::Texture{};
 }
 
 void VitaArtCache::invalidateXci() {

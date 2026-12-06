@@ -7,11 +7,12 @@
 
 namespace psvita {
 
-// Iconic PlayStation Vita dynamic silk-wave wallpaper modeled after the official PS Vita HOME screen:
-// - Deep luminous sky gradient transitioning into the signature sweeping diagonal milky-cyan/white wave band
-// - Multi-layered translucent silk ribbons with glowing crests and smooth motion
-// - Dynamic illumination & ambient color tint that smoothly follows the selected bubble & page scroll
-// - Gentle floating specular bokeh particles (fixed array, zero per-frame allocations)
+// PlayStation Vita animated "Wave" wallpaper faithfully ported from the HTML LiveArea 3D simulator:
+// - Smoothly interpolated 3-stop sky gradient (Azul PS Vita, Turquesa, Violeta + extra presets)
+// - Central soft radial glow + subtle edge vignette
+// - 28 gentle drifting luminous particles
+// - 4 layered silk sine/cosine wave sheets fading downward with crisp luminous crest lines
+// - Smooth 1.0 -> 1.09 depth zoom & brightness dimming (0.76x) while LiveArea is open
 class VitaWaveBackground {
 public:
     static constexpr int kPaletteCount = 8;
@@ -22,9 +23,9 @@ public:
     int paletteIndex() const { return m_paletteIdx; }
     static const char* paletteName(int index);
 
-    // Feeds the currently focused bubble's screen position and dominant accent color
-    // so the background lighting and wave sheen subtly react to user navigation.
+    // Feeds live focus/scroll context and LiveArea depth zoom target (0 = Home, 1 = LiveArea open)
     void setFocusReactive(nxui::Vec2 focusScreenPos, const nxui::Color& accentColor, float scrollVelocity);
+    void setLiveAreaOpen(bool open);
 
     void update(float dt);
     void draw(nxui::Renderer& r, float pageScroll, float alpha = 1.f) const;
@@ -32,49 +33,36 @@ public:
 private:
     struct Palette {
         const char* name;
-        nxui::Color bgTop;       // deep upper sky
-        nxui::Color bgMid;       // vivid core midtone
-        nxui::Color bgBot;       // luminous lower reflection
-        nxui::Color horizonGlow; // signature PS Vita bright milky-cyan/white sweeping band
-        nxui::Color waveA;       // primary translucent ribbon
-        nxui::Color waveB;       // secondary luminous ribbon
-        nxui::Color crest;       // specular silk fold crest
+        nxui::Color bgTop;
+        nxui::Color bgMid;
+        nxui::Color bgBot;
     };
 
-    struct BokehOrb {
-        float x = 0.f;
-        float y = 0.f;
-        float radius = 10.f;
-        float speedY = 10.f;
-        float driftAmp = 18.f;
-        float driftFreq = 0.4f;
-        float phase = 0.f;
-        float alpha = 0.08f;
+    struct Particle {
+        float x = 0.f;  // normalized 0..1
+        float y = 0.f;  // normalized 0..1
+        float r = 2.f;  // radius in logical px
+        float vx = 0.f; // normalized per frame @ 60Hz
+        float vy = 0.f;
+        float a = 0.25f;
     };
 
     static const Palette& paletteAt(int idx);
 
     int m_paletteIdx = 0;
-    float m_time = 0.f;
+    float m_waveTime = 0.f;
 
-    // Live smoothly-interpolated palette colors
     nxui::Color m_top{};
     nxui::Color m_mid{};
     nxui::Color m_bot{};
-    nxui::Color m_horizon{};
-    nxui::Color m_waveA{};
-    nxui::Color m_waveB{};
-    nxui::Color m_crest{};
 
-    // Focus-reactive spotlight & subtle accent tinting
-    nxui::Vec2 m_focusTarget{640.f, 360.f};
-    nxui::Vec2 m_focusPos{640.f, 360.f};
-    nxui::Color m_accentTarget{0.20f, 0.72f, 1.f, 1.f};
-    nxui::Color m_accentCur{0.20f, 0.72f, 1.f, 1.f};
+    bool m_liveAreaOpen = false;
+    float m_zoomProgress = 0.f; // 0..1 smooth depth zoom & dim when LiveArea opens
+
     float m_scrollBoostTarget = 0.f;
     float m_scrollBoost = 0.f;
 
-    std::array<BokehOrb, 28> m_orbs{};
+    std::array<Particle, 28> m_particles{};
 };
 
 } // namespace psvita

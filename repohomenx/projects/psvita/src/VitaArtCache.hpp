@@ -68,6 +68,15 @@ public:
     const nxui::Texture* softShadowTexture() const {
         return m_softShadowTex.valid() ? &m_softShadowTex : nullptr;
     }
+    const nxui::Texture* sphereBackTexture() const {
+        return m_sphereBackTex.valid() ? &m_sphereBackTex : nullptr;
+    }
+    const nxui::Texture* usbBadgeTexture() const {
+        return m_usbBadgeTex.valid() ? &m_usbBadgeTex : nullptr;
+    }
+    const nxui::Texture* sdBadgeTexture() const {
+        return m_sdBadgeTex.valid() ? &m_sdBadgeTex : nullptr;
+    }
 
 private:
     struct Entry {
@@ -106,6 +115,9 @@ private:
 
     nxui::Texture m_glassDomeTex;
     nxui::Texture m_softShadowTex;
+    nxui::Texture m_sphereBackTex;
+    nxui::Texture m_usbBadgeTex;
+    nxui::Texture m_sdBadgeTex;
 
     std::unordered_map<std::uint64_t, Entry> m_entries;
     std::uint64_t m_vramUsed = 0;

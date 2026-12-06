@@ -537,7 +537,7 @@ void VitaHomeActivity::jumpPage(int delta) {
 }
 
 void VitaHomeActivity::activateBubble(const cards::Game& g, bool titleOverride) {
-    if (isBusy() || m_actionCooldown > 0.f) return;
+    if (isBusy() || m_actionCooldown > 0.f || m_liveArea.isOpen()) return;
 
     // Strict R+A Title Override bypasses LiveArea immediately so R stays held for Atmosphère loader
     if (titleOverride && !g.isXci() && g.path.empty()) {
@@ -1069,8 +1069,9 @@ void VitaHomeActivity::confirmUserPickerSelection(int idx) {
 
 void VitaHomeActivity::handleLiveAreaAction(VitaLiveAreaCard::Action action) {
     if (action == VitaLiveAreaCard::Action::None) return;
-    if (action == VitaLiveAreaCard::Action::Back) {
-        m_liveArea.beginClose();
+    if (action == VitaLiveAreaCard::Action::Back || action == VitaLiveAreaCard::Action::BackPeel) {
+        if (!m_liveArea.isInteractive()) return;
+        m_liveArea.beginClose(action == VitaLiveAreaCard::Action::BackPeel);
         m_audio.play("peel_close");
         return;
     }
@@ -1503,8 +1504,10 @@ void VitaHomeActivity::handleHomeButton() {
     if (m_userPickerOpen) { closeUserPicker(); return; }
     if (m_overlayOpen) { closeOverlay(); return; }
     if (m_liveArea.isOpen()) {
-        m_liveArea.beginClose();
-        m_audio.play("peel_close");
+        if (m_liveArea.isInteractive()) {
+            m_liveArea.beginClose(false);
+            m_audio.play("peel_close");
+        }
         return;
     }
 #ifdef SWITCHU_MENU
@@ -1710,6 +1713,7 @@ void VitaHomeActivity::onUpdate(float dt) {
     }
 
     // Advance background waves, status bar, bubble springs & LiveArea sheet
+    m_waveBg.setLiveAreaOpen(m_liveArea.waveZoomActive());
     m_waveBg.update(clampedDt);
     m_statusBar.update(clampedDt, m_category);
     m_bubbleGrid.update(clampedDt, activeSel(), activeList());
@@ -2350,6 +2354,10 @@ void VitaHomeActivity::onRender(nxui::Renderer& r) {
         gp.nowSec = m_time;
         gp.alpha = m_introAlpha;
         gp.liveAreaTransition = transT;
+        gp.scatterProgress = m_liveArea.bubbleScatterProgress();
+        gp.scatterAlpha = m_liveArea.bubbleScatterAlpha();
+        gp.hideSelectedBubble = m_liveArea.isSelectedBubbleHidden();
+        gp.scatterOrigin = m_liveArea.originCenter();
         gp.transitionItemId = m_liveArea.isOpen() ? m_liveArea.game().id : 0;
         gp.isTvMode = m_isTvMode;
         gp.usbEnterProgress = usbEnterMap.empty() ? nullptr : &usbEnterMap;

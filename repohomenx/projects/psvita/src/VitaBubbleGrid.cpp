@@ -27,11 +27,6 @@ constexpr float kLeftDotsStepY   = 22.f;
 constexpr float kRightArrowX     = 1236.f;
 constexpr float kRightArrowY     = 363.f;
 
-inline float easeInOutCubic(float t) {
-    t = std::clamp(t, 0.f, 1.f);
-    return (t < 0.5f) ? (4.f * t * t * t) : (1.f - std::pow(-2.f * t + 2.f, 3.f) * 0.5f);
-}
-
 // Crisp elastic ease-out for sequential USB Zoom-In bubbles (0 -> 1.10 -> 1.0)
 inline float easeOutBack(float t) {
     t = std::clamp(t, 0.f, 1.f);
@@ -276,11 +271,10 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
     const nxui::Texture* domeTex = art.glassDomeTexture();
     const nxui::Texture* shadowTex = art.softShadowTexture();
 
-    // Peripheral scatter & progressive defocus/blur during LiveArea transition (t: 0.06 -> 0.56)
-    const float scatter = (params.liveAreaTransition > 0.001f)
-        ? easeInOutCubic(std::clamp((params.liveAreaTransition - 0.06f) / 0.48f, 0.f, 1.f))
-        : 0.f;
-    if (scatter >= 0.998f) return;
+    // Radial dispersion matching HTML disperseOtherBubbles() & restoreOtherBubbles()
+    const float scatter = params.scatterProgress;
+    const float scatterAbs = std::abs(scatter);
+    if (params.scatterAlpha <= 0.005f) return;
 
     const bool focusOnThisPage = (params.focusIndex >= start && params.focusIndex < end);
     const nxui::Vec2 focusBase = focusOnThisPage
@@ -294,8 +288,8 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
 
             const cards::Game& g = items[static_cast<std::size_t>(idx)];
 
-            // Selected bubble hands off seamlessly to VitaLiveAreaCard::drawTransitionSphere3D once t > 0
-            if (params.liveAreaTransition > 0.002f && g.id == params.transitionItemId) {
+            // Selected bubble hands off seamlessly to VitaLiveAreaCard::drawTransitionSphere3D (HTML .launching-hidden)
+            if (params.hideSelectedBubble && g.id == params.transitionItemId) {
                 continue;
             }
 
@@ -321,34 +315,37 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
 
             // Subtle neighbor repulsion away from focused bubble
             float repelX = 0.f, repelY = 0.f, neighborScale = 1.f;
-            if (!isFocused && focusOnThisPage && scatter < 0.05f) {
+            if (!isFocused && focusOnThisPage && scatterAbs < 0.05f) {
                 const float dx = base.x - focusBase.x;
                 const float dy = base.y - focusBase.y;
                 const float dist = std::sqrt(dx * dx + dy * dy);
                 if (dist > 1.f && dist < 340.f) {
-                    const float push = (1.f - dist / 340.f) * 7.0f * (1.f - scatter * 20.f);
+                    const float push = (1.f - dist / 340.f) * 7.0f * (1.f - scatterAbs * 20.f);
                     repelX = (dx / dist) * push;
                     repelY = (dy / dist) * push;
                     neighborScale = 1.f - (1.f - dist / 340.f) * 0.032f;
                 }
             }
 
-            // Radial edge-scatter displacement during LiveArea open/close
+            // Radial dispersion matching HTML disperseOtherBubbles():
+            // Combines direction from tapped bubble (65%) and screen center (35%), dist = 210..320px, ty*0.85, scale 1->0.72
             float scatterX = 0.f, scatterY = 0.f, dirX = 0.f, dirY = 1.f;
-            if (scatter > 0.001f) {
-                const float dx = base.x - kCenterX;
-                const float dy = base.y - kCenterY;
+            if (scatterAbs > 0.001f) {
+                const float ox = params.scatterOrigin.x * 0.65f + kCenterX * 0.35f;
+                const float oy = params.scatterOrigin.y * 0.65f + kCenterY * 0.35f;
+                const float dx = base.x - ox;
+                const float dy = (base.y + pageOffsetY) - oy;
                 const float len = std::sqrt(dx * dx + dy * dy);
                 if (len > 4.f) {
                     dirX = dx / len;
                     dirY = dy / len;
                 } else {
-                    dirX = 0.f;
-                    dirY = (slot < 5) ? -1.f : 1.f;
+                    dirX = (slot % 2 == 0) ? -1.f : 1.f;
+                    dirY = (slot < 5) ? -0.6f : 0.6f;
                 }
-                const float pushDist = scatter * 370.f;
-                scatterX = dirX * pushDist;
-                scatterY = dirY * pushDist;
+                const float dist = 235.f + std::min(120.f, len * 0.25f);
+                scatterX = dirX * dist * scatter;
+                scatterY = dirY * dist * 0.85f * scatter;
             }
 
             // Organic buoyant float (pure vertical while focused so selector stays 100% horizontally centered!)
@@ -359,7 +356,7 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
             const float cx = base.x + repelX + bobX + scatterX;
             const float cy = base.y + pageOffsetY + params.edgeBounceY + repelY + bobY + scatterY - 4.5f * focusClamped;
 
-            const float scatterScale = 1.f + 0.14f * scatter; // slightly expands as it defocuses toward edges
+            const float scatterScale = std::clamp(1.f - 0.28f * scatter, 0.55f, 1.12f); // HTML scale(0.72) when dispersed
             const float bubbleScale = (neighborScale + 0.135f * springVal) * scatterScale * usbScaleMul;
             const float radius = std::max(8.f, kRestRadius * bubbleScale);
 
@@ -367,8 +364,7 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                 continue;
             }
 
-            const float scatterFade = std::pow(1.f - scatter, 1.35f);
-            const float a = pageAlpha * params.alpha * scatterFade * usbAlphaMul;
+            const float a = pageAlpha * params.alpha * params.scatterAlpha * usbAlphaMul;
             if (a <= 0.01f) continue;
 
             // 1. Grounded 3D contact shadow offset slightly down-right
@@ -385,8 +381,8 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
             const bool isRunning = (idx == params.runningIndex);
 
             // 2. EXACTLY CONCENTRIC PlayStation Vita cyan selection halo & rings centered on (cx, cy)!
-            if (focusClamped > 0.02f && scatter < 0.05f) {
-                const float fA = std::clamp(focusClamped, 0.f, 1.f) * (1.f - scatter * 20.f);
+            if (focusClamped > 0.02f && scatterAbs < 0.05f && !params.hideSelectedBubble) {
+                const float fA = std::clamp(focusClamped, 0.f, 1.f) * (1.f - scatterAbs * 20.f);
                 const float breath = 0.85f + 0.15f * std::sin(params.nowSec * 4.0f);
 
                 // Concentric luminous cyan ambient aura
@@ -430,30 +426,17 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                     ringCol, ringR, 2.6f);
             }
 
-            // 3. 3D Spherical Bubble texture (with progressive motion/defocus blur taps during scatter!)
+            // 3. 3D Spherical Bubble texture
             const nxui::Rect bubbleRect{cx - radius, cy - radius, radius * 2.f, radius * 2.f};
             float texFade = 0.f;
             const nxui::Texture* iconTex = art.find(g.id, params.nowSec, texFade);
 
             if (iconTex) {
-                if (scatter > 0.04f) {
-                    // Progressive radial defocus / soft blur taps (ultra-lightweight 60 FPS blur!)
-                    const float blurOff = scatter * 10.f;
-                    const float blurA = a * texFade * 0.30f * scatter;
-                    const float blurR = radius * (1.f + 0.08f * scatter);
-                    r.drawTextureRounded(iconTex,
-                                         {cx - dirX * blurOff - blurR, cy - dirY * blurOff - blurR, blurR * 2.f, blurR * 2.f},
-                                         blurR, nxui::Color(1.f, 1.f, 1.f, blurA));
-                    r.drawTextureRounded(iconTex,
-                                         {cx + dirX * blurOff - blurR, cy + dirY * blurOff - blurR, blurR * 2.f, blurR * 2.f},
-                                         blurR, nxui::Color(1.f, 1.f, 1.f, blurA));
-                }
                 if (texFade < 0.99f) {
                     r.drawCircle({cx, cy}, radius, nxui::Color(0.10f, 0.24f, 0.48f, 0.85f * a), 44);
                 }
-                const float coreSharpness = 1.f - 0.35f * scatter;
                 r.drawTextureRounded(iconTex, bubbleRect, radius,
-                                     nxui::Color(1.f, 1.f, 1.f, texFade * coreSharpness * a));
+                                     nxui::Color(1.f, 1.f, 1.f, texFade * a));
             } else {
                 r.drawCircle({cx, cy}, radius, nxui::Color(0.12f, 0.30f, 0.56f, 0.80f * a), 44);
             }
@@ -463,75 +446,80 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                 r.drawTexture(domeTex, bubbleRect, nxui::Color(1.f, 1.f, 1.f, 0.92f * a));
             }
 
-            // 5. Micro-badges (hide smoothly as bubbles scatter or scale in)
-            if (badgeFont && scatter < 0.25f && usbScaleMul > 0.65f) {
-                const float ba = a * (1.f - scatter * 4.f);
-                if (isRunning) {
-                    const float bw = 68.f, bh = 20.f;
-                    const nxui::Rect br{cx - bw * 0.5f, cy + radius - bh * 0.72f, bw, bh};
-                    r.drawRoundedRect(br, nxui::Color(0.06f, 0.62f, 0.36f, 0.95f * ba), bh * 0.5f);
-                    r.drawRoundedRectOutline(br, nxui::Color(0.60f, 1.f, 0.80f, 0.90f * ba), bh * 0.5f, 1.2f);
-                    const char* txt = "ABIERTO";
-                    const float sc = 0.58f;
-                    const nxui::Vec2 tsz = badgeFont->measure(txt);
-                    r.drawText(txt, {br.x + (br.width - tsz.x * sc) * 0.5f,
-                                     br.y + (br.height - tsz.y * sc) * 0.5f},
-                               badgeFont, nxui::Color(1.f, 1.f, 1.f, ba), sc);
-                } else if (isMounted) {
-                    const float bw = 74.f, bh = 20.f;
-                    const nxui::Rect br{cx - bw * 0.5f, cy + radius - bh * 0.72f, bw, bh};
-                    r.drawRoundedRect(br, nxui::Color(0.04f, 0.46f, 0.86f, 0.95f * ba), bh * 0.5f);
-                    r.drawRoundedRectOutline(br, nxui::Color(0.62f, 0.94f, 1.f, 0.95f * ba), bh * 0.5f, 1.2f);
-                    const char* txt = "MONTADO";
-                    const float sc = 0.58f;
-                    const nxui::Vec2 tsz = badgeFont->measure(txt);
-                    r.drawText(txt, {br.x + (br.width - tsz.x * sc) * 0.5f,
-                                     br.y + (br.height - tsz.y * sc) * 0.5f},
-                               badgeFont, nxui::Color(1.f, 1.f, 1.f, ba), sc);
-                } else if (g.isXci()) {
-                    const char* tag = g.xciIsUsb ? "USB" : "XCI";
-                    const float bw = 38.f, bh = 18.f;
-                    const nxui::Rect br{cx + radius * 0.36f, cy + radius * 0.52f, bw, bh};
-                    const nxui::Color bg = g.xciIsUsb
-                        ? nxui::Color(0.05f, 0.34f, 0.58f, 0.92f * ba)
-                        : nxui::Color(0.06f, 0.14f, 0.28f, 0.88f * ba);
-                    r.drawRoundedRect(br, bg, bh * 0.5f);
-                    r.drawRoundedRectOutline(br, nxui::Color(0.58f, 0.88f, 1.f, 0.78f * ba), bh * 0.5f, 1.1f);
-                    const float sc = 0.56f;
-                    const nxui::Vec2 tsz = badgeFont->measure(tag);
-                    r.drawText(tag, {br.x + (br.width - tsz.x * sc) * 0.5f,
-                                     br.y + (br.height - tsz.y * sc) * 0.5f},
-                               badgeFont, nxui::Color(0.94f, 0.98f, 1.f, ba), sc);
-                } else if (!g.path.empty()) {
-                    const char* tag = "NRO";
-                    const float bw = 38.f, bh = 18.f;
-                    const nxui::Rect br{cx + radius * 0.36f, cy + radius * 0.52f, bw, bh};
-                    r.drawRoundedRect(br, nxui::Color(0.24f, 0.14f, 0.46f, 0.90f * ba), bh * 0.5f);
-                    r.drawRoundedRectOutline(br, nxui::Color(0.78f, 0.64f, 1.f, 0.78f * ba), bh * 0.5f, 1.1f);
-                    const float sc = 0.56f;
-                    const nxui::Vec2 tsz = badgeFont->measure(tag);
-                    r.drawText(tag, {br.x + (br.width - tsz.x * sc) * 0.5f,
-                                     br.y + (br.height - tsz.y * sc) * 0.5f},
-                               badgeFont, nxui::Color(0.96f, 0.94f, 1.f, ba), sc);
+            // 5. Micro-badges: XCI bubbles display crisp USB or microSD ICONS (no "USB"/"XCI" text!)
+            if (scatterAbs < 0.28f && usbScaleMul > 0.65f) {
+                const float ba = a * std::clamp(1.f - scatterAbs * 3.6f, 0.f, 1.f);
+
+                // Storage source icon badge for all XCI bubbles (USB trident vs microSD card icon)
+                if (g.isXci()) {
+                    const nxui::Texture* srcIcon = g.xciIsUsb ? art.usbBadgeTexture() : art.sdBadgeTexture();
+                    if (srcIcon) {
+                        const float iconSz = std::clamp(radius * 0.42f, 26.f, 34.f);
+                        const float ix = cx + radius * 0.64f;
+                        const float iy = cy + radius * 0.64f;
+                        // Subtle drop shadow behind the glossy icon badge
+                        r.drawCircle({ix + 1.5f, iy + 2.5f}, iconSz * 0.52f,
+                                     nxui::Color(0.0f, 0.03f, 0.08f, 0.55f * ba), 20);
+                        r.drawTexture(srcIcon,
+                                      {ix - iconSz * 0.5f, iy - iconSz * 0.5f, iconSz, iconSz},
+                                      nxui::Color(1.f, 1.f, 1.f, ba));
+                    }
                 }
 
-                if (g.xciHasAvailableUpdate && !g.xciLatestVersion.empty()) {
-                    const nxui::Vec2 uc{cx + radius * 0.72f, cy - radius * 0.70f};
-                    const float ur = 9.5f;
-                    r.drawCircle(uc, ur, nxui::Color(0.96f, 0.64f, 0.12f, 0.96f * ba), 18);
-                    r.drawRoundedRectOutline({uc.x - ur, uc.y - ur, ur * 2.f, ur * 2.f},
-                                             nxui::Color(1.f, 0.95f, 0.82f, 0.92f * ba), ur, 1.2f);
-                    const char* up = "^";
-                    const float sc = 0.62f;
-                    const nxui::Vec2 usz = badgeFont->measure(up);
-                    r.drawText(up, {uc.x - usz.x * sc * 0.5f, uc.y - usz.y * sc * 0.45f},
-                               badgeFont, nxui::Color(0.10f, 0.06f, 0.02f, ba), sc);
+                if (badgeFont) {
+                    if (isRunning) {
+                        const float bw = 68.f, bh = 20.f;
+                        const nxui::Rect br{cx - bw * 0.5f, cy + radius - bh * 0.72f, bw, bh};
+                        r.drawRoundedRect(br, nxui::Color(0.06f, 0.62f, 0.36f, 0.95f * ba), bh * 0.5f);
+                        r.drawRoundedRectOutline(br, nxui::Color(0.60f, 1.f, 0.80f, 0.90f * ba), bh * 0.5f, 1.2f);
+                        const char* txt = "ABIERTO";
+                        const float sc = 0.58f;
+                        const nxui::Vec2 tsz = badgeFont->measure(txt);
+                        r.drawText(txt, {br.x + (br.width - tsz.x * sc) * 0.5f,
+                                         br.y + (br.height - tsz.y * sc) * 0.5f},
+                                   badgeFont, nxui::Color(1.f, 1.f, 1.f, ba), sc);
+                    } else if (isMounted) {
+                        const float bw = 74.f, bh = 20.f;
+                        const nxui::Rect br{cx - bw * 0.5f, cy + radius - bh * 0.72f, bw, bh};
+                        r.drawRoundedRect(br, nxui::Color(0.04f, 0.46f, 0.86f, 0.95f * ba), bh * 0.5f);
+                        r.drawRoundedRectOutline(br, nxui::Color(0.62f, 0.94f, 1.f, 0.95f * ba), bh * 0.5f, 1.2f);
+                        const char* txt = "MONTADO";
+                        const float sc = 0.58f;
+                        const nxui::Vec2 tsz = badgeFont->measure(txt);
+                        r.drawText(txt, {br.x + (br.width - tsz.x * sc) * 0.5f,
+                                         br.y + (br.height - tsz.y * sc) * 0.5f},
+                                   badgeFont, nxui::Color(1.f, 1.f, 1.f, ba), sc);
+                    } else if (!g.isXci() && !g.path.empty()) {
+                        const char* tag = "NRO";
+                        const float bw = 38.f, bh = 18.f;
+                        const nxui::Rect br{cx + radius * 0.36f, cy + radius * 0.52f, bw, bh};
+                        r.drawRoundedRect(br, nxui::Color(0.24f, 0.14f, 0.46f, 0.90f * ba), bh * 0.5f);
+                        r.drawRoundedRectOutline(br, nxui::Color(0.78f, 0.64f, 1.f, 0.78f * ba), bh * 0.5f, 1.1f);
+                        const float sc = 0.56f;
+                        const nxui::Vec2 tsz = badgeFont->measure(tag);
+                        r.drawText(tag, {br.x + (br.width - tsz.x * sc) * 0.5f,
+                                         br.y + (br.height - tsz.y * sc) * 0.5f},
+                                   badgeFont, nxui::Color(0.96f, 0.94f, 1.f, ba), sc);
+                    }
+
+                    if (g.xciHasAvailableUpdate && !g.xciLatestVersion.empty()) {
+                        const nxui::Vec2 uc{cx + radius * 0.72f, cy - radius * 0.70f};
+                        const float ur = 9.5f;
+                        r.drawCircle(uc, ur, nxui::Color(0.96f, 0.64f, 0.12f, 0.96f * ba), 18);
+                        r.drawRoundedRectOutline({uc.x - ur, uc.y - ur, ur * 2.f, ur * 2.f},
+                                                 nxui::Color(1.f, 0.95f, 0.82f, 0.92f * ba), ur, 1.2f);
+                        const char* up = "^";
+                        const float sc = 0.62f;
+                        const nxui::Vec2 usz = badgeFont->measure(up);
+                        r.drawText(up, {uc.x - usz.x * sc * 0.5f, uc.y - usz.y * sc * 0.45f},
+                                   badgeFont, nxui::Color(0.10f, 0.06f, 0.02f, ba), sc);
+                    }
                 }
             }
 
             // 6. Clean white PS Vita label (1-2 centered lines, tight shadow)
             if (labelFont && usbScaleMul > 0.45f) {
-                const float la = a * std::clamp(1.f - scatter * 2.2f, 0.f, 1.f);
+                const float la = a * std::clamp(1.f - scatterAbs * 1.4f, 0.f, 1.f);
                 if (la > 0.02f) {
                     const float sc = 0.86f + 0.05f * std::max(0.f, focusClamped);
                     const auto [line1, line2] = wrapTwoLines(g.name, labelFont, sc, 216.f);
@@ -555,7 +543,7 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
     }
 
     // 7. Sequential randomized USB Zoom-Out exiting bubbles on this page
-    if (params.usbExiting && !params.usbExiting->empty() && scatter < 0.5f) {
+    if (params.usbExiting && !params.usbExiting->empty() && scatterAbs < 0.5f) {
         for (const auto& ex : *params.usbExiting) {
             if (ex.pageIdx != pageIdx) continue;
             const float localT = (ex.elapsed - ex.delay) / std::max(0.01f, ex.duration);
@@ -564,7 +552,7 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
             // Before its sequential turn starts, bubble remains visible at full size; once its turn begins, Zoom-Out!
             const float p = std::clamp(localT, 0.f, 1.f);
             const float zoom = (localT <= 0.f) ? 1.f : (1.f - p * p);
-            const float exAlpha = pageAlpha * params.alpha * (1.f - scatter * 2.f) * std::clamp(1.f - p * 1.15f, 0.f, 1.f);
+            const float exAlpha = pageAlpha * params.alpha * params.scatterAlpha * std::clamp(1.f - p * 1.15f, 0.f, 1.f);
             if (exAlpha <= 0.01f || zoom <= 0.02f) continue;
 
             const nxui::Vec2 base = slotCenter(ex.slotIdx, params.isTvMode);
