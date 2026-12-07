@@ -35,6 +35,13 @@
 
 ---
 
+## Compatibility
+
+> [!NOTE]
+> At this time, **StratosNX CFW** has been developed and verified exclusively on **Horizon OS (firmware) 23.0.1** running **Atmosphère 1.12.2**. While some components may work on other firmware versions, full stability and expected behavior are not guaranteed outside this tested environment.
+
+---
+
 ## Project Credits & Base
 
 - Custom CFW pack built on **Atmosphère**, **Hekate**, and **HomeNX / SwitchU**.
