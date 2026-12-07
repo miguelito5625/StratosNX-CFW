@@ -1,5 +1,5 @@
 /*
- * main.c — StarDust XCI Loader v2 (Interfaz minimalista estilo Wii con carrusel curvo de cartuchos Switch)
+ * main.c — StratosNX XCI Loader v2 (Interfaz minimalista estilo Wii con carrusel curvo de cartuchos Switch)
  * Version alternativa independiente que preserva intacta la v1 y reutiliza vgc_core, vgc_debug,
  * vgc_usb_state, nanojpeg.h y la cache VGCB de caratulas.
  */
@@ -465,7 +465,7 @@ int main(int argc, char *argv[]) {
     updateLocalClock(&ui);
 
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
-    vgcLog("[XCI-APP-V2] StarDust XCI Loader NX iniciado (set_rc=0x%X).", set_rc);
+    vgcLog("[XCI-APP-V2] StratosNX XCI Loader NX iniciado (set_rc=0x%X).", set_rc);
 
     /* Inicializar motor ligero de efectos de sonido (no bloqueante, fallo silencioso) */
     vgcV2AudioInit();
@@ -1488,7 +1488,7 @@ int main(int argc, char *argv[]) {
     }
     endTransferSystemLocks(&move_locks);
     finishAsyncIoThread(&io_thread, &io_thread_active);
-    vgcLog("[XCI-APP-V2] Cerrando StarDust XCI Loader v2.");
+    vgcLog("[XCI-APP-V2] Cerrando StratosNX XCI Loader v2.");
 
     vgcV2AudioExit();
     vgcV2CatalogFree(&catalog);

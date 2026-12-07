@@ -726,7 +726,7 @@ int main(int argc, char* argv[]) {
                     boot_n.duration_ms = 4500;
                     boot_n.min_hold_ms = 2500;
                     snprintf(boot_n.title, sizeof(boot_n.title), "SYSMODULO XCI LOADER OK");
-                    snprintf(boot_n.line1, sizeof(boot_n.line1), "StarDust CFW - Virtual GameCard y USB listos");
+                    snprintf(boot_n.line1, sizeof(boot_n.line1), "StratosNX CFW - Virtual GameCard y USB listos");
                     if (osdShowNotification(&boot_n, pollAllEvents, vgcOsdHasPending)) {
                         osd_shown = true;
                         vgcLog("[BOOT][OSD][EXITO] Notificacion 'SYSMODULO XCI LOADER OK' enviada al usuario.");

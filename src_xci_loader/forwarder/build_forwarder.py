@@ -24,7 +24,7 @@ ICON_PATH = APP_V2 / "icon_v2.jpg"
 
 FORWARDER_TID     = 0x055843494C440000
 FORWARDER_NAME    = "XCI Loader NX"
-FORWARDER_AUTHOR  = "StarDust CFW Team"
+FORWARDER_AUTHOR  = "StratosNX CFW Team"
 FORWARDER_VERSION = "2.1.0"
 TARGET_NRO_PATH   = "sdmc:/switch/XCI Loader NX/XCI Loader NX.nro"
 TARGET_NRO_ARGV   = '"sdmc:/switch/XCI Loader NX/XCI Loader NX.nro"'
@@ -476,7 +476,7 @@ def main():
     cflags = [
         "-march=armv8-a", "-mtune=cortex-a57", "-mtp=soft", "-fPIE",
         "-O2", "-ffunction-sections", "-Wall", "-Wextra",
-        "-D__SWITCH__", '-DVERSION="v2.4.5-stardust"',
+        "-D__SWITCH__", '-DVERSION="v2.4.5-stratosnx"',
         "-IC:/devkitPro/libnx/include",
     ]
     run(["aarch64-none-elf-gcc", *cflags, "-c", str(FWD_DIR / "main.c"), "-o", str(BUILD_DIR / "main.o")], env=env)

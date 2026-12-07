@@ -1,6 +1,6 @@
 /*
  * vgc_v2_render.c — Motor de renderizado 60 FPS estilo Wii / Cartuchos Nintendo Switch
- * para StarDust XCI Loader v2.
+ * para StratosNX XCI Loader v2.
  *
  * Caracteristicas:
  *  - Fondo limpio claro (#F2F4F7 -> #E6EAF0) con separador curvo Wii azul celeste (#4FC3F7)

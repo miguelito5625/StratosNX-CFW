@@ -246,7 +246,7 @@ $env:PATH = "C:\devkitPro\devkitA64\bin;C:\devkitPro\tools\bin;C:\devkitPro\msys
 3. **Compilar el sysmódulo (`exefs.nsp`) y la aplicación (`xci_loader.nro`):**
    - Compilar `vgc_core.c`, `vgc_debug.c`, `sysmodule/main.c` y `app/main.c` con `aarch64-none-elf-gcc` (`-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -O2 -D__SWITCH__`).
    - Sysmódulo: `elf2nso` → `npdmtool sysmodule/vgc.json main.npdm` → `build_pfs0 build/exefs exefs.nsp`.
-   - App: `nacptool --create "StarDust XCI Loader" "StarDust CFW" "3.1.0" xci_loader.nacp` → `elf2nro xci_loader.elf xci_loader.nro --icon=app/icon.jpg --nacp=xci_loader.nacp`.
+   - App: `nacptool --create "StratosNX XCI Loader" "StratosNX CFW" "3.1.0" xci_loader.nacp` → `elf2nro xci_loader.elf xci_loader.nro --icon=app/icon.jpg --nacp=xci_loader.nacp`.
 
 ### 4.2. Mapa de archivos finales en la microSD
 
@@ -323,7 +323,7 @@ Secuencia real verificada en `sdmc:/atmosphere/logs/vgc_debug.log` sobre Nintend
   - `libraries/libstratosphere/source/ncm/ncm_content_manager_impl.cpp`, `ncm_content_meta_utils.cpp`, `ncm_read_only_content_storage_impl.cpp`
   - `libraries/libstratosphere/source/sf/cmif/sf_cmif_service_dispatch.cpp`
   - `stratosphere/ams_mitm/source/fs_mitm/fsmitm_module.cpp`, `fs_mitm_service.hpp/.cpp`, `fs_shim.h/.c`, `fsmitm_vgc.hpp/.cpp`, `fsmitm_usb.hpp/.cpp`
-- **Código del proyecto StarDust XCI Loader:**
+- **Código del proyecto StratosNX XCI Loader:**
   - `src_xci_loader/common/`: `vgc_core.h/.c`, `vgc_debug.h/.c`, `vgc_usb_state.h`
   - `src_xci_loader/sysmodule/`: `main.c`, `osd_banner.h`, `net_logger.h`, `vgc.json`
   - `src_xci_loader/app/`: `main.c`, `gui_render.h`, `nanojpeg.h`, `icon.jpg`

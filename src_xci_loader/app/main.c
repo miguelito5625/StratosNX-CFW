@@ -1508,7 +1508,7 @@ static void renderGUI(void) {
     guiFillRoundedRect(fb, stride, 24, 11, 36, 40, 5, COL_ACCENT_RED);
     guiDrawText(fb, stride, 30, 27, "XCI", 1, COL_TEXT_WHITE);
 
-    guiDrawText(fb, stride, 72, 13, "STARDUST XCI LOADER", 2, COL_TEXT_WHITE);
+    guiDrawText(fb, stride, 72, 13, "STRATOSNX XCI LOADER", 2, COL_TEXT_WHITE);
     guiDrawText(fb, stride, 72, 37, "VIRTUAL GAMECARD MANAGER v3.1  |  microSD + USB NTFS/exFAT", 1, COL_ACCENT_CYAN);
 
     /* Selector tactil de modo de vista en el Header (x = 550..740, y = 16..46) */
@@ -1659,7 +1659,7 @@ int main(int argc, char* argv[]) {
     hidInitializeTouchScreen();
 
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
-    vgcLog("[XCI-APP] StarDust XCI Loader v3.1 (Galeria microSD + USB NTFS/exFAT Hot-Plug) iniciado (set_rc=0x%X).", set_rc);
+    vgcLog("[XCI-APP] StratosNX XCI Loader v3.1 (Galeria microSD + USB NTFS/exFAT Hot-Plug) iniciado (set_rc=0x%X).", set_rc);
 
     setStatusBanner("Escaneando microSD y USB (NTFS/exFAT) y cargando caratulas XCI...", false);
     renderGUI();
@@ -1897,7 +1897,7 @@ int main(int argc, char* argv[]) {
         svcSleepThread(16666666ULL); /* ~60 FPS */
     }
 
-    vgcLog("[XCI-APP] Cerrando aplicacion StarDust XCI Loader (return_to_home=%d).", return_to_home ? 1 : 0);
+    vgcLog("[XCI-APP] Cerrando aplicacion StratosNX XCI Loader (return_to_home=%d).", return_to_home ? 1 : 0);
     if (return_to_home) {
         AppletType at = appletGetAppletType();
         Result hrc = appletPerformSystemButtonPressingIfInFocus(AppletSystemButtonType_HomeButtonShortPressing);

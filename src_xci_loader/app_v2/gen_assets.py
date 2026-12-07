@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generates anti-aliased proportional sans-serif font atlases (vgc_v2_font.h)
-and the 256x256 hbmenu icon (icon_v2.jpg) for StarDust XCI Loader v2.
+and the 256x256 hbmenu icon (icon_v2.jpg) for StratosNX XCI Loader v2.
 """
 import os
 import math
@@ -253,7 +253,7 @@ def generate_icon_v2(out_path):
     # Footer pill badge "v2.0"
     draw.rounded_rectangle([146, 444, 366, 492], radius=24, fill=(255, 255, 255, 255), outline=(204, 212, 224, 255), width=2)
     f_pill = ImageFont.truetype(r"C:\Windows\Fonts\segoeuib.ttf", 24)
-    draw.text((S // 2, 468), "STARDUST v2", fill=(38, 70, 96, 255), font=f_pill, anchor="mm")
+    draw.text((S // 2, 468), "STRATOSNX", fill=(38, 70, 96, 255), font=f_pill, anchor="mm")
 
     final = img.convert("RGB").resize((256, 256), Image.Resampling.LANCZOS)
     final.save(out_path, "JPEG", quality=92, progressive=False, optimize=True)

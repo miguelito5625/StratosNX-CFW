@@ -832,7 +832,7 @@ static bool osdUltrahandSend(const OsdNotification *notif) {
     } else if (notif->line2[0] != '\0') {
         snprintf(raw_body, sizeof(raw_body), "%s", notif->line2);
     } else {
-        snprintf(raw_body, sizeof(raw_body), "%s", notif->title[0] ? notif->title : "StarDust XCI Loader");
+        snprintf(raw_body, sizeof(raw_body), "%s", notif->title[0] ? notif->title : "StratosNX XCI Loader");
     }
 
     char esc_title[200];

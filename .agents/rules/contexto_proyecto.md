@@ -1,12 +1,12 @@
 ---
 trigger: always_on
-description: Contexto oficial del proyecto StarDust XCI Loader (VGC) y reglas técnicas críticas.
+description: Contexto oficial del proyecto StratosNX CFW — XCI Loader (VGC) y reglas técnicas críticas.
 ---
 
-# Contexto del Proyecto: StarDust CFW Pack — XCI Loader (Virtual GameCard)
+# Contexto del Proyecto: StratosNX CFW — XCI Loader (Virtual GameCard)
 
 ## 1. Objetivo y Plataforma
-- **Meta:** Cargar y montar archivos `.xci` (y splits `.xc0`/`.xc1` FAT32) desde la microSD en **StarDust CFW Pack** sin instalar los gigabytes del juego, con confirmación visual al arranque (`SYSMODULO XCI LOADER OK`) y un único log unificado (`sdmc:/atmosphere/logs/vgc_debug.log`).
+- **Meta:** Cargar y montar archivos `.xci` (y splits `.xc0`/`.xc1` FAT32) desde la microSD en **StratosNX CFW** sin instalar los gigabytes del juego, con confirmación visual al arranque (`SYSMODULO XCI LOADER OK`) y un único log unificado (`sdmc:/atmosphere/logs/vgc_debug.log`).
 - **Consola de pruebas:** Nintendo Switch Mariko V2 (`XKW40005748132`), **Horizon OS `23.0.1`**, **Atmosphère `1.12.2-master-4e3f37038`**, `EmuMMC RAW`.
 - **MicroSD montada habitualmente en:** `D:\` (anteriormente `F:\`; verificar siempre que `D:\atmosphere\package3` exista antes de sincronizar y seguir la regla obligatoria `despliegue_microsd_y_limpieza_logs.md`).
 - **Documentación maestra:**

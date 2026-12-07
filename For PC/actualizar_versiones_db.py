@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 actualizar_versiones_db.py — Generador/actualizador en PC de versions_db.tsv
-para StarDust XCI Loader NX.
+para StratosNX XCI Loader NX.
 
 Combina:
   1. Base oficial comunitaria 16BitWonder/nx-versions (todos los Title IDs Switch con ultima version CNMT).
@@ -123,7 +123,7 @@ def download_nx_versions():
     print(f"[INFO] Descargando lista global de versiones CNMT desde GitHub...")
     req = urllib.request.Request(
         NX_VERSIONS_URL,
-        headers={"User-Agent": "StarDust-XCI-Loader-NX/2.1"}
+        headers={"User-Agent": "StratosNX-XCI-Loader-NX/2.1"}
     )
     cnmt_map = {}
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -223,7 +223,7 @@ def main():
 
     os.makedirs(os.path.dirname(OUT_SD_ROOT), exist_ok=True)
     with open(OUT_SD_ROOT, "w", encoding="utf-8", newline="\n") as out:
-        out.write("# StarDust XCI Loader NX - Base local de versiones de juegos\n")
+        out.write("# StratosNX XCI Loader NX - Base local de versiones de juegos\n")
         out.write(f"# Actualizada: {today} | Total juegos: {len(rows)} | Con version comercial: {commercial_count}\n")
         out.write("# Formato: BaseTitleID|UltimaVersionCNMT|VersionComercial|Nombre\n")
         for r in rows:

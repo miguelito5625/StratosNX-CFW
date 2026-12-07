@@ -1,4 +1,4 @@
-# build_v2.ps1 — Compila y empaqueta StarDust XCI Loader v2 sin tocar xci_loader v1
+﻿# build_v2.ps1 — Compila y empaqueta StratosNX XCI Loader v2 sin tocar xci_loader v1
 param(
     [switch]$RegenAssets,
     [switch]$RebuildForwarder,
@@ -72,7 +72,7 @@ Write-Host "[LD] src_xci_loader/build/xci_loader_v2.elf"
 if ($LASTEXITCODE -ne 0) { throw "Linking failed" }
 
 Write-Host "[NACP] src_xci_loader/build/xci_loader_v2.nacp"
-& nacptool --create "XCI Loader NX" "StarDust CFW Team" "2.1.0" src_xci_loader/build/xci_loader_v2.nacp
+& nacptool --create "XCI Loader NX" "StratosNX CFW Team" "2.1.0" src_xci_loader/build/xci_loader_v2.nacp
 if ($LASTEXITCODE -ne 0) { throw "nacptool failed" }
 
 Write-Host "[NRO] src_xci_loader/build/XCI Loader NX.nro"

@@ -11,7 +11,7 @@ import sys
 
 OFFICIAL_P3 = r"C:\Users\exbinario\Downloads\atmosphere-1.12.2-master-4e3f37038+hbl-2.4.5+hbmenu-3.6.1\atmosphere\package3"
 AMS_ROOT = r"C:\Users\exbinario\Documents\desarrollo\antigravity\nintSwitch\atmosfork\atmosphere"
-OUT_P3_REPO = r"c:\Users\exbinario\Documents\desarrollo\antigravity\StarDustCFWPack-master\SD_card_root\atmosphere\package3"
+OUT_P3_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "SD_card_root", "atmosphere", "package3"))
 
 
 def resolve_sd_package3_path() -> str | None:

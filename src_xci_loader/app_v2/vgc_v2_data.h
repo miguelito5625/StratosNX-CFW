@@ -1,6 +1,6 @@
 /*
  * vgc_v2_data.h — Capa compartida de catalogo, deteccion microSD/USB, metadatos NACP/caratulas
- * y lanzamiento/montaje XCI para StarDust XCI Loader v2.
+ * y lanzamiento/montaje XCI para StratosNX XCI Loader v2.
  * Reutiliza vgc_core, vgc_debug, vgc_usb_state, nanojpeg.h y la cache VGCB de v1.
  */
 #ifndef VGC_V2_DATA_H

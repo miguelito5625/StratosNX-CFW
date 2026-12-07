@@ -1,5 +1,5 @@
 /*
- * main.c — StarDust XCI Loader NX Home Screen Forwarder (basado en nx-hbloader v2.4.5)
+ * main.c — StratosNX XCI Loader NX Home Screen Forwarder (basado en nx-hbloader v2.4.5)
  * Compilado nativamente con libnx moderno para Horizon OS 20.0+ / 23.0.1 + Atmosphere 1.12.2.
  *
  * Al abrir el icono desde el Menu HOME:
@@ -17,12 +17,12 @@
 #define HBMENU_NRO   "sdmc:/hbmenu.nro"
 
 #ifndef VERSION
-#define VERSION "v2.4.5-stardust"
+#define VERSION "v2.4.5-stratosnx"
 #endif
 
 const char g_noticeText[] =
     "nx-hbloader " VERSION "\0"
-    "StarDust XCI Loader NX Forwarder";
+    "StratosNX XCI Loader NX Forwarder";
 
 static char g_argv[2048];
 static char g_nextArgv[2048];

@@ -1,1 +1,1 @@
-﻿2026-11-26	StarDust XCI Loader integrado en CardsNX (microSD + USB + Mover)
+﻿2026-11-26	StratosNX XCI Loader integrado en CardsNX (microSD + USB + Mover)

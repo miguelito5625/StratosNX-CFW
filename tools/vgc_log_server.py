@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Servidor receptor de logs en tiempo real para StarDust CFW Pack - XCI Loader (VGC).
+Servidor receptor de logs en tiempo real para StratosNX CFW - XCI Loader (VGC).
 Escucha en UDP y TCP (puerto 5620 por defecto) en todas las interfaces (0.0.0.0)
 y guarda todo lo recibido desde la Nintendo Switch en logs_live/switch_vgc_live.log
 con vaciado inmediato a disco.

@@ -1,5 +1,5 @@
 /*
- * gui_render.h — Motor grafico 1280x720 RGBA8888 para StarDust XCI Loader v3.0 (Virtual GameCard)
+ * gui_render.h — Motor grafico 1280x720 RGBA8888 para StratosNX XCI Loader v3.0 (Virtual GameCard)
  * Renderiza Galeria de Caratulas (4x2), Hero Cover 216x216, Vista Tecnica HFS0/NCA,
  * reescalado bilineal / area-average de alta nitidez y controles tactiles/mando.
  */
@@ -23,7 +23,7 @@
 #define RGBA8(r, g, b, a) ( ((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(r) )
 #endif
 
-/* Paleta StarDust Dark / Nintendo Switch UI */
+/* Paleta StratosNX Dark / Nintendo Switch UI */
 #define COL_BG_TOP         RGBA8( 15,  20,  32, 255)
 #define COL_BG_BOTTOM      RGBA8(  9,  12,  20, 255)
 #define COL_HEADER_BG      RGBA8( 20,  26,  40, 255)

@@ -8,12 +8,12 @@ description: Regla obligatoria de control de versiones con Git (commit local y p
 Cada vez que el usuario solicite realizar modificaciones en el proyecto (código fuente, scripts, configuraciones, UI o binarios desplegados):
 
 1. **Guardar cada cambio como un commit local al finalizar las modificaciones:**
-   - Ejecutar `git add .` y `git commit -am "<resumen claro y conciso de los cambios>"` en la raíz del repositorio (`StarDustCFWPack-master`).
+   - Ejecutar `git add .` y `git commit -am "<resumen claro y conciso de los cambios>"` en la raíz del repositorio (`StratosNX-CFW`).
    - En Windows/PowerShell, asegurar que `C:\Program Files\Git\bin` esté en `$env:PATH` si `git` no responde directamente.
    - Si el usuario pide explícitamente diagnosticar *"sin modificar nada"*, no crear commits vacíos, no hacer `push` ni modificar archivos.
 
 2. **Push automático normal al repositorio remoto:**
-   - Repositorio remoto destino: **`https://github.com/miguelito5625/Stardust-XCI-LOADER`** (remoto `origin`: `https://github.com/miguelito5625/Stardust-XCI-LOADER.git`).
+   - Repositorio remoto destino: **`https://github.com/miguelito5625/StratosNX-CFW`** (remoto `origin`: `https://github.com/miguelito5625/StratosNX-CFW.git`).
    - Inmediatamente después de crear el commit, ejecutar un push normal:
      ```powershell
      git push -u origin master

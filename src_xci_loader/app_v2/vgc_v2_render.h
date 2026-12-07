@@ -1,5 +1,5 @@
 /*
- * vgc_v2_render.h — Motor grafico 60 FPS estilo Wii / Switch GameCards para StarDust XCI Loader v2.
+ * vgc_v2_render.h — Motor grafico 60 FPS estilo Wii / Switch GameCards para StratosNX XCI Loader v2.
  * Disenado para escalado limpio 16:9 (1280x720 / 1920x1080) en framebuffer RGBA8888.
  */
 #ifndef VGC_V2_RENDER_H

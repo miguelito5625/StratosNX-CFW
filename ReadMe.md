@@ -1,8 +1,8 @@
-# Stardust XCI Loader (STD + HomeNX)
+# StratosNX CFW (XCI Loader + HomeNX)
 
 > **[Read in English](ReadMeEN.md)**
 
-**Stardust XCI Loader** es una modificación de **[StarDustCFWPack (STD)](https://github.com/StarDustCFW/StarDustCFWPack)** combinada con **HomeNX** (reemplazo del menú HOME) para cargar juegos en formato `.xci` como cartuchos virtuales sin instalarlos, tanto desde microSD como desde unidades USB.
+**StratosNX CFW** es un paquete CFW personalizado para Nintendo Switch basado en **Atmosphère** y combinado con **HomeNX** (reemplazo del menú HOME) para cargar juegos en formato `.xci` como cartuchos virtuales sin instalarlos, tanto desde microSD como desde unidades USB.
 
 ![XCIFlow - Cartuchos virtuales](screenshots/image%20(1).jpg)
 
@@ -37,4 +37,4 @@
 
 ## Base del proyecto
 
-- Modificación basada en **StarDustCFWPack (STD)**, **Atmosphère** y **HomeNX / SwitchU**.
+- Paquete CFW basado en **Atmosphère**, **Hekate** y **HomeNX / SwitchU**.
