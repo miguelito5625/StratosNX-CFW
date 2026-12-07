@@ -72,6 +72,7 @@ public:
         FocusedMeta focused{};
         float nowSec = 0.f;
         float alpha = 1.f;
+        bool settingsPressed = false;
     };
 
     void update(float dt, Category active);
@@ -80,12 +81,15 @@ public:
 
     // Hit-test for touch input; returns -1 if none, else 0..kTabCount-1.
     int hitTestTab(float x, float y) const;
+    // Hit-test for the top-left touch Settings button beneath "XCI Flow".
+    bool hitTestSettings(float x, float y) const;
 
     bool isAnimating() const;
 
 private:
     float m_activePos = 0.f;
     std::array<nxui::Rect, kTabCount> m_tabRects{};
+    nxui::Rect m_settingsRect{};
 };
 
 } // namespace xciflow

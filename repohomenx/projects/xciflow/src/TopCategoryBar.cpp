@@ -95,6 +95,92 @@ void drawShoulderBadge(nxui::Renderer& r, nxui::Font* font, float cx, float cy,
     }
 }
 
+void drawGearIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color& col, const nxui::Color& holeCol) {
+    // 8 teeth via 4 crossed spokes (0, 45, 90, 135 deg)
+    constexpr float kToothR = 7.6f;
+    constexpr float kDiagR  = kToothR * 0.70710678f;
+    r.drawLine({cx - kToothR, cy}, {cx + kToothR, cy}, col, 2.4f);
+    r.drawLine({cx, cy - kToothR}, {cx, cy + kToothR}, col, 2.4f);
+    r.drawLine({cx - kDiagR, cy - kDiagR}, {cx + kDiagR, cy + kDiagR}, col, 2.4f);
+    r.drawLine({cx - kDiagR, cy + kDiagR}, {cx + kDiagR, cy - kDiagR}, col, 2.4f);
+
+    r.drawCircle({cx, cy}, 5.4f, col, 18);
+    r.drawCircle({cx, cy}, 2.4f, holeCol, 14);
+}
+
+void drawSettingsButton(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* subFont,
+                        bool pressed, float alpha, nxui::Rect& outRect) {
+    nxui::Font* labelFont = subFont ? subFont : tabFont;
+    constexpr const char* kLabel = "Abrir configuración";
+    const float textScale = subFont ? 0.75f : 0.64f;
+    const nxui::Vec2 tsz = labelFont ? labelFont->measure(kLabel) : nxui::Vec2{128.f, 16.f};
+    const float textW = tsz.x * textScale;
+
+    constexpr float kBtnX    = 26.f;
+    constexpr float kBtnY    = 66.f;
+    constexpr float kBtnH    = 34.f;
+    constexpr float kBtnR    = kBtnH * 0.5f;
+    constexpr float kPadL    = 13.f;
+    constexpr float kGearW   = 16.f;
+    constexpr float kGap1    = 8.f;
+    constexpr float kGap2    = 9.f;
+    constexpr float kPlusSz  = 18.f;
+    constexpr float kPadR    = 10.f;
+
+    const float btnW = kPadL + kGearW + kGap1 + textW + kGap2 + kPlusSz + kPadR;
+    const nxui::Rect pill{kBtnX, kBtnY, btnW, kBtnH};
+    outRect = pill;
+
+    const nxui::Color bgCol = pressed
+        ? nxui::Color(0.11f, 0.42f, 0.64f, 0.98f * alpha)
+        : nxui::Color(0.055f, 0.082f, 0.125f, 0.95f * alpha);
+    const nxui::Color borderCol = pressed
+        ? nxui::Color(0.58f, 0.93f, 1.0f, 0.98f * alpha)
+        : nxui::Color(0.24f, 0.56f, 0.78f, 0.78f * alpha);
+    const nxui::Color gearCol = pressed
+        ? nxui::Color(1.0f, 1.0f, 1.0f, alpha)
+        : nxui::Color(0.24f, 0.80f, 1.0f, alpha);
+    const nxui::Color textCol = pressed
+        ? nxui::Color(1.0f, 1.0f, 1.0f, alpha)
+        : nxui::Color(0.90f, 0.95f, 1.0f, 0.96f * alpha);
+
+    if (pressed) {
+        r.drawRoundedRect({pill.x - 4.f, pill.y - 4.f, pill.width + 8.f, pill.height + 8.f},
+                          nxui::Color(0.12f, 0.76f, 1.0f, 0.28f * alpha), kBtnR + 4.f);
+    }
+    r.drawRoundedRect(pill, bgCol, kBtnR);
+    r.drawRoundedRectOutline(pill, borderCol, kBtnR, pressed ? 1.8f : 1.3f);
+
+    const float cy = kBtnY + kBtnH * 0.5f;
+    const float gearCx = kBtnX + kPadL + kGearW * 0.5f;
+    drawGearIcon(r, gearCx, cy, gearCol, bgCol);
+
+    if (labelFont) {
+        const float tx = kBtnX + kPadL + kGearW + kGap1;
+        const float ty = kBtnY + (kBtnH - tsz.y * textScale) * 0.5f;
+        r.drawText(kLabel, {tx, ty}, labelFont, textCol, textScale);
+    }
+
+    // Compact "+" badge mirroring the physical Start (+) button
+    const float plusX = kBtnX + btnW - kPadR - kPlusSz;
+    const float plusY = cy - kPlusSz * 0.5f;
+    const nxui::Rect plusBox{plusX, plusY, kPlusSz, kPlusSz};
+    r.drawRoundedRect(plusBox,
+                      pressed ? nxui::Color(0.18f, 0.64f, 0.92f, 0.95f * alpha)
+                              : nxui::Color(0.08f, 0.12f, 0.18f, 0.95f * alpha),
+                      kPlusSz * 0.5f);
+    r.drawRoundedRectOutline(plusBox,
+                             pressed ? nxui::Color(0.84f, 0.98f, 1.0f, 0.95f * alpha)
+                                     : nxui::Color(0.36f, 0.52f, 0.66f, 0.80f * alpha),
+                             kPlusSz * 0.5f, 1.1f);
+    const float pcx = plusX + kPlusSz * 0.5f;
+    const nxui::Color plusCol = pressed
+        ? nxui::Color(1.0f, 1.0f, 1.0f, alpha)
+        : nxui::Color(0.76f, 0.90f, 1.0f, 0.94f * alpha);
+    r.drawLine({pcx - 4.0f, cy}, {pcx + 4.0f, cy}, plusCol, 1.7f);
+    r.drawLine({pcx, cy - 4.0f}, {pcx, cy + 4.0f}, plusCol, 1.7f);
+}
+
 void drawMicroSdIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color& col, const nxui::Color& cutoutCol) {
     const float w = 14.f;
     const float h = 18.f;
@@ -775,6 +861,9 @@ void TopCategoryBar::draw(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* ti
                    nxui::Color(0.20f, 0.72f, 1.0f, alpha), brandScale);
     }
 
+    // 1b. Touch button directly beneath "XCI Flow" to open the same quick menu as Start (+)
+    drawSettingsButton(r, tabFont, subFont, params.settingsPressed, alpha, m_settingsRect);
+
     // 2. Top-center bumpers [L] [R] & segmented category pill
     drawShoulderBadge(r, tabFont, kBarX - kBadgeGap - kBadgeW * 0.5f, barCenterY, "L", alpha);
     drawShoulderBadge(r, tabFont, kBarX + kBarW + kBadgeGap + kBadgeW * 0.5f, barCenterY, "R", alpha);
@@ -873,6 +962,17 @@ int TopCategoryBar::hitTestTab(float x, float y) const {
         if (m_tabRects[static_cast<std::size_t>(i)].contains(x, y)) return i;
     }
     return -1;
+}
+
+bool TopCategoryBar::hitTestSettings(float x, float y) const {
+    if (m_settingsRect.width <= 0.f || m_settingsRect.height <= 0.f) return false;
+    const nxui::Rect hit{
+        m_settingsRect.x - 8.f,
+        m_settingsRect.y - 8.f,
+        m_settingsRect.width + 16.f,
+        m_settingsRect.height + 16.f,
+    };
+    return hit.contains(x, y);
 }
 
 } // namespace xciflow

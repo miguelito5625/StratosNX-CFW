@@ -343,6 +343,7 @@ void XciFlowActivity::clearTransientInputState() {
     m_repeatTimer = 0.f;
     m_touchOnCarousel = false;
     m_touchDragging = false;
+    m_touchOnSettingsBtn = false;
     m_rDown = false;
     m_rConsumed = false;
 }
@@ -2637,10 +2638,21 @@ void XciFlowActivity::onUpdate(float dt) {
 
     // Touch controls
     if (in.touchDown()) {
+        const float tx = in.touchX();
         const float ty = in.touchY();
-        m_touchOnCarousel = (ty > 140.f && ty < 680.f);
+        m_touchOnSettingsBtn = m_topBar.hitTestSettings(tx, ty);
+        m_touchOnCarousel = !m_touchOnSettingsBtn && (ty > 140.f && ty < 680.f);
         m_touchDragging = false;
         m_touchStartScroll = activeScroll();
+        if (m_touchOnSettingsBtn) {
+            app().requestRedraw();
+        }
+    }
+    if (in.isTouching() && m_touchOnSettingsBtn) {
+        if (!m_topBar.hitTestSettings(in.touchX(), in.touchY())) {
+            m_touchOnSettingsBtn = false;
+            app().requestRedraw();
+        }
     }
     if (in.isTouching() && m_touchOnCarousel && !activeList().empty()) {
         const float dx = in.touchX() - in.touchStartX();
@@ -2653,14 +2665,29 @@ void XciFlowActivity::onUpdate(float dt) {
         }
     }
     if (in.touchUp()) {
-        if (m_touchDragging) {
+        const float tx = in.touchX();
+        const float ty = in.touchY();
+        const bool wasSettingsPressed = m_touchOnSettingsBtn;
+        m_touchOnSettingsBtn = false;
+        if (wasSettingsPressed) {
+            m_touchOnCarousel = false;
+            m_touchDragging = false;
+            app().requestRedraw();
+            if (m_topBar.hitTestSettings(tx, ty)) {
+                if (m_rDown) m_rConsumed = true;
+                openQuickMenu();
+                return;
+            }
+        } else if (m_touchDragging) {
             m_touchDragging = false;
         } else {
-            const float tx = in.touchX();
-            const float ty = in.touchY();
             const int tabHit = m_topBar.hitTestTab(tx, ty);
             if (tabHit >= 0) {
                 setCategory(static_cast<Category>(tabHit));
+            } else if (m_topBar.hitTestSettings(tx, ty)) {
+                if (m_rDown) m_rConsumed = true;
+                openQuickMenu();
+                return;
             } else if (const int arrowDir = m_carousel.hitTestArrow(tx, ty); arrowDir != 0 && !activeList().empty()) {
                 selectIndex(activeSel() + arrowDir, true);
             } else if (m_touchOnCarousel && !activeList().empty()) {
@@ -2919,6 +2946,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     hdr.sysStatus = m_sysStatus;
     hdr.nowSec = m_time;
     hdr.alpha = m_introAlpha;
+    hdr.settingsPressed = m_touchOnSettingsBtn;
 
     if (const cards::Game* cur = focusedItem()) {
         hdr.focused.title = cur->name;

@@ -276,6 +276,7 @@ private:
     // Touch drag state
     bool m_touchOnCarousel = false;
     bool m_touchDragging = false;
+    bool m_touchOnSettingsBtn = false;
     float m_touchStartScroll = 0.f;
 
     // Background async jobs
