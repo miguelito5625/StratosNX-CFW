@@ -673,13 +673,13 @@ void installFiles(const std::vector<std::string>& files,
 } // namespace
 
 ReleaseInfo ReleaseUpdater::checkLatest() {
-    // StarDust CFW Pack custom build with integrated XCI Loader NX in CardsNX:
+    // StratosNX-CFW custom build with integrated XCI Loader NX in CardsNX:
     // prevent overwriting this custom build with stock upstream HomeNX binaries.
     ReleaseInfo release;
-    release.name = "HomeNX StarDust XCI";
+    release.name = "HomeNX StratosNX XCI";
     release.version = installedVersion();
     release.updateAvailable = false;
-    switchu::FileLog::log("[updater] StarDust XCI custom build (%s): upstream auto-update disabled",
+    switchu::FileLog::log("[updater] StratosNX XCI custom build (%s): upstream auto-update disabled",
                           release.version.c_str());
     return release;
 }

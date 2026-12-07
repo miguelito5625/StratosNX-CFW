@@ -68,7 +68,7 @@ void vgcInitBootLogging(const char *override_path) {
         tick = getHostTick();
 #endif
         fprintf(f, "========================================================================\n");
-        fprintf(f, "STARDUST CFW PACK - ARCHIVO UNICO DE LOG XCI LOADER (VGC)\n");
+        fprintf(f, "STRATOSNX-CFW - ARCHIVO UNICO DE LOG XCI LOADER (VGC)\n");
         fprintf(f, "Ruta: %s | Boot Tick: %llu\n", g_log_path, (unsigned long long)tick);
         fprintf(f, "Modo: Escritura inmediata sin buffer (Direct Flush) desde el arranque\n");
         fprintf(f, "========================================================================\n");

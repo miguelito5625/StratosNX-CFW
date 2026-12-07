@@ -6,7 +6,7 @@ Esta carpeta contiene **NSCB Desktop v2.7.3** (interfaz gráfica moderna en Taur
 - **Activa y moderna (2026):** Reescritura nativa en Rust sin dependencias de Python ni binarios obsoletos de 2020/2021 (`SAK` / `NSC_BUILDER` clásico).
 - **Compatible con los juegos más recientes:** Deriva dinámicamente claves hasta **32 revisiones de `master_key` (`master_key_00`..`master_key_1f`)**, cubriendo Horizon OS 1.0 hasta FW 20 / 21 / 22 / 23 y futuros firmwares en cuanto dispongas de sus claves en `prod.keys`.
 - **Acepta cualquier formato de entrada:** Puedes mezclar archivos `.nsp`, `.nsz`, `.xci` y `.xcz` directamente (descomprime `.nsz`/`.xcz` automáticamente en `temp\`).
-- **Listo para StarDust XCI Loader y consola real:** Elimina `titlerights` (`RightsId = 0`) re-cifrando la clave en el *Key Area* estándar del NCA y genera cabeceras XCI limpias (`HEAD`, `RomSize` automático, partición `secure` HFS0), evitando problemas de tickets faltantes.
+- **Listo para StratosNX XCI Loader y consola real:** Elimina `titlerights` (`RightsId = 0`) re-cifrando la clave en el *Key Area* estándar del NCA y genera cabeceras XCI limpias (`HEAD`, `RomSize` automático, partición `secure` HFS0), evitando problemas de tickets faltantes.
 
 ---
 
@@ -61,6 +61,6 @@ El archivo `keys\prod.keys` está actualizado con tu volcado de **Switch Keys 23
 - **Compatible de inmediato con todos los juegos, actualizaciones y DLCs hasta Horizon OS `23.0.x`.**
 - Si en el futuro actualizas a un firmware posterior (FW 24+), basta reemplazar **`NSCB_XCI_Merger\keys\prod.keys`** y los lanzadores sincronizarán las claves automáticamente.
 
-## Uso del `.xci` final en tu Nintendo Switch (StarDust XCI Loader)
+## Uso del `.xci` final en tu Nintendo Switch (StratosNX XCI Loader)
 - Copia el archivo `.xci` generado desde `salida_xci\` a `/games/` o `/xci/` en tu microSD (o memoria USB exFAT/NTFS).
 - Si usas microSD en **FAT32** y el `.xci` supera los **4 GB**, recuerda dividirlo en partes `.xc0`, `.xc1`, etc. (o cargarlo desde USB en exFAT/NTFS sin dividir).

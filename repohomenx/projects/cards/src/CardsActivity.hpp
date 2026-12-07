@@ -810,7 +810,7 @@ private:
     std::string m_btConnectName, m_btAudioName; // the one being connected; the one connected
     Mtp m_mtp; // Settings > Console > Connect to a computer: USB file transfer from HOME itself
 
-    // StarDust XCI Loader (Virtual GameCard): SD + USB catalog, hot-plug, mount/eject, safe SD<->USB move.
+    // StratosNX XCI Loader (Virtual GameCard): SD + USB catalog, hot-plug, mount/eject, safe SD<->USB move.
     XciManager m_xci;
     XciFilter m_xciFilter = XciFilter::All;
     XciStorageSummary m_xciSummary;

@@ -11289,7 +11289,7 @@ void CardsActivity::updateStorage() {
     }
 }
 
-// ---------------------------------------------------------------- StarDust XCI Loader (Virtual GameCard)
+// ---------------------------------------------------------------- StratosNX XCI Loader (Virtual GameCard)
 
 void CardsActivity::setXciProgress(const std::string& msg) {
     std::lock_guard<std::mutex> lk(m_xciProgressMu);

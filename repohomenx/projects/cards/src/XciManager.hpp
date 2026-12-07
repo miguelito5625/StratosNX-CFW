@@ -46,7 +46,7 @@ struct XciMountResult {
     std::string status;
 };
 
-// Thread-safe bridge between CardsActivity and the StarDust XCI Loader (VGC) core.
+// Thread-safe bridge between CardsActivity and the StratosNX XCI Loader (VGC) core.
 // Reuses vgc_core, vgc_debug, vgc_usb_state, and vgc_v2_data verbatim so CardsNX
 // has full parity with XCI Loader NX (SD + USB NTFS/exFAT scan, hot-plug, VGCB
 // cover/NACP cache, Update/DLC detection, sysmodule mount/eject, and safe SD<->USB move).
