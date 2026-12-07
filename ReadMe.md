@@ -13,7 +13,7 @@
 - **XCI Loader NX (Cartucho Virtual):** Montaje directo de archivos `.xci` (incluyendo splits `.xc0`/`.xc1` en FAT32) mediante sysmódulo dedicado y parche `fs.mitm` integrado en Atmosphère (`package3`), sin ocupar espacio adicional instalando el juego.
 - **XCIFlow (HomeNX + XCI Loader):** Interfaz CoverFlow 3D minimalista en reemplazo del menú HOME con tres vistas rápidas (**Cartuchos**, **Apps instaladas** y **Apps NRO**).
 - **Ranura virtual animada y Ambient Glow:** Inserción visual del cartucho con iluminación dinámica según la carátula, caché local de portadas (`VGCB`) en microSD y retorno rápido al menú HOME sin bloqueos de E/S USB.
-- **Soporte USB directo:** Lectura de `.xci` y ejecución directa de homebrew/NRO desde almacenamiento USB sin copiar archivos a la microSD.
+- **Soporte USB directo (XCI y Homebrew/Ports):** Lectura de `.xci` y ejecución directa de aplicaciones homebrew/NRO ubicadas en una carpeta `switch/` en la raíz de cualquier almacenamiento USB, ideal para ejecutar ports pesados desde USB sin llenar la microSD.
 - **Información en tiempo real:** Barra superior con espacio libre/usado en microSD y USB, estado de red y batería, reloj/fecha, selector de usuario estilo Switch HOME y badges de `Update`, `DLC` y tamaño.
 - **Base de versiones y compatibilidad:** Avisos de actualización mediante `versions_db.tsv`, soporte para cabeceras NACP comprimidas (HOS 20+) y compatibilidad probada en **Horizon OS 23.0.1** con **Atmosphère 1.12.2**.
 
