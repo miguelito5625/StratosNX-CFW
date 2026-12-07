@@ -7,7 +7,7 @@ Esta carpeta contiene el contexto persistente y las reglas operativas del proyec
   - La plataforma objetivo (`Nintendo Switch Mariko V2`, `HOS 23.0.1`, `Atmosphère 1.12.2`).
   - Las rutas de código fuente, compilación y despliegue (`SD_card_root/` y `D:\`).
   - Las reglas técnicas críticas para no reintroducir errores ya resueltos.
-- [`rules/control_versiones_git.md`](./rules/control_versiones_git.md): Regla `always_on` para hacer commit tras cada modificación y ejecutar un `git push` normal al repositorio `https://github.com/miguelito5625/StratosNX-CFW`, notificando al finalizar.
+- [`rules/control_versiones_git.md`](./rules/control_versiones_git.md): Regla `always_on` para hacer commit tras cada modificación y ejecutar `git push` normal tanto a GitHub (`origin`: `https://github.com/miguelito5625/StratosNX-CFW.git`) como a GitLab (`gitlab`: `https://gitlab.com/plusware-group/stratosnx-cfw.git`), notificando al finalizar.
 - [`rules/despliegue_microsd_y_limpieza_logs.md`](./rules/despliegue_microsd_y_limpieza_logs.md): Regla `always_on` obligatoria para preparar cada nueva versión en la microSD `D:\`: identificación exacta y limpieza segura únicamente de logs/reportes previos, verificación de limpieza y sincronización con validación SHA-256.
 - [`rules/actualizacion_versions_db_tsv.md`](./rules/actualizacion_versions_db_tsv.md): Regla `always_on` con el procedimiento para actualizar la base local `versions_db.tsv` de **XCI Loader NX** desde PC (`For PC/actualizar_versiones_db.py` y `For PC/versiones_comerciales_manual.tsv`) y sincronizarla con verificación SHA-256 a la microSD si está conectada (ejecutar **solo** cuando el usuario lo pida explícitamente, nunca en cada cambio).
 
