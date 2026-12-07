@@ -38,3 +38,10 @@
 ## Base del proyecto
 
 - Paquete CFW basado en **Atmosphère**, **Hekate** y **HomeNX / SwitchU**.
+
+---
+
+## Aviso de uso
+
+> [!IMPORTANT]
+> Este proyecto está diseñado exclusivamente para la preservación y ejecución de copias de seguridad en formato `.xci` obtenidas de cartuchos físicos que el usuario posea legítimamente. **StratosNX CFW** no fomenta, promueve ni da soporte a la piratería ni a la distribución o uso de software obtenido de forma no autorizada.

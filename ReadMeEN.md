@@ -38,3 +38,10 @@
 ## Project Credits & Base
 
 - Custom CFW pack built on **Atmosphère**, **Hekate**, and **HomeNX / SwitchU**.
+
+---
+
+## Legal Notice
+
+> [!IMPORTANT]
+> This project is intended strictly for backing up, preserving, and loading `.xci` dumps created from physical game cartridges that you legitimately own. **StratosNX CFW** does not condone, encourage, or support piracy or the use of unauthorized software.
