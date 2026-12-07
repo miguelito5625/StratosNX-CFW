@@ -47,6 +47,7 @@ $sources = @(
     @("src_xci_loader/app_v2/vgc_v2_audio.c",           "src_xci_loader/build/v2_audio.o",          $false),
     @("src_xci_loader/app_v2/vgc_v2_forwarder.c",       "src_xci_loader/build/v2_forwarder.o",      $false),
     @("src_xci_loader/app_v2/vgc_v2_forwarder_blob.c",  "src_xci_loader/build/v2_forwarder_blob.o", $false),
+    @("src_xci_loader/app_v2/vgc_v2_nextendo.c",        "src_xci_loader/build/v2_nextendo.o",       $false),
     @("src_xci_loader/app_v2/vgc_v2_render.c",          "src_xci_loader/build/v2_render.o",         $true),
     @("src_xci_loader/app_v2/main.c",                   "src_xci_loader/build/v2_main.o",           $true)
 )
@@ -65,10 +66,11 @@ Write-Host "[LD] src_xci_loader/build/xci_loader_v2.elf"
     src_xci_loader/build/v2_audio.o `
     src_xci_loader/build/v2_forwarder.o `
     src_xci_loader/build/v2_forwarder_blob.o `
+    src_xci_loader/build/v2_nextendo.o `
     src_xci_loader/build/v2_render.o `
     src_xci_loader/build/v2_vgc_core.o `
     src_xci_loader/build/v2_vgc_debug.o `
-    -lz -lnx -lm -o src_xci_loader/build/xci_loader_v2.elf
+    -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm -o src_xci_loader/build/xci_loader_v2.elf
 if ($LASTEXITCODE -ne 0) { throw "Linking failed" }
 
 Write-Host "[NACP] src_xci_loader/build/xci_loader_v2.nacp"

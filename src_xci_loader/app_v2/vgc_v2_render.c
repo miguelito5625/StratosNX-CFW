@@ -174,6 +174,21 @@ static const ThemePalette kThemeLight = {
     .upd_warn_pill_text    = RGBA8(152, 88, 16, 255),
     .upd_warn_pill_accent  = RGBA8(204, 108, 10, 255),
 
+    /* Pildora Nextendo (Tema Claro: vidrio menta esmeralda / pizarra suave) */
+    .nx_pill_shadow        = RGBA8(42, 124, 78, 36),
+    .nx_pill_glow          = RGBA8(40, 206, 118, 46),
+    .nx_pill_bg_top        = RGBA8(236, 253, 244, 242),
+    .nx_pill_bg_bot        = RGBA8(216, 246, 230, 236),
+    .nx_pill_border        = RGBA8(56, 198, 122, 232),
+    .nx_pill_dot           = RGBA8(22, 196, 102, 255),
+    .nx_pill_dot_glow      = RGBA8(36, 220, 122, 78),
+    .nx_pill_text          = RGBA8(16, 98, 56, 255),
+    .nx_idle_bg_top        = RGBA8(248, 251, 254, 234),
+    .nx_idle_bg_bot        = RGBA8(236, 242, 248, 226),
+    .nx_idle_border        = RGBA8(146, 174, 196, 212),
+    .nx_idle_dot           = RGBA8(102, 152, 184, 235),
+    .nx_idle_text          = RGBA8(68, 92, 112, 245),
+
     /* Banner toast flotante */
     .toast_bg_top          = RGBA8(255, 255, 255, 245),
     .toast_bg_bot          = RGBA8(244, 249, 255, 245),
@@ -330,6 +345,21 @@ static const ThemePalette kThemeDark = {
     .upd_warn_pill_icon    = RGBA8(255, 186, 58, 255),
     .upd_warn_pill_text    = RGBA8(255, 232, 186, 255),
     .upd_warn_pill_accent  = RGBA8(255, 200, 88, 255),
+
+    /* Pildora Nextendo (Tema Oscuro: estilo XCI Flow esmeralda / pizarra) */
+    .nx_pill_shadow        = RGBA8(4, 14, 10, 96),
+    .nx_pill_glow          = RGBA8(36, 224, 122, 62),
+    .nx_pill_bg_top        = RGBA8(18, 46, 32, 236),
+    .nx_pill_bg_bot        = RGBA8(12, 34, 24, 240),
+    .nx_pill_border        = RGBA8(76, 235, 143, 230),
+    .nx_pill_dot           = RGBA8(66, 250, 143, 255),
+    .nx_pill_dot_glow      = RGBA8(62, 255, 148, 86),
+    .nx_pill_text          = RGBA8(240, 252, 245, 255),
+    .nx_idle_bg_top        = RGBA8(22, 30, 42, 230),
+    .nx_idle_bg_bot        = RGBA8(16, 23, 33, 234),
+    .nx_idle_border        = RGBA8(97, 133, 153, 184),
+    .nx_idle_dot           = RGBA8(107, 168, 199, 235),
+    .nx_idle_text          = RGBA8(194, 214, 230, 240),
 
     /* Banner toast flotante */
     .toast_bg_top          = RGBA8(34, 44, 58, 242),
@@ -1454,6 +1484,100 @@ static void buildCartUpdateBadgeSprite(uint32_t *spr, int W, int H, const ThemeP
                    "Update", pal->upd_warn_pill_text, text_sc, 0.25f, true);
 }
 
+static void formatNextendoCompactCount(int count, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    if (count < 1000) {
+        snprintf(out, out_sz, "%d", count);
+    } else if (count < 10000) {
+        snprintf(out, out_sz, "%d,%03d", count / 1000, count % 1000);
+    } else {
+        float k = (float)count / 1000.0f;
+        snprintf(out, out_sz, (k >= 100.0f) ? "%.0fK" : "%.1fK", k);
+    }
+}
+
+/* Obtiene o construye en cache el sprite RGBA de la mini-pildora Nextendo ("● N") en espacio de cartucho */
+static const uint32_t *getOrBuildCartNextendoBadge(VgcV2Renderer *r, int count,
+                                                   int *out_w, int *out_h, float *out_pill_w) {
+    if (!r || count <= 0) return NULL;
+
+    for (int i = 0; i < r->cart_nx_badge_count; i++) {
+        if (r->cart_nx_badges[i].count == count && r->cart_nx_badges[i].spr) {
+            if (out_w) *out_w = r->cart_nx_badges[i].w;
+            if (out_h) *out_h = r->cart_nx_badges[i].h;
+            if (out_pill_w) *out_pill_w = r->cart_nx_badges[i].pill_w;
+            return r->cart_nx_badges[i].spr;
+        }
+    }
+
+    char label[24];
+    formatNextendoCompactCount(count, label, sizeof(label));
+
+    const float text_sc = 0.78f;
+    const float dot_r   = 3.4f;
+    const float dot_gap = 5.5f;
+    const float tw      = measureTextScaled(&g_font_badge_b, label, text_sc, 0.2f);
+    const float ph      = 21.0f;
+    const float pr      = ph * 0.5f;
+    const float pw      = clampf(10.0f + dot_r * 2.0f + dot_gap + tw + 10.0f, 44.0f, 92.0f);
+
+    const int pad = 7;
+    int W = (int)ceilf(pw) + pad * 2;
+    int H = (int)ceilf(ph) + pad * 2;
+    if (W & 1) W++;
+    if (H & 1) H++;
+
+    uint32_t *spr = (uint32_t *)calloc((size_t)W * (size_t)H, sizeof(uint32_t));
+    if (!spr) return NULL;
+
+    const float px = ((float)W - pw) * 0.5f;
+    const float py = ((float)H - ph) * 0.5f;
+    const float cy = py + ph * 0.5f;
+
+    /* Sombra suave + pildora oscura translucida con borde sutil (identica a XCI Flow) */
+    drawPillOuterGlow(spr, (uint32_t)W, W, H, px, py, pw, ph, pr,
+                      1.2f, 4.5f, 4, 8, 14, 130.0f, true);
+    fillRoundedRectAA(spr, (uint32_t)W, W, H, px, py, pw, ph, pr,
+                      RGBA8(22, 29, 39, 236), RGBA8(14, 20, 28, 238), true);
+    strokeRoundedRectAA(spr, (uint32_t)W, W, H, px + 0.5f, py + 0.5f, pw - 1.0f, ph - 1.0f,
+                        pr - 0.5f, 1.15f, RGBA8(136, 178, 168, 150), true);
+
+    /* Punto verde esmeralda luminoso a la izquierda */
+    const float inner_w = dot_r * 2.0f + dot_gap + tw;
+    const float x0      = px + (pw - inner_w) * 0.5f;
+    const float dot_cx  = x0 + dot_r;
+    fillCircleAA(spr, (uint32_t)W, W, H, dot_cx, cy, dot_r + 2.2f, RGBA8(32, 232, 124, 86), true);
+    fillCircleAA(spr, (uint32_t)W, W, H, dot_cx, cy, dot_r,        RGBA8(44, 242, 138, 255), true);
+    fillCircleAA(spr, (uint32_t)W, W, H, dot_cx - 0.9f, cy - 0.9f, 1.1f, RGBA8(206, 255, 228, 195), true);
+
+    /* Numero blanco nitido con sombra oscura compacta */
+    const float tx = x0 + dot_r * 2.0f + dot_gap;
+    const float tb = cy + 4.8f;
+    drawTextBuffer(spr, (uint32_t)W, W, H, &g_font_badge_b,
+                   tx + 0.8f, tb + 1.0f, label, RGBA8(6, 10, 14, 165), text_sc, 0.2f, true);
+    drawTextBuffer(spr, (uint32_t)W, W, H, &g_font_badge_b,
+                   tx, tb, label, RGBA8(248, 252, 255, 255), text_sc, 0.2f, true);
+
+    int slot = 0;
+    if (r->cart_nx_badge_count < 24) {
+        slot = r->cart_nx_badge_count++;
+    } else {
+        slot = r->cart_nx_badge_next;
+        r->cart_nx_badge_next = (r->cart_nx_badge_next + 1) % 24;
+        free(r->cart_nx_badges[slot].spr);
+    }
+    r->cart_nx_badges[slot].count  = count;
+    r->cart_nx_badges[slot].w      = W;
+    r->cart_nx_badges[slot].h      = H;
+    r->cart_nx_badges[slot].pill_w = pw;
+    r->cart_nx_badges[slot].spr    = spr;
+
+    if (out_w) *out_w = W;
+    if (out_h) *out_h = H;
+    if (out_pill_w) *out_pill_w = pw;
+    return spr;
+}
+
 static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     const float S = r->scale;
 
@@ -1584,17 +1708,19 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
         buildCartUpdateBadgeSprite(r->cart_upd_badge_dark,  r->cart_upd_w, r->cart_upd_h, &kThemeDark);
     }
 
-    /* 4. Buffers de cache dinamico: titulo+pildoras, reloj 7-seg, topbar, theme_pill, storage y banner overlay */
+    /* 4. Buffers de cache dinamico: titulo+pildoras(+Nextendo), reloj 7-seg, topbar, theme_pill, storage y banner overlay */
     r->meta_w  = clampi((int)ceilf(1040.0f * S), 64, r->fb_w);
-    r->meta_h  = clampi((int)ceilf(106.0f * S), 32, r->fb_h);
+    r->meta_h  = clampi((int)ceilf(126.0f * S), 32, r->fb_h);
     r->meta_x0 = (r->fb_w - r->meta_w) / 2;
-    r->meta_y0 = clampi((int)floorf(424.0f * S), 0, r->fb_h - r->meta_h);
+    r->meta_y0 = clampi((int)floorf(408.0f * S), 0, r->fb_h - r->meta_h);
     r->meta_cache = (uint32_t *)calloc((size_t)r->meta_w * (size_t)r->meta_h, sizeof(uint32_t));
-    r->meta_cached_sel      = -2;
-    r->meta_cached_count    = -1;
-    r->meta_cached_has_upd  = false;
-    r->meta_cached_inserted = false;
-    r->meta_cached_theme    = -1.0f;
+    r->meta_cached_sel        = -2;
+    r->meta_cached_count      = -1;
+    r->meta_cached_has_upd    = false;
+    r->meta_cached_inserted   = false;
+    r->meta_cached_has_nx     = false;
+    r->meta_cached_nx_players = -1;
+    r->meta_cached_theme      = -1.0f;
     r->meta_cached_latest_ver[0] = '\0';
     r->meta_used_x0 = 1;
     r->meta_used_x1 = 0;
@@ -1623,8 +1749,8 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
         r->dock_w  = clampi((int)ceilf(284.0f * S), 64, r->fb_w);
         r->dock_h  = clampi((int)ceilf(110.0f * S), 32, r->fb_h);
         r->dock_x0 = (r->fb_w - r->dock_w) / 2;
-        r->dock_y0 = clampi((int)floorf(336.0f * S), 0, r->fb_h - r->dock_h);
-        r->dock_clip_y = clampi((int)lroundf(374.0f * S), 0, r->fb_h);
+        r->dock_y0 = clampi((int)floorf(324.0f * S), 0, r->fb_h - r->dock_h);
+        r->dock_clip_y = clampi((int)lroundf(362.0f * S), 0, r->fb_h);
 
         size_t dcnt = (size_t)r->dock_w * (size_t)r->dock_h;
         r->dock_back_spr    = (uint32_t *)calloc(dcnt, sizeof(uint32_t));
@@ -1660,7 +1786,7 @@ static void buildPrebakedStaticSprites(VgcV2Renderer *r) {
     r->clock_w  = clampi((int)ceilf(168.0f * S), 32, r->fb_w);
     r->clock_h  = clampi((int)ceilf(44.0f * S), 16, r->fb_h);
     r->clock_x0 = (r->fb_w - r->clock_w) / 2;
-    r->clock_y0 = clampi((int)floorf(520.0f * S), 0, r->fb_h - r->clock_h);
+    r->clock_y0 = clampi((int)floorf(528.0f * S), 0, r->fb_h - r->clock_h);
     r->clock_cache = (uint32_t *)calloc((size_t)r->clock_w * (size_t)r->clock_h, sizeof(uint32_t));
     r->clock_cached_h = -1;
     r->clock_cached_m = -1;
@@ -1756,6 +1882,12 @@ void vgcV2RenderFree(VgcV2Renderer *r) {
     free(r->cart_upd_badge_light); r->cart_upd_badge_light = NULL;
     free(r->cart_upd_badge_dark);  r->cart_upd_badge_dark  = NULL;
     free(r->cart_upd_badge_blend); r->cart_upd_badge_blend = NULL;
+    for (int i = 0; i < r->cart_nx_badge_count; i++) {
+        free(r->cart_nx_badges[i].spr);
+        r->cart_nx_badges[i].spr = NULL;
+    }
+    r->cart_nx_badge_count = 0;
+    r->cart_nx_badge_next  = 0;
     free(r->meta_cache);          r->meta_cache          = NULL;
     free(r->footer_launch_light); r->footer_launch_light = NULL;
     free(r->footer_eject_light);  r->footer_eject_light  = NULL;
@@ -2709,7 +2841,7 @@ static void drawSelectedGameMetaPills(uint32_t *fb, uint32_t stride_px, int fb_w
     char upd_label[48];
     snprintf(upd_label, sizeof(upd_label), "Update %.26s", ver_tag);
 
-    float pill_h   = 32.0f * S;
+    float pill_h   = 31.0f * S;
     float pill_r   = pill_h * 0.5f;
     float pill_cy  = top_y + pill_h * 0.5f;
     float pill_gap = 12.0f * S;
@@ -2972,6 +3104,80 @@ static void drawSelectedGameMetaPills(uint32_t *fb, uint32_t stride_px, int fb_w
                        tx, tb + 1.0f * S, "INSERTADO", RGBA8(0, 72, 142, 72), 0.92f * S, 0.35f, dst_has_alpha);
         drawTextBuffer(fb, stride_px, fb_w, fb_h, &g_font_badge_b,
                        tx, tb, "INSERTADO", RGBA8(255, 255, 255, 255), 0.92f * S, 0.35f, dst_has_alpha);
+    }
+
+    /* 4. Segunda fila centrada directamente debajo de Update/DLC/Tamano: jugadores activos en Nextendo (estilo XCI Flow) */
+    if (g->has_nextendo && g->nextendo_players >= 0) {
+        char count_str[24];
+        if (g->nextendo_players >= 1000) {
+            snprintf(count_str, sizeof(count_str), "%d,%03d",
+                     g->nextendo_players / 1000, g->nextendo_players % 1000);
+        } else {
+            snprintf(count_str, sizeof(count_str), "%d", g->nextendo_players);
+        }
+        char nx_label[64];
+        if (g->nextendo_players == 1) {
+            snprintf(nx_label, sizeof(nx_label), "1 jugador activo en Nextendo");
+        } else {
+            snprintf(nx_label, sizeof(nx_label), "%s jugadores activos en Nextendo", count_str);
+        }
+
+        const float nx_scale = 0.90f * S;
+        const float nx_h     = 26.0f * S;
+        const float nx_r     = nx_h * 0.5f;
+        const float nx_y     = top_y + pill_h + 8.0f * S;
+        const float nx_cy    = nx_y + nx_h * 0.5f;
+        const float dot_r    = 4.1f * S;
+        const float dot_gap  = 8.0f * S;
+
+        const float nx_tw    = measureTextScaled(&g_font_badge, nx_label, nx_scale, 0.0f);
+        const float inner_w  = dot_r * 2.0f + dot_gap + nx_tw;
+        const float nx_w     = inner_w + 28.0f * S;
+        const float nx_x     = cx - nx_w * 0.5f;
+        const bool  active   = (g->nextendo_players > 0);
+
+        if (active) {
+            drawPillOuterGlow(fb, stride_px, fb_w, fb_h,
+                              nx_x, nx_y, nx_w, nx_h, nx_r,
+                              1.5f * S, 6.5f * S,
+                              colR(pal->nx_pill_shadow), colG(pal->nx_pill_shadow), colB(pal->nx_pill_shadow),
+                              (float)colA(pal->nx_pill_shadow), dst_has_alpha);
+            drawPillOuterGlow(fb, stride_px, fb_w, fb_h,
+                              nx_x, nx_y, nx_w, nx_h, nx_r,
+                              0.0f, 5.0f * S,
+                              colR(pal->nx_pill_glow), colG(pal->nx_pill_glow), colB(pal->nx_pill_glow),
+                              (float)colA(pal->nx_pill_glow) * pulse, dst_has_alpha);
+            fillRoundedRectAA(fb, stride_px, fb_w, fb_h,
+                              nx_x, nx_y, nx_w, nx_h, nx_r,
+                              pal->nx_pill_bg_top, pal->nx_pill_bg_bot, dst_has_alpha);
+            strokeRoundedRectAA(fb, stride_px, fb_w, fb_h,
+                                nx_x, nx_y, nx_w, nx_h, nx_r,
+                                1.45f * S, pal->nx_pill_border, dst_has_alpha);
+        } else {
+            fillRoundedRectAA(fb, stride_px, fb_w, fb_h,
+                              nx_x, nx_y, nx_w, nx_h, nx_r,
+                              pal->nx_idle_bg_top, pal->nx_idle_bg_bot, dst_has_alpha);
+            strokeRoundedRectAA(fb, stride_px, fb_w, fb_h,
+                                nx_x, nx_y, nx_w, nx_h, nx_r,
+                                1.30f * S, pal->nx_idle_border, dst_has_alpha);
+        }
+
+        const float x0     = nx_x + (nx_w - inner_w) * 0.5f;
+        const float dot_cx = x0 + dot_r;
+        if (active) {
+            fillCircleAA(fb, stride_px, fb_w, fb_h, dot_cx, nx_cy, dot_r + 2.5f * S,
+                         pal->nx_pill_dot_glow, dst_has_alpha);
+            fillCircleAA(fb, stride_px, fb_w, fb_h, dot_cx, nx_cy, dot_r,
+                         pal->nx_pill_dot, dst_has_alpha);
+        } else {
+            fillCircleAA(fb, stride_px, fb_w, fb_h, dot_cx, nx_cy, dot_r,
+                         pal->nx_idle_dot, dst_has_alpha);
+        }
+
+        drawTextBuffer(fb, stride_px, fb_w, fb_h, &g_font_badge,
+                       x0 + dot_r * 2.0f + dot_gap, nx_cy + 5.6f * S,
+                       nx_label, active ? pal->nx_pill_text : pal->nx_idle_text,
+                       nx_scale, 0.0f, dst_has_alpha);
     }
 }
 
@@ -3444,7 +3650,7 @@ static void computeArcTransform(const VgcV2Renderer *r, float rel,
     const float radius     = 1660.0f * S;
     const float angle_step = 0.1225f; /* ~7.02 grados -> ~203px pitch -> amplia separacion fiel a referencia */
     const float center_x   = (float)r->fb_w * 0.5f;
-    const float center_y   = 274.0f * S;
+    const float center_y   = 262.0f * S;
 
     float theta = rel * angle_step;
     *out_x = center_x + radius * sinf(theta);
@@ -4778,9 +4984,11 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                                  true, H, card_opacity, pal.cart_shadow_rgb);
 
             /* Badge ambar discreto "↑ Update" en esquina superior derecha de cartuchos NO seleccionados */
+            bool side_has_upd_badge = false;
             if (upd_badge_spr && cat->games[vis[i].idx].has_available_update) {
                 float badge_op = card_opacity * smoothstepf(0.45f, 0.72f, vis[i].abs_rel);
                 if (badge_op > 0.01f) {
+                    side_has_upd_badge = true;
                     const float local_bx =  46.0f;
                     const float local_by = -132.0f;
                     float ca = cosf(ang_eff);
@@ -4790,6 +4998,24 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                     drawRgbaSpriteRotated(bb, bb_stride, W, H, upd_badge_spr,
                                           r->cart_upd_w, r->cart_upd_h,
                                           bx, by, ang_eff, sc_eff, badge_op);
+                }
+            }
+
+            /* Mini-pildora verde Nextendo ("● N") en esquina superior derecha del cartucho si hay jugadores activos */
+            if (cat->games[vis[i].idx].has_nextendo && cat->games[vis[i].idx].nextendo_players > 0) {
+                int bw = 0, bh = 0;
+                float bpw = 0.0f;
+                const uint32_t *nx_spr = getOrBuildCartNextendoBadge(r, cat->games[vis[i].idx].nextendo_players,
+                                                                     &bw, &bh, &bpw);
+                if (nx_spr && bw > 0 && bh > 0) {
+                    const float local_bx = 82.0f - bpw * 0.5f;
+                    const float local_by = side_has_upd_badge ? -100.0f : -114.0f;
+                    float ca = cosf(ang_eff);
+                    float sa = sinf(ang_eff);
+                    float bx = (cx + slide_x) + (local_bx * ca - local_by * sa) * sc_eff;
+                    float by = (cy + slide_y) + (local_bx * sa + local_by * ca) * sc_eff;
+                    drawRgbaSpriteRotated(bb, bb_stride, W, H, nx_spr, bw, bh,
+                                          bx, by, ang_eff, sc_eff, card_opacity);
                 }
             }
         }
@@ -4842,9 +5068,31 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
             if (draw_center) {
                 float cx, cy, ang, sc;
                 computeArcTransform(r, vis[center_vis_idx].rel, &cx, &cy, &ang, &sc);
-                drawCartridgeRotated(r, bb, bb_stride, W, H, cat->games[vis[center_vis_idx].idx].cart_sprite,
-                                     cx + slide_x, cy + descend_px + slide_y, ang + tilt_off, sc * sc_mul,
+                const VgcV2GameEntry *cg = &cat->games[vis[center_vis_idx].idx];
+                float c_ang = ang + tilt_off;
+                float c_sc  = sc * sc_mul;
+                float c_x   = cx + slide_x;
+                float c_y   = cy + descend_px + slide_y;
+                drawCartridgeRotated(r, bb, bb_stride, W, H, cg->cart_sprite,
+                                     c_x, c_y, c_ang, c_sc,
                                      false, cart_clip, card_opacity, pal.cart_shadow_rgb);
+
+                /* Mini-pildora verde Nextendo ("● N") en esquina superior derecha del cartucho central */
+                if (cg->has_nextendo && cg->nextendo_players > 0) {
+                    int bw = 0, bh = 0;
+                    float bpw = 0.0f;
+                    const uint32_t *nx_spr = getOrBuildCartNextendoBadge(r, cg->nextendo_players, &bw, &bh, &bpw);
+                    if (nx_spr && bw > 0 && bh > 0) {
+                        const float local_bx = 82.0f - bpw * 0.5f;
+                        const float local_by = -114.0f;
+                        float ca = cosf(c_ang);
+                        float sa = sinf(c_ang);
+                        float bx = c_x + (local_bx * ca - local_by * sa) * c_sc;
+                        float by = c_y + (local_bx * sa + local_by * ca) * c_sc;
+                        drawRgbaSpriteRotated(bb, bb_stride, W, H, nx_spr, bw, bh,
+                                              bx, by, c_ang, c_sc, card_opacity);
+                    }
+                }
             }
         }
 
@@ -4905,6 +5153,8 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                               (r->meta_cached_has_dlc != g->has_dlc) ||
                               (r->meta_cached_has_upd != g->has_available_update) ||
                               (r->meta_cached_inserted != show_ins) ||
+                              (r->meta_cached_has_nx != g->has_nextendo) ||
+                              (r->meta_cached_nx_players != g->nextendo_players) ||
                               (r->meta_cached_size != g_sz) ||
                               (fabsf(r->meta_cached_theme - theme_t) > 0.002f) ||
                               (strcmp(r->meta_cached_title, g->title_name) != 0) ||
@@ -4914,22 +5164,24 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 memset(r->meta_cache, 0, (size_t)r->meta_w * (size_t)r->meta_h * sizeof(uint32_t));
                 float local_cx = (float)W * 0.5f - (float)r->meta_x0;
                 drawTextTruncCentered(r->meta_cache, (uint32_t)r->meta_w, r->meta_w, r->meta_h, &g_font_title,
-                                      local_cx, 464.0f * S - (float)r->meta_y0,
+                                      local_cx, 442.0f * S - (float)r->meta_y0,
                                       g->title_name, 740.0f * S,
                                       pal.game_title, S, true);
                 drawSelectedGameMetaPills(r->meta_cache, (uint32_t)r->meta_w, r->meta_w, r->meta_h,
-                                          local_cx, 479.0f * S - (float)r->meta_y0,
+                                          local_cx, 456.0f * S - (float)r->meta_y0,
                                           S, 0.98f, g, show_ins, true, &pal);
                 computeTightAlphaBounds(r->meta_cache, r->meta_w, r->meta_h,
                                         &r->meta_used_x0, &r->meta_used_y0,
                                         &r->meta_used_x1, &r->meta_used_y1);
-                r->meta_cached_sel      = real_sel;
-                r->meta_cached_count    = count;
-                r->meta_cached_has_dlc  = g->has_dlc;
-                r->meta_cached_has_upd  = g->has_available_update;
-                r->meta_cached_inserted = show_ins;
-                r->meta_cached_size     = g_sz;
-                r->meta_cached_theme    = theme_t;
+                r->meta_cached_sel        = real_sel;
+                r->meta_cached_count      = count;
+                r->meta_cached_has_dlc    = g->has_dlc;
+                r->meta_cached_has_upd    = g->has_available_update;
+                r->meta_cached_inserted   = show_ins;
+                r->meta_cached_has_nx     = g->has_nextendo;
+                r->meta_cached_nx_players = g->nextendo_players;
+                r->meta_cached_size       = g_sz;
+                r->meta_cached_theme      = theme_t;
                 snprintf(r->meta_cached_title, sizeof(r->meta_cached_title), "%s", g->title_name);
                 snprintf(r->meta_cached_ver, sizeof(r->meta_cached_ver), "%s", ver_tag);
                 snprintf(r->meta_cached_latest_ver, sizeof(r->meta_cached_latest_ver), "%s", g->latest_version);
@@ -4975,7 +5227,7 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
             memset(r->clock_cache, 0, (size_t)r->clock_w * (size_t)r->clock_h * sizeof(uint32_t));
             drawDigitalClock7Seg(r->clock_cache, (uint32_t)r->clock_w, r->clock_w, r->clock_h,
                                  (float)W * 0.5f - (float)r->clock_x0,
-                                 524.0f * S - (float)r->clock_y0, S,
+                                 532.0f * S - (float)r->clock_y0, S,
                                  ui->clock_hour, ui->clock_min, ui->clock_sec, true, &pal);
             r->clock_cached_h     = ui->clock_hour;
             r->clock_cached_m     = ui->clock_min;

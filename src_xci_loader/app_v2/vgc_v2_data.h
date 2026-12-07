@@ -81,6 +81,8 @@ typedef struct {
     bool      has_installed_update; /* true si se detecto parche (Patch 0x81) instalado en SD/NAND */
     bool      has_available_update; /* true si versions_db.tsv indica una version mas reciente que la actual */
     bool      has_dlc;              /* true si existen DLC (AddOnContent 0x82) instalados */
+    bool      has_nextendo;         /* true si el juego figura en la lista de Nextendo */
+    int       nextendo_players;     /* Jugadores activos conectados en Nextendo (>= 0 cuando has_nextendo) */
     int       parse_error;
     uint32_t *cover_rgba;           /* 256x256 RGBA8888 (de Control NCA, cache VGCB o .jpg) */
     uint32_t *cart_sprite;          /* Sprite RGBA8888 pre-renderizado del cartucho fisico */

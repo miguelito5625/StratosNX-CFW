@@ -130,6 +130,21 @@ typedef struct {
     uint32_t upd_warn_pill_text;
     uint32_t upd_warn_pill_accent;
 
+    /* Pildora Nextendo (jugadores activos en linea / 0 jugadores) */
+    uint32_t nx_pill_shadow;
+    uint32_t nx_pill_glow;
+    uint32_t nx_pill_bg_top;
+    uint32_t nx_pill_bg_bot;
+    uint32_t nx_pill_border;
+    uint32_t nx_pill_dot;
+    uint32_t nx_pill_dot_glow;
+    uint32_t nx_pill_text;
+    uint32_t nx_idle_bg_top;
+    uint32_t nx_idle_bg_bot;
+    uint32_t nx_idle_border;
+    uint32_t nx_idle_dot;
+    uint32_t nx_idle_text;
+
     /* Banner toast flotante superior */
     uint32_t toast_bg_top;
     uint32_t toast_bg_bot;
@@ -217,7 +232,18 @@ typedef struct {
     int       cart_upd_w;
     int       cart_upd_h;
 
-    /* Cache dinamico del titulo + pildoras Update/DLC (solo se redibuja al cambiar seleccion o tema) */
+    /* Cache de mini-pildoras Nextendo ("● N") en esquina superior derecha de cartuchos activos */
+    struct {
+        int       count;
+        int       w;
+        int       h;
+        float     pill_w;
+        uint32_t *spr;
+    } cart_nx_badges[24];
+    int       cart_nx_badge_count;
+    int       cart_nx_badge_next;
+
+    /* Cache dinamico del titulo + pildoras Update/DLC/Tamano/Nextendo (solo se redibuja al cambiar seleccion, conteo o tema) */
     uint32_t *meta_cache;
     int       meta_w;
     int       meta_h;
@@ -232,6 +258,8 @@ typedef struct {
     bool      meta_cached_has_dlc;
     bool      meta_cached_has_upd;
     bool      meta_cached_inserted;
+    bool      meta_cached_has_nx;
+    int       meta_cached_nx_players;
     uint64_t  meta_cached_size;
     float     meta_cached_theme;
     char      meta_cached_title[256];

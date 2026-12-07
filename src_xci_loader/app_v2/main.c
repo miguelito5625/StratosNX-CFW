@@ -15,6 +15,7 @@
 #include "vgc_v2_audio.h"
 #include "vgc_v2_render.h"
 #include "vgc_v2_forwarder.h"
+#include "vgc_v2_nextendo.h"
 
 typedef enum {
     INTRO_CARTS_STAGGER = 0,
@@ -470,6 +471,10 @@ int main(int argc, char *argv[]) {
     /* Inicializar motor ligero de efectos de sonido (no bloqueante, fallo silencioso) */
     vgcV2AudioInit();
 
+    /* Inicializar cliente asincrono Nextendo (carga cache compartida en disco al instante) */
+    VgcV2NextendoClient nextendo;
+    vgcV2NextendoInit(&nextendo);
+
     /* Cargar preferencias persistentes (tema + ultima posicion) ANTES de renderizar el primer frame */
     VgcV2UserPrefs user_prefs;
     vgcV2LoadUserPrefs(&user_prefs);
@@ -494,6 +499,7 @@ int main(int argc, char *argv[]) {
     }
 
     vgcV2CatalogRescan(&catalog, false, onProgressUpdate, &rc);
+    vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
     vgcV2BakeAllCartridges(&catalog);
 
     ui.filter_mode    = VGC_V2_FILTER_ALL;
@@ -691,6 +697,9 @@ int main(int argc, char *argv[]) {
                 ui.mounted_path[0]  = '\0';
             }
             syncMountedSelectionFlags(&catalog, &ui);
+            if (raw_dt > 15.0f) {
+                vgcV2NextendoTriggerRefresh(&nextendo, ui.time_sec + 1.5f);
+            }
         }
 
         bool input_locked = (slot_phase != SLOT_ANIM_IDLE);
@@ -729,6 +738,7 @@ int main(int argc, char *argv[]) {
             int dummy_sel = 0;
             /* Actualizar catalogo y almacenamiento en silencio sin ventanas ni toasts propios de USB */
             if (vgcV2CatalogPollUsbHotplug(&catalog, &dummy_sel, NULL, NULL)) {
+                vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
                 vgcV2BakeAllCartridges(&catalog);
                 ui.usb_connected = vgcV2CanAccessUsb(&catalog);
                 if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
@@ -748,6 +758,15 @@ int main(int argc, char *argv[]) {
             sd_stat_acc = 0.0f;
             vgcV2RefreshStorageStats(&catalog);
             ui.usb_connected = vgcV2CanAccessUsb(&catalog);
+        }
+
+        /* Sondeo asincrono no bloqueante de jugadores conectados a Nextendo */
+        {
+            bool allow_nx_poll = !input_locked && !is_scrolling &&
+                                 !io_thread_active && !move_thread_active;
+            if (vgcV2NextendoUpdate(&nextendo, ui.time_sec, dt, allow_nx_poll)) {
+                vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
+            }
         }
 
         /* Drenar buffers de audio liberados (no bloqueante) */
@@ -927,6 +946,8 @@ int main(int argc, char *argv[]) {
             bool force_refresh = (kHeld & HidNpadButton_ZL) != 0;
             onProgressUpdate(force_refresh ? "Actualizando portadas..." : "Re-escaneando microSD y USB...", &rc);
             vgcV2CatalogRescan(&catalog, force_refresh, onProgressUpdate, &rc);
+            vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
+            vgcV2NextendoTriggerRefresh(&nextendo, ui.time_sec);
             vgcV2BakeAllCartridges(&catalog);
             ui.usb_connected = vgcV2CanAccessUsb(&catalog);
             if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
@@ -1488,6 +1509,7 @@ int main(int argc, char *argv[]) {
     }
     endTransferSystemLocks(&move_locks);
     finishAsyncIoThread(&io_thread, &io_thread_active);
+    vgcV2NextendoShutdown(&nextendo);
     vgcLog("[XCI-APP-V2] Cerrando StratosNX XCI Loader v2.");
 
     vgcV2AudioExit();
