@@ -498,7 +498,7 @@ static void render_footer(PvUiContext *ui) {
     draw_rect_fill(r, 0, PV_WIN_H - 52, PV_WIN_W, 52, COL_BAR);
     draw_rect_fill(r, 0, PV_WIN_H - 52, PV_WIN_W, 1, COL_BORDER);
 
-    const char *hints = "[A] Transferir    [Izq/Der] Cambiar Panel    [X] Re-escanear    [Y] Expulsar USB    [-] Filtro    [L/R] Otra USB    [+] Salir";
+    const char *hints = "[A] Mover app    [Izq/Der] Cambiar Panel    [X] Re-escanear    [Y] Expulsar USB    [-] Filtro    [L/R] Otra USB    [+] Salir";
     draw_text_centered(r, ui->font_sm, hints, PV_WIN_W / 2, PV_WIN_H - 35, COL_MUTED);
 }
 
@@ -556,13 +556,13 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
     checks[0].ok = val->usb_ready && val->dest_writable && !val->needs_package3_update;
     if (val->needs_package3_update) {
         snprintf(checks[0].line, sizeof(checks[0].line),
-                 "Requiere package3 actualizado (@SdRaw) para escribir USB -> SD");
+                 "Requiere package3 actualizado (@SdRaw) para mover USB -> SD");
     } else if (checks[0].ok) {
         snprintf(checks[0].line, sizeof(checks[0].line),
-                 "Almacenamiento destino listo y con permiso de escritura");
+                 "Origen y destino listos con permiso de lectura/escritura");
     } else {
         snprintf(checks[0].line, sizeof(checks[0].line),
-                 "Destino no disponible o en modo solo lectura");
+                 "Origen o destino no disponible / en modo solo lectura");
     }
 
     checks[1].ok = val->space_ok;
@@ -597,31 +597,30 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
         draw_text(r, ui->font_sm, val->warning_msg, mx + 38, cy + 19, COL_AMBER, mw - 76);
     } else {
         draw_text(r, ui->font_sm,
-                  "Modo Mover verifica 100% de los archivos en destino antes de borrar el origen.",
+                  "Se verificara el 100% de los archivos en destino antes de eliminar el origen (evita duplicados).",
                   mx + 26, cy + 18, COL_MUTED, mw - 52);
     }
 
     int by = my + mh - 74;
-    const char *btn_labels[3] = {
-        "Mover (Liberar espacio)",
-        "Solo Copiar (Respaldo)",
+    const char *btn_labels[2] = {
+        "Mover (Transferir y liberar origen)",
         "Cancelar"
     };
-    int bw[3] = { 255, 240, 165 };
-    int gap = 18;
-    int total_bw = bw[0] + bw[1] + bw[2] + gap * 2;
+    int bw[2] = { 340, 180 };
+    int gap = 24;
+    int total_bw = bw[0] + bw[1] + gap;
     int bx = mx + (mw - total_bw) / 2;
 
-    for (int i = 0; i < 3; i++) {
-        bool disabled = (!val->can_transfer && i < 2);
+    for (int i = 0; i < 2; i++) {
+        bool disabled = (!val->can_transfer && i == 0);
         bool sel_b = (ui->confirm_btn == i);
         SDL_Color bg = COL_DARK_BTN;
         SDL_Color bd = COL_BORDER;
         SDL_Color fg = disabled ? COL_DIM : COL_TEXT;
 
         if (!disabled && sel_b) {
-            bg = (i == 0) ? COL_EMERALD_DK : (i == 1 ? COL_CYAN_DARK : COL_CARD_SEL);
-            bd = (i == 0) ? COL_EMERALD : (i == 1 ? COL_CYAN : COL_TEXT);
+            bg = (i == 0) ? COL_EMERALD_DK : COL_CARD_SEL;
+            bd = (i == 0) ? COL_EMERALD : COL_TEXT;
         } else if (disabled && sel_b) {
             bd = COL_DIM;
         }

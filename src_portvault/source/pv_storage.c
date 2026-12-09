@@ -35,6 +35,8 @@ static bool            g_hsfs_inited = false;
 static const char *g_protected_names[] = {
     "portvault",
     "portvault nx",
+    "switchsweep",
+    "switchsweep nx",
     "hbmenu",
     "daybreak",
     "haze",

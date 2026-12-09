@@ -34,7 +34,7 @@ typedef struct {
     /* Modal state */
     PvModalType        modal;
     PvValidationReport validation;
-    int                confirm_btn; /* 0 = Move, 1 = Copy, 2 = Cancel */
+    int                confirm_btn; /* 0 = Move, 1 = Cancel */
     bool               result_is_error;
     char               result_title[128];
     char               result_body[384];

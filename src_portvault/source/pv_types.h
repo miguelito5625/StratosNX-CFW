@@ -6,7 +6,7 @@
 #include <switch.h>
 
 #define PV_APP_NAME        "PortVault NX"
-#define PV_APP_VERSION     "1.1.0"
+#define PV_APP_VERSION     "1.2.0"
 #define PV_APP_AUTHOR      "StratosNX CFW Team"
 
 #define PV_MAX_APPS        256

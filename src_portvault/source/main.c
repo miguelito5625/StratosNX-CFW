@@ -268,21 +268,18 @@ int main(int argc, char **argv) {
         } else if (ui->modal == PV_MODAL_CONFIRM) {
             if (kDown & HidNpadButton_B) {
                 ui->modal = PV_MODAL_NONE;
-            } else if (kDown & HidNpadButton_AnyLeft) {
-                ui->confirm_btn = (ui->confirm_btn + 2) % 3;
-            } else if (kDown & HidNpadButton_AnyRight) {
-                ui->confirm_btn = (ui->confirm_btn + 1) % 3;
+            } else if (kDown & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
+                ui->confirm_btn = (ui->confirm_btn == 0) ? 1 : 0;
             } else if (kDown & HidNpadButton_A) {
-                if (ui->confirm_btn == 2) {
+                if (ui->confirm_btn == 1) {
                     ui->modal = PV_MODAL_NONE;
                 } else if (ui->validation.can_transfer) {
                     const PvStoragePane *src_p = (ui->active_side == PV_SIDE_SD) ? sd_pane : usb_pane;
                     const PvStoragePane *dst_p = (ui->active_side == PV_SIDE_SD) ? usb_pane : sd_pane;
                     int sel = ui->sel_idx[ui->active_side];
                     if (sel >= 0 && sel < (int)src_p->app_count) {
-                        PvTransferMode mode = (ui->confirm_btn == 0) ? PV_TRANSFER_MOVE : PV_TRANSFER_COPY;
                         if (pv_transfer_start(transfer, &src_p->apps[sel], ui->active_side,
-                                              src_p, dst_p, mode, ui->validation.dest_exists)) {
+                                              src_p, dst_p, PV_TRANSFER_MOVE, ui->validation.dest_exists)) {
                             ui->modal = PV_MODAL_PROGRESS;
                         } else {
                             pv_ui_show_result(ui, true, "No se pudo iniciar",
@@ -336,7 +333,7 @@ int main(int argc, char **argv) {
                         const PvStoragePane *dst_pane = (ui->active_side == PV_SIDE_SD) ? usb_pane : sd_pane;
                         int sel = ui->sel_idx[ui->active_side];
                         pv_validate_transfer(&cur_pane->apps[sel], cur_pane, dst_pane, &ui->validation);
-                        ui->confirm_btn = ui->validation.can_transfer ? 0 : 2;
+                        ui->confirm_btn = ui->validation.can_transfer ? 0 : 1;
                         ui->modal = PV_MODAL_CONFIRM;
                     }
                 }
@@ -394,7 +391,7 @@ int main(int argc, char **argv) {
                                     if (ui->sel_idx[tapped_side] == idx) {
                                         const PvStoragePane *dp = (tapped_side == PV_SIDE_SD) ? usb_pane : sd_pane;
                                         pv_validate_transfer(&tp->apps[idx], tp, dp, &ui->validation);
-                                        ui->confirm_btn = ui->validation.can_transfer ? 0 : 2;
+                                        ui->confirm_btn = ui->validation.can_transfer ? 0 : 1;
                                         ui->modal = PV_MODAL_CONFIRM;
                                     } else {
                                         ui->sel_idx[tapped_side] = idx;

@@ -46,8 +46,9 @@ void pv_validate_transfer(const PvAppEntry *app,
     /* 1. Destination available */
     out->usb_ready = dst_pane->available && src_pane->available;
 
-    /* 2. Destination writable */
-    out->dest_writable = dst_pane->available && dst_pane->writable;
+    /* 2. Source & destination writable (Move requires deleting source after verifying destination) */
+    bool src_writable = src_pane->available && src_pane->writable;
+    out->dest_writable = dst_pane->available && dst_pane->writable && src_writable;
 
     /* 3. Protected app safety check */
     out->not_protected = !pv_is_protected_app(app->entry_name, app->display_name);
@@ -102,7 +103,15 @@ void pv_validate_transfer(const PvAppEntry *app,
         snprintf(out->blocking_reason, sizeof(out->blocking_reason),
                  "Actualiza atmosphere/package3 de StratosNX para transferir USB -> microSD.");
     } else if (!out->dest_writable) {
-        if (dst_pane->is_stratos_mitm && strcmp(dst_pane->fs_type_str, "NTFS") == 0) {
+        if (!src_writable) {
+            if (src_pane->is_stratos_mitm && strcmp(src_pane->fs_type_str, "NTFS") == 0) {
+                snprintf(out->blocking_reason, sizeof(out->blocking_reason),
+                         "El origen USB es NTFS (solo lectura): no se puede mover porque no permite borrar el origen.");
+            } else {
+                snprintf(out->blocking_reason, sizeof(out->blocking_reason),
+                         "El almacenamiento origen es solo lectura: no se puede mover.");
+            }
+        } else if (dst_pane->is_stratos_mitm && strcmp(dst_pane->fs_type_str, "NTFS") == 0) {
             snprintf(out->blocking_reason, sizeof(out->blocking_reason),
                      "La escritura en USB requiere formato exFAT (NTFS es solo lectura).");
         } else {
