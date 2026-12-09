@@ -43,7 +43,7 @@ void pv_validate_transfer(const PvAppEntry *app,
     out->available_bytes = dst_pane->free_bytes;
     out->max_file_bytes  = app->max_file_bytes;
 
-    /* 1. Destination available (USB mounted / SD ready) */
+    /* 1. Destination available */
     out->usb_ready = dst_pane->available && src_pane->available;
 
     /* 2. Destination writable */
@@ -52,35 +52,63 @@ void pv_validate_transfer(const PvAppEntry *app,
     /* 3. Protected app safety check */
     out->not_protected = !pv_is_protected_app(app->entry_name, app->display_name);
 
-    /* 4. Free space check (with 32 MiB safety margin) */
-    out->space_ok = dst_pane->available && (dst_pane->free_bytes >= out->required_bytes);
+    /* 4. Raw SD requirement check when copying USB -> SD on StratosNX overlay */
+    bool dst_is_sd = (strncmp(dst_pane->mount_root, "sdraw:", 6) == 0 ||
+                      strncmp(dst_pane->mount_root, "sdmc:", 5) == 0);
+    if (dst_is_sd && dst_pane->is_stratos_mitm && !dst_pane->raw_sd_active) {
+        out->needs_package3_update = true;
+    }
 
-    /* 5. FAT32 4 GiB per-file check */
+    /* 5. Free space check (with 32 MiB safety margin) */
+    out->space_ok = dst_pane->available &&
+                    (dst_pane->free_bytes >= out->required_bytes);
+
+    /* 6. FAT32 4 GiB per-file check */
     if (dst_pane->available && dst_pane->is_fat32 && app->max_file_bytes > PV_FAT32_MAX_FILE) {
         out->fat32_ok = false;
     } else {
         out->fat32_ok = true;
     }
 
-    /* 6. Conflict detection */
+    /* 7. Conflict detection (avoid false positives from USB overlay on sdmc:) */
     if (dst_pane->available) {
-        char dst_probe[PV_PATH_MAX];
-        snprintf(dst_probe, sizeof(dst_probe), "%s/switch/%s", dst_pane->mount_root, app->entry_name);
-        struct stat st;
-        if (stat(dst_probe, &st) == 0) {
-            out->dest_exists = true;
+        if (dst_is_sd && !dst_pane->raw_sd_active) {
+            out->dest_exists = app->exists_on_other;
+        } else {
+            char dst_probe[PV_PATH_MAX];
+            snprintf(dst_probe, sizeof(dst_probe), "%s/switch/%s", dst_pane->mount_root, app->entry_name);
+            struct stat st;
+            if (stat(dst_probe, &st) == 0) {
+                out->dest_exists = true;
+            }
+        }
+        if (out->dest_exists) {
             snprintf(out->warning_msg, sizeof(out->warning_msg),
-                     "Ya existe en destino (%s). Al continuar se sobrescribira.", dst_pane->mount_root);
+                     "Ya existe en destino (%s). Al continuar se sobrescribira.",
+                     dst_is_sd ? "microSD" : dst_pane->mount_root);
         }
     }
 
     /* Blocking reason priority */
     if (!out->usb_ready) {
+        if (dst_pane->has_fat32_rejected_usb) {
+            snprintf(out->blocking_reason, sizeof(out->blocking_reason),
+                     "USB en FAT32 no soportado en StratosNX. Formatea el USB en exFAT.");
+        } else {
+            snprintf(out->blocking_reason, sizeof(out->blocking_reason),
+                     "Conecta una unidad USB compatible (exFAT) antes de transferir.");
+        }
+    } else if (out->needs_package3_update) {
         snprintf(out->blocking_reason, sizeof(out->blocking_reason),
-                 "Conecta una unidad USB compatible antes de transferir.");
+                 "Actualiza atmosphere/package3 de StratosNX para transferir USB -> microSD.");
     } else if (!out->dest_writable) {
-        snprintf(out->blocking_reason, sizeof(out->blocking_reason),
-                 "El almacenamiento destino esta protegido contra escritura.");
+        if (dst_pane->is_stratos_mitm && strcmp(dst_pane->fs_type_str, "NTFS") == 0) {
+            snprintf(out->blocking_reason, sizeof(out->blocking_reason),
+                     "La escritura en USB requiere formato exFAT (NTFS es solo lectura).");
+        } else {
+            snprintf(out->blocking_reason, sizeof(out->blocking_reason),
+                     "El almacenamiento destino esta en modo solo lectura.");
+        }
     } else if (!out->not_protected) {
         snprintf(out->blocking_reason, sizeof(out->blocking_reason),
                  "App protegida del sistema/CFW: no se permite moverla.");
@@ -110,7 +138,7 @@ static bool pv_is_cancelled(PvTransferState *st) {
 static void pv_set_error(PvTransferState *st, const char *msg) {
     mutexLock(&st->lock);
     st->phase = PV_PHASE_ERROR;
-    snprintf(st->error_msg, sizeof(st->error_msg), "%s", msg);
+    snprintf(st->error_msg, sizeof(st->error_msg), "%.255s", msg);
     snprintf(st->status_msg, sizeof(st->status_msg), "Error en la transferencia");
     mutexUnlock(&st->lock);
 }
@@ -118,7 +146,7 @@ static void pv_set_error(PvTransferState *st, const char *msg) {
 static void pv_set_status(PvTransferState *st, PvTransferPhase phase, const char *msg) {
     mutexLock(&st->lock);
     st->phase = phase;
-    if (msg) snprintf(st->status_msg, sizeof(st->status_msg), "%s", msg);
+    if (msg) snprintf(st->status_msg, sizeof(st->status_msg), "%.255s", msg);
     mutexUnlock(&st->lock);
 }
 
@@ -133,7 +161,7 @@ static bool pv_ensure_dir(const char *path) {
 static bool pv_remove_recursive(const char *path, int depth) {
     if (depth > 20) return false;
     struct stat st;
-    if (stat(path, &st) != 0) return true; /* Already gone */
+    if (stat(path, &st) != 0) return true;
 
     if (!S_ISDIR(st.st_mode)) {
         return (unlink(path) == 0);
@@ -161,13 +189,13 @@ static bool pv_copy_single_file(PvTransferState *st, const char *src, const char
     const char *base = strrchr(src, '/');
     base = base ? (base + 1) : src;
     mutexLock(&st->lock);
-    snprintf(st->current_file, sizeof(st->current_file), "%s", base);
+    snprintf(st->current_file, sizeof(st->current_file), "%.255s", base);
     mutexUnlock(&st->lock);
 
     FILE *fin = fopen(src, "rb");
     if (!fin) {
         char err[256];
-        snprintf(err, sizeof(err), "No se pudo abrir origen: %s", base);
+        snprintf(err, sizeof(err), "No se pudo abrir origen: %.200s", base);
         pv_set_error(st, err);
         return false;
     }
@@ -176,7 +204,7 @@ static bool pv_copy_single_file(PvTransferState *st, const char *src, const char
     if (!fout) {
         fclose(fin);
         char err[256];
-        snprintf(err, sizeof(err), "No se pudo crear destino: %s", base);
+        snprintf(err, sizeof(err), "No se pudo crear destino: %.200s", base);
         pv_set_error(st, err);
         return false;
     }
@@ -198,7 +226,7 @@ static bool pv_copy_single_file(PvTransferState *st, const char *src, const char
             size_t w = fwrite(buf, 1, r, fout);
             if (w != r) {
                 char err[256];
-                snprintf(err, sizeof(err), "Error de escritura en %s (disco lleno o desconectado).", base);
+                snprintf(err, sizeof(err), "Error de escritura en %.180s (disco lleno o desconectado).", base);
                 pv_set_error(st, err);
                 ok = false;
                 break;
@@ -216,7 +244,7 @@ static bool pv_copy_single_file(PvTransferState *st, const char *src, const char
         if (r < buf_sz) {
             if (ferror(fin)) {
                 char err[256];
-                snprintf(err, sizeof(err), "Error de lectura en origen: %s", base);
+                snprintf(err, sizeof(err), "Error de lectura en origen: %.200s", base);
                 pv_set_error(st, err);
                 ok = false;
             }
@@ -337,7 +365,6 @@ static void pv_transfer_worker(void *arg) {
 
     pv_set_status(st, PV_PHASE_PREPARING, "Preparando destino...");
 
-    /* Ensure <dst_root>/switch directory exists */
     char dst_switch_dir[PV_PATH_MAX];
     const char *slash = strrchr(st->dst_path, '/');
     if (slash && (size_t)(slash - st->dst_path) < sizeof(dst_switch_dir)) {
@@ -397,7 +424,6 @@ static void pv_transfer_worker(void *arg) {
         return;
     }
 
-    /* Verification phase */
     pv_set_status(st, PV_PHASE_VERIFYING, "Verificando integridad de archivos...");
     u32 v_files = 0;
     u64 v_bytes = 0;
@@ -410,11 +436,18 @@ static void pv_transfer_worker(void *arg) {
         return;
     }
 
-    /* Delete source only if MOVE mode and verification passed 100% */
+    /* Clean stale CoW overlay folder if we just restored an app back onto physical microSD */
+    if (st->dst_side == PV_SIDE_SD && slash && slash[1] != '\0') {
+        char cow_path[PV_PATH_MAX];
+        const char *sd_root = pv_storage_has_raw_sd() ? "sdraw:" : "sdmc:";
+        snprintf(cow_path, sizeof(cow_path), "%s/atmosphere/vgc_usb_overlay/switch/%s", sd_root, slash + 1);
+        pv_remove_recursive(cow_path, 0);
+    }
+
     if (st->mode == PV_TRANSFER_MOVE) {
         pv_set_status(st, PV_PHASE_DELETING_SRC, "Verificado OK. Liberando espacio en origen...");
         if (!pv_remove_recursive(st->src_path, 0)) {
-            pv_set_error(st, "Copiado y verificado OK, pero no se pudieron borrar algunos archivos del origen.");
+            pv_set_error(st, "Copiado y verificado OK, pero no se pudo borrar el origen (revisa permisos o formato).");
             mutexLock(&st->lock);
             st->active = false;
             mutexUnlock(&st->lock);
@@ -458,7 +491,7 @@ bool pv_transfer_start(PvTransferState *state,
     state->speed_mbps         = 0.0;
     state->current_file[0]    = '\0';
     state->error_msg[0]       = '\0';
-    snprintf(state->app_name, sizeof(state->app_name), "%s", app->display_name);
+    snprintf(state->app_name, sizeof(state->app_name), "%.255s", app->display_name);
     snprintf(state->src_path, sizeof(state->src_path), "%s", app->full_path);
     snprintf(state->dst_path, sizeof(state->dst_path), "%s/switch/%s", dst_pane->mount_root, app->entry_name);
     snprintf(state->status_msg, sizeof(state->status_msg), "Iniciando transferencia...");

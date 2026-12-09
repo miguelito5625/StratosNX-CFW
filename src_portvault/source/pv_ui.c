@@ -1,6 +1,7 @@
 #include "pv_ui.h"
 #include "pv_storage.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -106,6 +107,40 @@ static void draw_pill(SDL_Renderer *r, TTF_Font *font, const char *text, int x, 
     draw_text(r, font, text, x + 10, y + (h - th) / 2, fg, 0);
 }
 
+/* Smooth animated 8-dot orbital spinner */
+static void draw_orbital_spinner(SDL_Renderer *r, int cx, int cy, int radius, SDL_Color base_col) {
+    u32 ticks = SDL_GetTicks();
+    double phase = (double)ticks * 0.0065;
+    for (int i = 0; i < 8; i++) {
+        double angle = phase + (double)i * (3.1415926535 * 2.0 / 8.0);
+        int dx = (int)(cos(angle) * radius);
+        int dy = (int)(sin(angle) * radius);
+        double fade = 0.22 + 0.78 * ((double)(i + 1) / 8.0);
+        int sz = (i >= 5) ? 9 : 6;
+        SDL_Color c = {
+            base_col.r,
+            base_col.g,
+            base_col.b,
+            (Uint8)(255.0 * fade)
+        };
+        draw_rect_fill(r, cx + dx - sz / 2, cy + dy - sz / 2, sz, sz, c);
+    }
+}
+
+/* Smooth animated bouncing indeterminate bar */
+static void draw_indeterminate_bar(SDL_Renderer *r, int x, int y, int w, int h, SDL_Color accent) {
+    draw_rect_fill(r, x, y, w, h, COL_CARD);
+    draw_rect_outline(r, x, y, w, h, COL_BORDER, 1);
+
+    u32 ticks = SDL_GetTicks();
+    double t = (double)(ticks % 1600u) / 1600.0;
+    /* Smooth ping-pong ease */
+    double pos = 0.5 - 0.5 * cos(t * 2.0 * 3.1415926535);
+    int seg_w = w / 3;
+    int seg_x = x + 2 + (int)((double)(w - seg_w - 4) * pos);
+    draw_rect_fill(r, seg_x, y + 2, seg_w, h - 4, accent);
+}
+
 static TTF_Font *open_shared_font(const PlFontData *f, int pt_size) {
     SDL_RWops *rw = SDL_RWFromConstMem(f->address, (int)f->size);
     if (!rw) return NULL;
@@ -192,40 +227,43 @@ void pv_ui_rebuild_icons(PvUiContext *ui, PvSide side, const PvStoragePane *pane
 }
 
 void pv_ui_show_toast(PvUiContext *ui, const char *msg, u32 duration_ms) {
-    snprintf(ui->toast_msg, sizeof(ui->toast_msg), "%s", msg);
+    snprintf(ui->toast_msg, sizeof(ui->toast_msg), "%.255s", msg);
     u64 freq = armGetSystemTickFreq();
     ui->toast_until_tick = armGetSystemTick() + (freq * duration_ms) / 1000ULL;
 }
 
 void pv_ui_show_result(PvUiContext *ui, bool is_error, const char *title, const char *body) {
     ui->result_is_error = is_error;
-    snprintf(ui->result_title, sizeof(ui->result_title), "%s", title ? title : "");
-    snprintf(ui->result_body, sizeof(ui->result_body), "%s", body ? body : "");
+    snprintf(ui->result_title, sizeof(ui->result_title), "%.127s", title ? title : "");
+    snprintf(ui->result_body, sizeof(ui->result_body), "%.383s", body ? body : "");
     ui->modal = PV_MODAL_RESULT;
 }
 
-static void render_header(PvUiContext *ui, const PvStoragePane *usb_pane, u32 usb_count) {
+static void render_header(PvUiContext *ui, const PvStoragePane *usb_pane, u32 usb_count, bool scanning) {
     SDL_Renderer *r = ui->renderer;
     draw_rect_fill(r, 0, 0, PV_WIN_W, 64, COL_BAR);
     draw_rect_fill(r, 0, 63, PV_WIN_W, 1, COL_BORDER);
 
-    /* Brand badge */
     draw_rect_fill(r, 20, 14, 6, 36, COL_CYAN);
     draw_text(r, ui->font_xl, PV_APP_NAME, 36, 12, COL_TEXT, 0);
     draw_text(r, ui->font_sm, "v" PV_APP_VERSION "  •  SD <-> USB", 38, 42, COL_MUTED, 0);
 
-    /* Active filter pill */
     char filter_txt[96];
     snprintf(filter_txt, sizeof(filter_txt), "Filtro [-]: %s", pv_filter_label(ui->filter_mode));
-    draw_pill(r, ui->font_sm, filter_txt, 290, 18, 28, COL_CARD, COL_CYAN_DARK, COL_CYAN);
+    draw_pill(r, ui->font_sm, filter_txt, 286, 18, 28, COL_CARD, COL_CYAN_DARK, COL_CYAN);
 
-    /* USB status pill on the right */
     char usb_txt[160];
     SDL_Color u_bg, u_bd, u_fg;
-    if (usb_pane->available) {
+    if (scanning && !ui->has_scanned_once) {
+        snprintf(usb_txt, sizeof(usb_txt), "Detectando almacenamientos...");
+        u_bg = COL_CYAN_DARK;
+        u_bd = COL_CYAN;
+        u_fg = COL_TEXT;
+    } else if (usb_pane->available) {
         if (usb_count > 1) {
-            snprintf(usb_txt, sizeof(usb_txt), "USB [%u/%u]: %s [%s]",
-                     ui->usb_idx + 1, usb_count, usb_pane->mount_root, usb_pane->fs_type_str);
+            snprintf(usb_txt, sizeof(usb_txt), "USB [%u/%u]: %s [%s]%s",
+                     ui->usb_idx + 1, usb_count, usb_pane->mount_root, usb_pane->fs_type_str,
+                     usb_pane->writable ? "" : " R/O");
         } else {
             snprintf(usb_txt, sizeof(usb_txt), "USB Conectado: %s [%s]%s",
                      usb_pane->mount_root, usb_pane->fs_type_str,
@@ -234,6 +272,11 @@ static void render_header(PvUiContext *ui, const PvStoragePane *usb_pane, u32 us
         u_bg = usb_pane->writable ? COL_EMERALD_DK : COL_AMBER_BG;
         u_bd = usb_pane->writable ? COL_EMERALD : COL_AMBER;
         u_fg = COL_TEXT;
+    } else if (usb_pane->has_fat32_rejected_usb) {
+        snprintf(usb_txt, sizeof(usb_txt), "USB FAT32 (usar exFAT)");
+        u_bg = COL_AMBER_BG;
+        u_bd = COL_AMBER;
+        u_fg = COL_AMBER;
     } else {
         snprintf(usb_txt, sizeof(usb_txt), "USB: No detectado");
         u_bg = COL_CARD;
@@ -244,7 +287,7 @@ static void render_header(PvUiContext *ui, const PvStoragePane *usb_pane, u32 us
     draw_pill(r, ui->font_sm, usb_txt, PV_WIN_W - 20 - uw, 18, 28, u_bg, u_bd, u_fg);
 }
 
-static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane, int x, int y, int w, int h) {
+static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane, int x, int y, int w, int h, bool initial_scanning) {
     SDL_Renderer *r = ui->renderer;
     bool active = (ui->active_side == side);
     SDL_Color accent = (side == PV_SIDE_SD) ? COL_CYAN : COL_EMERALD;
@@ -261,18 +304,29 @@ static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane,
     if (side == PV_SIDE_SD) {
         snprintf(title_buf, sizeof(title_buf), "microSD  (/switch)");
     } else if (pane->available) {
-        snprintf(title_buf, sizeof(title_buf), "USB  %s", pane->label);
+        snprintf(title_buf, sizeof(title_buf), "USB  %.96s", pane->label);
     } else {
         snprintf(title_buf, sizeof(title_buf), "Almacenamiento USB");
     }
     draw_text(r, ui->font_lg, title_buf, x + 16, y + 10, active ? accent : COL_TEXT, w - 150);
+
+    if (initial_scanning) {
+        draw_text(r, ui->font_sm, "Analizando almacenamiento y aplicaciones...", x + 16, y + 40, COL_MUTED, w - 32);
+        draw_indeterminate_bar(r, x + 16, y + 60, w - 32, 8, accent);
+
+        int cy = y + h / 2 - 20;
+        draw_orbital_spinner(r, x + w / 2, cy - 26, 22, accent);
+        draw_text_centered(r, ui->font_md,
+                           (side == PV_SIDE_SD) ? "Detectando microSD..." : "Detectando USB...",
+                           x + w / 2, cy + 18, COL_MUTED);
+        return;
+    }
 
     if (pane->available) {
         char count_buf[64];
         snprintf(count_buf, sizeof(count_buf), "%u app%s", pane->app_count, pane->app_count == 1 ? "" : "s");
         draw_text_right(r, ui->font_md, count_buf, x + w - 16, y + 12, COL_TEXT);
 
-        /* Free space bar */
         char free_s[32], tot_s[32], space_line[128];
         pv_format_bytes(pane->free_bytes, free_s, sizeof(free_s));
         pv_format_bytes(pane->total_bytes, tot_s, sizeof(tot_s));
@@ -290,16 +344,28 @@ static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane,
             SDL_Color bar_col = (pct > 0.90) ? COL_RED : (pct > 0.75 ? COL_AMBER : accent);
             draw_rect_fill(r, bar_x, bar_y, fill_w, bar_h, bar_col);
         }
+    } else if (pane->has_fat32_rejected_usb) {
+        draw_text(r, ui->font_sm, "Unidad FAT32 detectada (requiere exFAT o NTFS).", x + 16, y + 40, COL_AMBER, w - 32);
     } else {
-        draw_text(r, ui->font_sm, "Esperando unidad USB (FAT32 / exFAT)...", x + 16, y + 40, COL_DIM, w - 32);
+        draw_text(r, ui->font_sm, "Esperando unidad USB (exFAT / NTFS)...", x + 16, y + 40, COL_DIM, w - 32);
     }
 
     /* Empty states */
     if (!pane->available) {
-        int cy = y + h / 2 - 40;
-        draw_text_centered(r, ui->font_lg, "Sin unidad USB conectada", x + w / 2, cy, COL_MUTED);
-        draw_text_centered(r, ui->font_sm, "Conecta un pendrive o disco USB al dock o por OTG.", x + w / 2, cy + 36, COL_DIM);
-        draw_text_centered(r, ui->font_sm, "Se montara automaticamente con libusbhsfs.", x + w / 2, cy + 60, COL_DIM);
+        int cy = y + h / 2 - 48;
+        if (pane->has_fat32_rejected_usb) {
+            draw_text_centered(r, ui->font_lg, "USB en FAT32 no compatible", x + w / 2, cy, COL_AMBER);
+            draw_text_centered(r, ui->font_sm, "StratosNX CFW requiere exFAT (lectura/escritura) o NTFS (lectura).", x + w / 2, cy + 36, COL_MUTED);
+            if (pane->fat32_usb_name[0]) {
+                char dn[128];
+                snprintf(dn, sizeof(dn), "Dispositivo: %.96s", pane->fat32_usb_name);
+                draw_text_centered(r, ui->font_sm, dn, x + w / 2, cy + 62, COL_DIM);
+            }
+        } else {
+            draw_text_centered(r, ui->font_lg, "Sin unidad USB conectada", x + w / 2, cy, COL_MUTED);
+            draw_text_centered(r, ui->font_sm, "Conecta un pendrive o disco USB (exFAT / NTFS) al dock o por OTG.", x + w / 2, cy + 36, COL_DIM);
+            draw_text_centered(r, ui->font_sm, "Se detectara automaticamente al conectarlo.", x + w / 2, cy + 60, COL_DIM);
+        }
         return;
     }
 
@@ -340,7 +406,6 @@ static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane,
             draw_rect_outline(r, rx, ry, rw, row_h, COL_BORDER, 1);
         }
 
-        /* Icon thumbnail 50x50 */
         int ix = rx + 12;
         int iy = ry + 7;
         int idim = 50;
@@ -354,30 +419,26 @@ static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane,
             draw_text_centered(r, ui->font_sm, "NRO", ix + idim / 2, iy + 16, COL_TEXT);
         }
 
-        /* Title + version */
         int tx = ix + idim + 12;
         int max_title_w = rw - (tx - rx) - 125;
         draw_text(r, ui->font_md, app->display_name, tx, ry + 8, COL_TEXT, max_title_w);
 
-        /* Subtitle */
         char sub[256];
         if (app->is_directory) {
-            snprintf(sub, sizeof(sub), "/switch/%s  •  %u arch.%s%s",
+            snprintf(sub, sizeof(sub), "/switch/%.140s  •  %u arch.%s%s",
                      app->entry_name, app->file_count,
                      app->version[0] ? "  •  v" : "", app->version);
         } else {
-            snprintf(sub, sizeof(sub), "/switch/%s  •  NRO unico%s%s",
+            snprintf(sub, sizeof(sub), "/switch/%.140s  •  NRO unico%s%s",
                      app->entry_name,
                      app->version[0] ? "  •  v" : "", app->version);
         }
         draw_text(r, ui->font_sm, sub, tx, ry + 34, COL_MUTED, max_title_w + 15);
 
-        /* Size badge on right */
         char sz_s[32];
         pv_format_bytes(app->total_bytes, sz_s, sizeof(sz_s));
         draw_text_right(r, ui->font_md, sz_s, rx + rw - 14, ry + 10, is_sel ? accent : COL_TEXT);
 
-        /* Status badge below size */
         if (app->exists_on_other) {
             draw_text_right(r, ui->font_sm, "En ambos", rx + rw - 14, ry + 36, COL_AMBER);
         } else {
@@ -386,7 +447,6 @@ static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane,
         }
     }
 
-    /* Scrollbar indicator if more than visible */
     if (pane->app_count > PV_VISIBLE_ROWS) {
         int sb_x = x + w - 7;
         int sb_y = list_y;
@@ -398,6 +458,39 @@ static void render_pane(PvUiContext *ui, PvSide side, const PvStoragePane *pane,
         int thumb_y = sb_y + ((sb_h - thumb_h) * scroll) / (max_scroll > 0 ? max_scroll : 1);
         draw_rect_fill(r, sb_x, thumb_y, 4, thumb_h, accent);
     }
+}
+
+static void render_scanning_banner(PvUiContext *ui, PvScanStatus *scan_status) {
+    SDL_Renderer *r = ui->renderer;
+    char stage[128], item[128];
+    u32 count = 0;
+
+    mutexLock(&scan_status->lock);
+    snprintf(stage, sizeof(stage), "%.127s", scan_status->stage_label);
+    snprintf(item, sizeof(item), "%.127s", scan_status->current_item);
+    count = scan_status->scanned_entries;
+    mutexUnlock(&scan_status->lock);
+
+    /* Sleek floating glass card centered over the UI without hiding it */
+    int bw = 560, bh = 136;
+    int bx = (PV_WIN_W - bw) / 2;
+    int by = (PV_WIN_H - bh) / 2;
+
+    draw_rect_fill(r, bx, by, bw, bh, (SDL_Color){ 12, 22, 40, 240 });
+    draw_rect_outline(r, bx, by, bw, bh, COL_CYAN, 2);
+
+    draw_orbital_spinner(r, bx + 48, by + 56, 18, COL_CYAN);
+    draw_text(r, ui->font_lg, stage[0] ? stage : "Detectando almacenamientos...", bx + 88, by + 22, COL_TEXT, bw - 108);
+
+    char sub[192];
+    if (item[0]) {
+        snprintf(sub, sizeof(sub), "%.100s   (%u analizadas)", item, count);
+    } else {
+        snprintf(sub, sizeof(sub), "Comprobando microSD y unidades USB conectadas...");
+    }
+    draw_text(r, ui->font_sm, sub, bx + 88, by + 56, COL_MUTED, bw - 108);
+
+    draw_indeterminate_bar(r, bx + 24, by + 98, bw - 48, 12, COL_CYAN);
 }
 
 static void render_footer(PvUiContext *ui) {
@@ -419,7 +512,6 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
     const PvValidationReport *val = &ui->validation;
     SDL_Texture *icon = (ui->active_side == PV_SIDE_SD) ? ui->sd_icons[sel] : ui->usb_icons[sel];
 
-    /* Dim backdrop */
     draw_rect_fill(r, 0, 0, PV_WIN_W, PV_WIN_H, (SDL_Color){ 5, 10, 20, 210 });
 
     int mw = 780, mh = 470;
@@ -428,7 +520,6 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
     draw_rect_fill(r, mx, my, mw, mh, COL_PANEL);
     draw_rect_outline(r, mx, my, mw, mh, val->can_transfer ? COL_CYAN : COL_RED, 2);
 
-    /* Modal header */
     draw_rect_fill(r, mx + 2, my + 2, mw - 4, 92, COL_BAR);
     draw_rect_fill(r, mx + 2, my + 94, mw - 4, 1, COL_BORDER);
 
@@ -444,13 +535,14 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
     draw_text(r, ui->font_lg, app->display_name, mx + 100, my + 14, COL_TEXT, mw - 120);
     char dir_line[256], sz_s[32];
     pv_format_bytes(app->total_bytes, sz_s, sizeof(sz_s));
+    const char *src_lbl = (ui->active_side == PV_SIDE_SD) ? "microSD" : src_pane->mount_root;
+    const char *dst_lbl = (ui->active_side == PV_SIDE_SD)
+        ? (dst_pane->available ? dst_pane->mount_root : "USB (no conectado)")
+        : "microSD";
     snprintf(dir_line, sizeof(dir_line), "%s  -->  %s   |   %s  (%u archivos)",
-             src_pane->mount_root,
-             dst_pane->available ? dst_pane->mount_root : "USB (no conectado)",
-             sz_s, app->file_count);
+             src_lbl, dst_lbl, sz_s, app->file_count);
     draw_text(r, ui->font_md, dir_line, mx + 100, my + 48, COL_CYAN, mw - 120);
 
-    /* Validation Checklist */
     int cy = my + 112;
     draw_text(r, ui->font_md, "Validaciones previas a la transferencia:", mx + 24, cy, COL_MUTED, 0);
     cy += 34;
@@ -461,10 +553,17 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
     pv_format_bytes(val->required_bytes, need_s, sizeof(need_s));
     pv_format_bytes(val->max_file_bytes, maxf_s, sizeof(maxf_s));
 
-    checks[0].ok = val->usb_ready && val->dest_writable;
-    snprintf(checks[0].line, sizeof(checks[0].line),
-             checks[0].ok ? "Almacenamiento destino listo y con permiso de escritura"
-                          : "Destino no disponible o protegido contra escritura");
+    checks[0].ok = val->usb_ready && val->dest_writable && !val->needs_package3_update;
+    if (val->needs_package3_update) {
+        snprintf(checks[0].line, sizeof(checks[0].line),
+                 "Requiere package3 actualizado (@SdRaw) para escribir USB -> SD");
+    } else if (checks[0].ok) {
+        snprintf(checks[0].line, sizeof(checks[0].line),
+                 "Almacenamiento destino listo y con permiso de escritura");
+    } else {
+        snprintf(checks[0].line, sizeof(checks[0].line),
+                 "Destino no disponible o en modo solo lectura");
+    }
 
     checks[1].ok = val->space_ok;
     snprintf(checks[1].line, sizeof(checks[1].line),
@@ -488,7 +587,6 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
         cy += 42;
     }
 
-    /* Warning or Error banner */
     if (!val->can_transfer) {
         draw_rect_fill(r, mx + 24, cy + 6, mw - 48, 44, COL_RED_BG);
         draw_rect_outline(r, mx + 24, cy + 6, mw - 48, 44, COL_RED, 1);
@@ -503,7 +601,6 @@ static void render_confirm_modal(PvUiContext *ui, const PvStoragePane *sd_pane, 
                   mx + 26, cy + 18, COL_MUTED, mw - 52);
     }
 
-    /* Action buttons */
     int by = my + mh - 74;
     const char *btn_labels[3] = {
         "Mover (Liberar espacio)",
@@ -540,7 +637,6 @@ static void render_progress_modal(PvUiContext *ui, PvTransferState *transfer) {
     SDL_Renderer *r = ui->renderer;
     draw_rect_fill(r, 0, 0, PV_WIN_W, PV_WIN_H, (SDL_Color){ 5, 10, 20, 220 });
 
-    /* Snapshot transfer state safely */
     PvTransferState snap;
     mutexLock(&transfer->lock);
     snap = *transfer;
@@ -554,12 +650,11 @@ static void render_progress_modal(PvUiContext *ui, PvTransferState *transfer) {
     draw_rect_outline(r, mx, my, mw, mh, COL_CYAN, 2);
 
     char title[300];
-    snprintf(title, sizeof(title), "%s: %s",
+    snprintf(title, sizeof(title), "%s: %.240s",
              (snap.mode == PV_TRANSFER_MOVE) ? "Moviendo app" : "Copiando app", snap.app_name);
     draw_text(r, ui->font_lg, title, mx + 26, my + 22, COL_TEXT, mw - 52);
     draw_text(r, ui->font_md, snap.status_msg, mx + 26, my + 58, COL_CYAN, mw - 52);
 
-    /* Progress bar */
     double pct = 0.0;
     if (snap.total_bytes > 0) {
         pct = (double)snap.bytes_copied / (double)snap.total_bytes;
@@ -575,7 +670,6 @@ static void render_progress_modal(PvUiContext *ui, PvTransferState *transfer) {
     snprintf(pct_s, sizeof(pct_s), "%.1f%%", pct * 100.0);
     draw_text_centered(r, ui->font_md, pct_s, mx + mw / 2, bar_y + 3, COL_TEXT);
 
-    /* Stats */
     char cop_s[32], tot_s[32], stats[192];
     pv_format_bytes(snap.bytes_copied, cop_s, sizeof(cop_s));
     pv_format_bytes(snap.total_bytes, tot_s, sizeof(tot_s));
@@ -583,12 +677,10 @@ static void render_progress_modal(PvUiContext *ui, PvTransferState *transfer) {
              cop_s, tot_s, snap.speed_mbps, snap.files_copied, snap.total_files);
     draw_text(r, ui->font_md, stats, mx + 26, my + 150, COL_TEXT, mw - 52);
 
-    /* Current file */
     char cur[300];
-    snprintf(cur, sizeof(cur), "Archivo actual: %s", snap.current_file[0] ? snap.current_file : "...");
+    snprintf(cur, sizeof(cur), "Archivo actual: %.240s", snap.current_file[0] ? snap.current_file : "...");
     draw_text(r, ui->font_sm, cur, mx + 26, my + 188, COL_MUTED, mw - 52);
 
-    /* Cancel hint */
     draw_rect_fill(r, mx + 26, my + mh - 68, mw - 52, 42, COL_BAR);
     draw_rect_outline(r, mx + 26, my + mh - 68, mw - 52, 42, COL_BORDER, 1);
     draw_text_centered(r, ui->font_sm,
@@ -623,18 +715,25 @@ void pv_ui_render(PvUiContext *ui,
                   const PvStoragePane *sd_pane,
                   const PvStoragePane *usb_pane,
                   u32 usb_count,
+                  PvScanStatus *scan_status,
                   PvTransferState *transfer) {
     SDL_Renderer *r = ui->renderer;
     set_color(r, COL_BG);
     SDL_RenderClear(r);
 
-    render_header(ui, usb_pane, usb_count);
+    bool scanning = false;
+    if (scan_status) {
+        mutexLock(&scan_status->lock);
+        scanning = scan_status->active;
+        mutexUnlock(&scan_status->lock);
+    }
 
-    /* Dual panes */
-    render_pane(ui, PV_SIDE_SD,  sd_pane,   20, 78, 604, 576);
-    render_pane(ui, PV_SIDE_USB, usb_pane, 656, 78, 604, 576);
+    render_header(ui, usb_pane, usb_count, scanning);
 
-    /* Center transfer direction chevron */
+    bool init_scan = (scanning && !ui->has_scanned_once);
+    render_pane(ui, PV_SIDE_SD,  sd_pane,   20, 78, 604, 576, init_scan);
+    render_pane(ui, PV_SIDE_USB, usb_pane, 656, 78, 604, 576, init_scan);
+
     draw_text_centered(r, ui->font_lg,
                        (ui->active_side == PV_SIDE_SD) ? ">" : "<",
                        PV_WIN_W / 2, 348,
@@ -642,7 +741,10 @@ void pv_ui_render(PvUiContext *ui,
 
     render_footer(ui);
 
-    /* Active toast notification */
+    if (scanning && ui->modal == PV_MODAL_NONE) {
+        render_scanning_banner(ui, scan_status);
+    }
+
     if (ui->toast_msg[0] && armGetSystemTick() < ui->toast_until_tick) {
         int tw = measure_text_w(ui->font_md, ui->toast_msg) + 44;
         int tx = (PV_WIN_W - tw) / 2;
@@ -652,7 +754,6 @@ void pv_ui_render(PvUiContext *ui,
         draw_text_centered(r, ui->font_md, ui->toast_msg, PV_WIN_W / 2, ty + 9, COL_TEXT);
     }
 
-    /* Modals */
     if (ui->modal == PV_MODAL_CONFIRM) {
         render_confirm_modal(ui, sd_pane, usb_pane);
     } else if (ui->modal == PV_MODAL_PROGRESS) {

@@ -29,6 +29,7 @@ typedef struct {
     int          scroll_idx[2];
     PvFilterMode filter_mode;
     u32          usb_idx;
+    bool         has_scanned_once;
 
     /* Modal state */
     PvModalType        modal;
@@ -52,4 +53,5 @@ void pv_ui_render(PvUiContext *ui,
                   const PvStoragePane *sd_pane,
                   const PvStoragePane *usb_pane,
                   u32 usb_count,
+                  PvScanStatus *scan_status,
                   PvTransferState *transfer);

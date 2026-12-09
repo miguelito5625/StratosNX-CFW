@@ -4,10 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <switch.h>
-#include <usbhsfs.h>
 
 #define PV_APP_NAME        "PortVault NX"
-#define PV_APP_VERSION     "1.0.0"
+#define PV_APP_VERSION     "1.1.0"
 #define PV_APP_AUTHOR      "StratosNX CFW Team"
 
 #define PV_MAX_APPS        256
@@ -55,7 +54,7 @@ typedef struct {
     char author[128];                 /* NACP author */
     char version[32];                 /* NACP version */
     char entry_name[PV_NAME_MAX];     /* Folder name or filename under /switch/ */
-    char full_path[PV_PATH_MAX];      /* e.g. "sdmc:/switch/sm64" or "ums0:/switch/port.nro" */
+    char full_path[PV_PATH_MAX];      /* e.g. "sdraw:/switch/sm64" or "usb0:/switch/clx" */
     char nro_path[PV_PATH_MAX];       /* Primary .nro path inside folder or self */
     bool is_directory;                /* true = folder in /switch/, false = standalone .nro */
     u64  total_bytes;                 /* Total recursive size in bytes */
@@ -70,9 +69,13 @@ typedef struct {
     bool available;
     bool writable;
     bool is_fat32;
-    char mount_root[64];   /* e.g. "sdmc:" or "ums0:" */
+    bool is_stratos_mitm;  /* true when backed by StratosNX fs.mitm */
+    bool raw_sd_active;    /* true when SD uses @SdRaw:/ (zero overlay bleed) */
+    bool has_fat32_rejected_usb;
+    char fat32_usb_name[64];
+    char mount_root[64];   /* e.g. "sdraw:", "sdmc:", "usb0:", or "ums0:" */
     char label[128];       /* Friendly label */
-    char fs_type_str[16];  /* "FAT32", "exFAT", etc. */
+    char fs_type_str[16];  /* "SDMC", "exFAT", "NTFS", "FAT32", etc. */
     u64  total_bytes;
     u64  free_bytes;
     u32  hidden_small_count;     /* Apps hidden because < threshold */
@@ -89,12 +92,22 @@ typedef struct {
     bool fat32_ok;
     bool not_protected;
     bool dest_exists;
+    bool needs_package3_update;
     u64  required_bytes;
     u64  available_bytes;
     u64  max_file_bytes;
     char blocking_reason[256];
     char warning_msg[256];
 } PvValidationReport;
+
+typedef struct {
+    Mutex lock;
+    bool active;
+    bool completed;
+    u32  scanned_entries;
+    char stage_label[128];    /* e.g. "Detectando almacenamientos..." / "Escaneando microSD..." */
+    char current_item[128];   /* Current folder/file being inspected */
+} PvScanStatus;
 
 typedef struct {
     Mutex lock;
