@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <unistd.h>
@@ -2050,6 +2051,76 @@ static bool waitForHorizonMountComplete(const char *expected_path, uint32_t expe
     }
     return mount_ready;
 }
+
+static bool containsAsciiCaseInsensitive(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !needle[0]) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t j = 0;
+        while (j < nlen && p[j] &&
+               tolower((unsigned char)p[j]) == tolower((unsigned char)needle[j])) {
+            j++;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+/* Identifica de forma precisa el XCI de Mario Kart 8 Deluxe v3.0.3 (CTGPDX) sin afectar otros juegos ni v4.0.1 */
+static bool isMk8d303CtgpdxXci(const VgcV2GameEntry *game, uint64_t base_tid) {
+    if (!game || base_tid != 0x0100152000022000ULL) return false;
+
+    const char *eff_ver = (game->update_version[0]) ? game->update_version
+                        : ((game->version[0]) ? game->version : "");
+    if (eff_ver[0] && compareVersionTags(eff_ver, "v3.0.3") == 0) {
+        return true;
+    }
+    if (containsAsciiCaseInsensitive(game->path, "ctgpdx") ||
+        containsAsciiCaseInsensitive(game->path, "v1245184") ||
+        containsAsciiCaseInsensitive(game->filename, "ctgpdx") ||
+        containsAsciiCaseInsensitive(game->filename, "v1245184")) {
+        return true;
+    }
+    return false;
+}
+
+/* Resetea la Required Launch Version via servicio AVM (equivalente a "Reset required version" de DBI/Sphaira) */
+static void resetRequiredVersionForMk8d303(uint64_t base_tid) {
+    Result avm_rc = avmInitialize();
+    if (R_FAILED(avm_rc)) {
+        vgcLog("[XCI-APP-V2][AVM][WARN] avmInitialize fallo (rc=0x%08X) para tid=0x%016llX",
+               (unsigned)avm_rc, (unsigned long long)base_tid);
+        return;
+    }
+
+    u32 prev_req = 0;
+    Result get_rc  = avmGetLaunchRequiredVersion(base_tid, &prev_req);
+    Result push_rc = avmPushLaunchVersion(base_tid, 0);
+    u32 after_req = 0;
+    Result chk_rc  = avmGetLaunchRequiredVersion(base_tid, &after_req);
+    avmExit();
+
+    vgcLog("[XCI-APP-V2][AVM] Reset required version MK8D 3.0.3 tid=0x%016llX prev=%u(0x%X) push_rc=0x%X after=%u(0x%X)",
+           (unsigned long long)base_tid, (unsigned)prev_req, (unsigned)get_rc,
+           (unsigned)push_rc, (unsigned)after_req, (unsigned)chk_rc);
+}
+
+/* Invalida la cache de icono/control de ns para refrescar caratula al alternar entre MK8D 4.0.1 y CTGPDX 3.0.3 */
+static void invalidateNsControlCacheForTitle(uint64_t base_tid) {
+    if (!hosversionAtLeast(3, 0, 0)) return;
+    if (R_FAILED(nsInitialize())) return;
+    Service appman;
+    memset(&appman, 0, sizeof(appman));
+    Result rc = nsGetApplicationManagerInterface(&appman);
+    if (R_SUCCEEDED(rc)) {
+        u64 tid = base_tid;
+        Result inv_rc = serviceDispatchIn(&appman, 404, tid);
+        serviceClose(&appman);
+        vgcLog("[XCI-APP-V2][NS] InvalidateApplicationControlCache(tid=0x%016llX) -> rc=0x%X",
+               (unsigned long long)base_tid, (unsigned)inv_rc);
+    }
+    nsExit();
+}
 #endif
 
 bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2ProgressCb cb, void *userdata) {
@@ -2206,6 +2277,15 @@ bool vgcV2MountGame(VgcV2Catalog *cat, const VgcV2GameEntry *game, VgcV2Progress
         expected_tid = st.title_id & ~0xFFFULL;
     }
     waitForHorizonMountComplete(path, active_handle, expected_tid);
+
+    /* Al montar MK8D v3.0.3 (CTGPDX), resetear Required Version en AVM para evitar aviso de actualizacion tras jugar v4.0.1 */
+    if (isMk8d303CtgpdxXci(game, expected_tid)) {
+        resetRequiredVersionForMk8d303(expected_tid);
+    }
+    /* Al alternar entre versiones de MK8D (4.0.1 <-> CTGPDX 3.0.3), refrescar cache de caratula en el Menu Home */
+    if (expected_tid == 0x0100152000022000ULL) {
+        invalidateNsControlCacheForTitle(expected_tid);
+    }
 #endif
 
     setStatus(cat, "Cartucho montado. Volviendo al Menu Home...", false);
