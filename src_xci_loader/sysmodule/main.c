@@ -120,8 +120,36 @@ static uint32_t g_osd_q_head  = 0;
 static uint32_t g_osd_q_tail  = 0;
 static uint32_t g_osd_q_count = 0;
 
+static bool vgcOsdIsUsbStyle(OsdNotifyStyle style) {
+    return (style == OSD_STYLE_USB_OK ||
+            style == OSD_STYLE_USB_ERROR ||
+            style == OSD_STYLE_USB_EJECT);
+}
+
+static void vgcOsdPurgeUsbQueued(void) {
+    if (g_osd_q_count == 0) return;
+    OsdNotification kept[OSD_QUEUE_CAP];
+    uint32_t kept_cnt = 0;
+    for (uint32_t i = 0; i < g_osd_q_count; i++) {
+        uint32_t idx = (g_osd_q_head + i) % OSD_QUEUE_CAP;
+        if (!vgcOsdIsUsbStyle(g_osd_queue[idx].style)) {
+            kept[kept_cnt++] = g_osd_queue[idx];
+        }
+    }
+    g_osd_q_head  = 0;
+    g_osd_q_tail  = kept_cnt % OSD_QUEUE_CAP;
+    g_osd_q_count = kept_cnt;
+    for (uint32_t i = 0; i < kept_cnt; i++) {
+        g_osd_queue[i] = kept[i];
+    }
+}
+
 static void vgcOsdEnqueue(const OsdNotification *n) {
     if (!n) return;
+    if (vgcOsdIsUsbStyle(n->style)) {
+        /* Jamas acumular multiples notificaciones USB en cola: conservar solo el estado mas reciente */
+        vgcOsdPurgeUsbQueued();
+    }
     if (g_osd_q_count >= OSD_QUEUE_CAP) {
         /* Descartar el mas antiguo para priorizar los eventos recientes */
         g_osd_q_head = (g_osd_q_head + 1u) % OSD_QUEUE_CAP;
@@ -156,17 +184,162 @@ static void vgcOsdEnqueueSimple(OsdNotifyStyle style, const char *title, const c
     vgcOsdEnqueue(&n);
 }
 
-/* ---------------- Seguimiento interno anti-duplicados de dispositivos USB ---------------- */
-#define USB_TRACK_CAP 8
+/* ---------------- Monitor PSC (reposo / despertar silencioso) + Anti-spam USB ---------------- */
+static PscPmModule g_sys_psc_mod;
+static Thread      g_sys_psc_thread;
+static u8          g_sys_psc_stack[0x2000] __attribute__((aligned(0x1000)));
+static bool        g_sys_psc_ready         = false;
+static volatile int g_sys_full_awake       = 1;
+static volatile u32 g_sys_psc_state        = PscPmState_Awake;
+static volatile u64 g_sys_last_wake_tick   = 0;
+static volatile int g_sys_need_usb_cleanup = 0;
+
+static bool vgcIsConsoleFullAwake(void) {
+    return __atomic_load_n(&g_sys_full_awake, __ATOMIC_ACQUIRE) != 0;
+}
+
+static void vgcPscThreadFunc(void *arg) {
+    (void)arg;
+    while (1) {
+        if (R_SUCCEEDED(eventWait(&g_sys_psc_mod.event, UINT64_MAX))) {
+            PscPmState st = PscPmState_Awake;
+            u32 flags = 0;
+            if (R_SUCCEEDED(pscPmModuleGetRequest(&g_sys_psc_mod, &st, &flags))) {
+                int was_awake = __atomic_load_n(&g_sys_full_awake, __ATOMIC_ACQUIRE);
+                int now_awake = (st == PscPmState_Awake) ? 1 : 0;
+                __atomic_store_n(&g_sys_psc_state, (u32)st, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_sys_full_awake, now_awake, __ATOMIC_RELEASE);
+                if (!now_awake) {
+                    __atomic_store_n(&g_sys_need_usb_cleanup, 1, __ATOMIC_RELEASE);
+                } else if (!was_awake) {
+                    __atomic_store_n(&g_sys_last_wake_tick, armGetSystemTick(), __ATOMIC_RELEASE);
+                }
+                /* Confirmar de inmediato a PSC sin I/O ni bloqueos */
+                (void)pscPmModuleAcknowledge(&g_sys_psc_mod, st);
+            }
+        }
+    }
+}
+
+static void vgcStartPscMonitor(void) {
+    if (g_sys_psc_ready) return;
+    Result rc = pscmInitialize();
+    if (R_FAILED(rc)) {
+        vgcLog("[SYSMODULE][PSC][WARN] pscmInitialize fallo rc=0x%08X", (unsigned)rc);
+        return;
+    }
+    const u32 deps[1] = { (u32)PscPmModuleId_Usb };
+    rc = pscmGetPmModule(&g_sys_psc_mod, (PscPmModuleId)0x562, deps, 1, true);
+    if (R_FAILED(rc)) {
+        vgcLog("[SYSMODULE][PSC][WARN] pscmGetPmModule(0x562) fallo rc=0x%08X", (unsigned)rc);
+        pscmExit();
+        return;
+    }
+    rc = threadCreate(&g_sys_psc_thread, vgcPscThreadFunc, NULL,
+                      g_sys_psc_stack, sizeof(g_sys_psc_stack), 36, -2);
+    if (R_SUCCEEDED(rc)) {
+        threadStart(&g_sys_psc_thread);
+        g_sys_psc_ready = true;
+        vgcLog("[SYSMODULE][PSC] Monitor de energia activo (mod=0x562, dep=Usb).");
+    } else {
+        vgcLog("[SYSMODULE][PSC][WARN] threadCreate PSC fallo rc=0x%08X", (unsigned)rc);
+        pscPmModuleFinalize(&g_sys_psc_mod);
+        pscPmModuleClose(&g_sys_psc_mod);
+        pscmExit();
+    }
+}
+
+/* ---------------- Seguimiento interno anti-duplicados y debounce de dispositivos USB ---------------- */
+#define USB_TRACK_CAP          8
+#define USB_DISC_DEBOUNCE_MS   700ULL
+#define USB_WAKE_GRACE_MS      2500ULL
+#define USB_STORM_WINDOW_SEC   60ULL
+#define USB_STORM_MAX_TOASTS   5u
+#define USB_STORM_QUIET_SEC    30ULL
+#define VGC_TICKS_PER_MS       19200ULL
+#define VGC_TICKS_PER_SEC      19200000ULL
+
 typedef struct {
     bool    active;
     int32_t if_id;
     char    last_name[64];
 } UsbTrackedDevice;
 
-static UsbTrackedDevice g_usb_tracked[USB_TRACK_CAP];
-static uint32_t g_usb_last_seq     = 0;
-static uint32_t g_usb_poll_divider = 0;
+typedef struct {
+    bool            pending;
+    u64             fire_tick;
+    char            device_name[64];
+    OsdNotification notif;
+} UsbPendingDisconnect;
+
+static UsbTrackedDevice     g_usb_tracked[USB_TRACK_CAP];
+static UsbPendingDisconnect g_usb_pending_disc;
+static uint32_t             g_usb_last_seq       = 0;
+static uint32_t             g_usb_poll_divider   = 0;
+static u64                  g_usb_toast_ticks[USB_STORM_MAX_TOASTS];
+static uint32_t             g_usb_toast_count    = 0;
+static u64                  g_usb_storm_mute_end = 0;
+static bool                 g_usb_storm_logged   = false;
+
+static bool usbAllowToastOrMuteStorm(const char *tag, const char *dev_name) {
+    const u64 now = armGetSystemTick();
+
+    if (g_usb_storm_mute_end != 0) {
+        if (now < g_usb_storm_mute_end) {
+            /* Extender silencio mientras el dispositivo siga parpadeando inestable */
+            g_usb_storm_mute_end = now + USB_STORM_QUIET_SEC * VGC_TICKS_PER_SEC;
+            osdUltrahandCleanupUsbPending();
+            return false;
+        }
+        g_usb_storm_mute_end = 0;
+        g_usb_storm_logged   = false;
+        g_usb_toast_count    = 0;
+        vgcLog("[SYSMODULE][USB-NOTIFY][ANTI-SPAM] Estabilidad USB recuperada; notificaciones reactivadas.");
+    }
+
+    /* Descartar marcas de tiempo fuera de la ventana deslizante de 60 s */
+    const u64 window_ticks = USB_STORM_WINDOW_SEC * VGC_TICKS_PER_SEC;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g_usb_toast_count && i < USB_STORM_MAX_TOASTS; i++) {
+        if (now >= g_usb_toast_ticks[i] && (now - g_usb_toast_ticks[i]) <= window_ticks) {
+            g_usb_toast_ticks[kept++] = g_usb_toast_ticks[i];
+        }
+    }
+    g_usb_toast_count = kept;
+
+    if (g_usb_toast_count >= USB_STORM_MAX_TOASTS) {
+        g_usb_storm_mute_end = now + USB_STORM_QUIET_SEC * VGC_TICKS_PER_SEC;
+        osdUltrahandCleanupUsbPending();
+        vgcOsdPurgeUsbQueued();
+        if (!g_usb_storm_logged) {
+            g_usb_storm_logged = true;
+            vgcLog("[SYSMODULE][USB-NOTIFY][ANTI-SPAM] Demasiadas reconexiones USB (%s '%s', >=%u en %llus) -> silenciando avisos hasta %llus de estabilidad.",
+                   tag ? tag : "?", dev_name ? dev_name : "?",
+                   (unsigned)USB_STORM_MAX_TOASTS,
+                   (unsigned long long)USB_STORM_WINDOW_SEC,
+                   (unsigned long long)USB_STORM_QUIET_SEC);
+        }
+        return false;
+    }
+
+    g_usb_toast_ticks[g_usb_toast_count++] = now;
+    return true;
+}
+
+static void usbFlushPendingDisconnect(void) {
+    if (!g_usb_pending_disc.pending) return;
+    if (!vgcIsConsoleFullAwake()) {
+        g_usb_pending_disc.pending = false;
+        return;
+    }
+    const u64 now = armGetSystemTick();
+    if (now < g_usb_pending_disc.fire_tick) return;
+
+    g_usb_pending_disc.pending = false;
+    if (usbAllowToastOrMuteStorm("DISCONNECT", g_usb_pending_disc.device_name)) {
+        vgcOsdEnqueue(&g_usb_pending_disc.notif);
+    }
+}
 
 static int usbFindTracked(int32_t if_id) {
     for (int i = 0; i < USB_TRACK_CAP; i++) {
@@ -206,6 +379,7 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
 
     const char *dev_name = (ev->device_name[0] != '\0') ? ev->device_name : "Dispositivo USB";
     const char *fs_name  = (ev->fs_name[0] != '\0') ? ev->fs_name : vgcUsbFsTypeToString(ev->fs_type);
+    const bool awake_now = vgcIsConsoleFullAwake();
 
     OsdNotification n;
     memset(&n, 0, sizeof(n));
@@ -213,6 +387,23 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
     switch (ev->event_type) {
         case VGC_USB_NOTIFY_CONNECTED_OK: {
             usbTrackConnect(ev->device_if_id, dev_name);
+            if (!awake_now) {
+                g_usb_pending_disc.pending = false;
+                vgcLog("[SYSMODULE][USB-NOTIFY] Conectado OK ignorado en reposo/pantalla apagada (seq=%u if=%d psc=%u): '%s'",
+                       ev->seq, ev->device_if_id,
+                       (unsigned)__atomic_load_n(&g_sys_psc_state, __ATOMIC_ACQUIRE), dev_name);
+                break;
+            }
+            if (g_usb_pending_disc.pending &&
+                strcmp(g_usb_pending_disc.device_name, dev_name) == 0) {
+                /* Micro-corte (<700 ms) del mismo dispositivo: absorber ambos avisos */
+                g_usb_pending_disc.pending = false;
+                vgcLog("[SYSMODULE][USB-NOTIFY] Micro-reconexion absorbida (<%llums, seq=%u if=%d): '%s'",
+                       (unsigned long long)USB_DISC_DEBOUNCE_MS, ev->seq, ev->device_if_id, dev_name);
+                break;
+            }
+            g_usb_pending_disc.pending = false;
+
             n.style       = OSD_STYLE_USB_OK;
             n.duration_ms = 5500;
             n.min_hold_ms = 1800;
@@ -242,12 +433,16 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
 
             vgcLog("[SYSMODULE][USB-NOTIFY] Conectado OK (seq=%u if=%d): '%s' [%s] %s",
                    ev->seq, ev->device_if_id, dev_name, fs_name, n.line2);
-            vgcOsdEnqueue(&n);
+            if (usbAllowToastOrMuteStorm("CONNECT", dev_name)) {
+                vgcOsdEnqueue(&n);
+            }
             break;
         }
 
         case VGC_USB_NOTIFY_UNSUPPORTED_FS: {
             usbTrackConnect(ev->device_if_id, dev_name);
+            g_usb_pending_disc.pending = false;
+            if (!awake_now) break;
             n.style       = OSD_STYLE_USB_ERROR;
             n.duration_ms = 6000;
             n.min_hold_ms = 2000;
@@ -257,12 +452,16 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
 
             vgcLog("[SYSMODULE][USB-NOTIFY] Formato no compatible (seq=%u if=%d): '%s' [%s]",
                    ev->seq, ev->device_if_id, dev_name, fs_name);
-            vgcOsdEnqueue(&n);
+            if (usbAllowToastOrMuteStorm("UNSUP", dev_name)) {
+                vgcOsdEnqueue(&n);
+            }
             break;
         }
 
         case VGC_USB_NOTIFY_ACCESS_ERROR: {
             usbTrackConnect(ev->device_if_id, dev_name);
+            g_usb_pending_disc.pending = false;
+            if (!awake_now) break;
             n.style       = OSD_STYLE_USB_ERROR;
             n.duration_ms = 6000;
             n.min_hold_ms = 2000;
@@ -272,7 +471,9 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
 
             vgcLog("[SYSMODULE][USB-NOTIFY] Error de acceso (seq=%u if=%d): '%s' [%s]",
                    ev->seq, ev->device_if_id, dev_name, fs_name);
-            vgcOsdEnqueue(&n);
+            if (usbAllowToastOrMuteStorm("ACCERR", dev_name)) {
+                vgcOsdEnqueue(&n);
+            }
             break;
         }
 
@@ -289,6 +490,25 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
             const char *eff_name = (ev->device_name[0] != '\0') ? ev->device_name
                                  : (cached_name[0] != '\0' ? cached_name : "Dispositivo USB");
 
+            if (!awake_now) {
+                g_usb_pending_disc.pending = false;
+                vgcLog("[SYSMODULE][USB-NOTIFY] Desconexion ignorada en reposo/pantalla apagada (seq=%u if=%d psc=%u): '%s'",
+                       ev->seq, ev->device_if_id,
+                       (unsigned)__atomic_load_n(&g_sys_psc_state, __ATOMIC_ACQUIRE), eff_name);
+                break;
+            }
+
+            /* Ignorar desconexion rezagada justo al despertar de modo reposo (<2.5 s) */
+            const u64 wake_tick = __atomic_load_n(&g_sys_last_wake_tick, __ATOMIC_ACQUIRE);
+            const u64 now = armGetSystemTick();
+            if (wake_tick != 0 && now >= wake_tick &&
+                (now - wake_tick) < (USB_WAKE_GRACE_MS * VGC_TICKS_PER_MS)) {
+                g_usb_pending_disc.pending = false;
+                vgcLog("[SYSMODULE][USB-NOTIFY] Desconexion rezagada tras despertar ignorada (seq=%u if=%d): '%s'",
+                       ev->seq, ev->device_if_id, eff_name);
+                break;
+            }
+
             n.style       = OSD_STYLE_USB_EJECT;
             n.duration_ms = 4000;
             n.min_hold_ms = 1400;
@@ -298,7 +518,12 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
 
             vgcLog("[SYSMODULE][USB-NOTIFY] Desconectado (seq=%u if=%d): '%s'",
                    ev->seq, ev->device_if_id, eff_name);
-            vgcOsdEnqueue(&n);
+
+            /* Debounce corto de 700 ms para absorber micro-cortes o entrada inmediata a reposo */
+            g_usb_pending_disc.pending   = true;
+            g_usb_pending_disc.fire_tick = now + USB_DISC_DEBOUNCE_MS * VGC_TICKS_PER_MS;
+            snprintf(g_usb_pending_disc.device_name, sizeof(g_usb_pending_disc.device_name), "%s", eff_name);
+            g_usb_pending_disc.notif     = n;
             break;
         }
 
@@ -308,6 +533,15 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
 }
 
 static void pollUsbNotifyFile(void) {
+    /* Si PSC notifico entrada a reposo/pantalla apagada, limpiar cualquier notificacion USB pendiente */
+    if (__atomic_exchange_n(&g_sys_need_usb_cleanup, 0, __ATOMIC_ACQ_REL) != 0) {
+        g_usb_pending_disc.pending = false;
+        vgcOsdPurgeUsbQueued();
+        osdUltrahandCleanupUsbPending();
+    }
+
+    usbFlushPendingDisconnect();
+
     /* Comprobar cada ~100 ms (4 ciclos de 25 ms) con lectura de cabecera de 16 bytes */
     g_usb_poll_divider++;
     if ((g_usb_poll_divider & 3u) != 0u) return;
@@ -1069,7 +1303,9 @@ int main(int argc, char* argv[]) {
     remove("sdmc:/atmosphere/vgc_usb_notify.tmp");
     osdUltrahandCleanupTempFiles();
     memset(g_usb_tracked, 0, sizeof(g_usb_tracked));
+    memset(&g_usb_pending_disc, 0, sizeof(g_usb_pending_disc));
     g_usb_last_seq = 0;
+    vgcStartPscMonitor();
     writeBootOkFlag();
 
     vgcLog("[BOOT][OK] SYSMODULO XCI LOADER OK - Servicio cargado correctamente al arranque.");
@@ -1120,10 +1356,14 @@ int main(int argc, char* argv[]) {
             /* Despachar cola FIFO de notificaciones nativas (USB conectado/error/desconectado y montaje XCI) */
             OsdNotification next_n;
             if (vgcOsdDequeue(&next_n)) {
-                if (!osdShowNotification(&next_n, pollAllEvents, vgcOsdHasPending)) {
+                if (vgcOsdIsUsbStyle(next_n.style) && !vgcIsConsoleFullAwake()) {
+                    osdUltrahandCleanupUsbPending();
+                } else if (!osdShowNotification(&next_n, pollAllEvents, vgcOsdHasPending)) {
                     /* Breve reintento unico si el display estaba en transicion (ej. cambio dock/portatil) */
                     svcSleepThread(300000000ULL);
-                    osdShowNotification(&next_n, pollAllEvents, vgcOsdHasPending);
+                    if (!vgcOsdIsUsbStyle(next_n.style) || vgcIsConsoleFullAwake()) {
+                        osdShowNotification(&next_n, pollAllEvents, vgcOsdHasPending);
+                    }
                 }
             }
 

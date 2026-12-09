@@ -742,20 +742,40 @@ static void osdUltrahandEnsureIcons(void) {
     g_uh_icons_ready = all_ok;
 }
 
-static void osdUltrahandCleanupTempFiles(void) {
+static void osdUltrahandCleanupMatching(const char *prefix, bool remove_notify, bool remove_tmp) {
     DIR *dir = opendir(UH_NOTIFY_DIR);
     if (!dir) return;
+    const size_t plen = prefix ? strlen(prefix) : 0;
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         const char *name = ent->d_name;
+        if (name[0] == '.') continue;
+        if (plen > 0 && strncmp(name, prefix, plen) != 0) continue;
         size_t len = strlen(name);
-        if (strncmp(name, "Vgc", 3) == 0 && len > 4 && strcmp(name + len - 4, ".tmp") == 0) {
+        bool match = false;
+        if (remove_tmp && len > 4 && strcmp(name + len - 4, ".tmp") == 0) {
+            match = true;
+        }
+        if (remove_notify && len > 7 && strcmp(name + len - 7, ".notify") == 0) {
+            match = true;
+        }
+        if (match) {
             char full[256];
             snprintf(full, sizeof(full), "%s/%s", UH_NOTIFY_DIR, name);
             remove(full);
         }
     }
     closedir(dir);
+}
+
+static void osdUltrahandCleanupTempFiles(void) {
+    /* Al arrancar, purgar tanto .tmp como cualquier Vgc*.notify rezagado de una sesion anterior */
+    osdUltrahandCleanupMatching("Vgc", true, true);
+}
+
+static void osdUltrahandCleanupUsbPending(void) {
+    /* Garantizar como maximo 1 notificacion USB pendiente en Ultrahand (jamas acumular cola) */
+    osdUltrahandCleanupMatching("VgcUsb", true, true);
 }
 
 static void osdJsonEscape(const char *src, char *dst, size_t dst_sz) {
@@ -847,6 +867,14 @@ static bool osdUltrahandSend(const OsdNotification *notif) {
         esc_title, esc_body, font_size, priority, (unsigned)dur_ms);
     if (json_len <= 0 || (size_t)json_len >= sizeof(json)) {
         return false;
+    }
+
+    /* Si es una notificacion de estado USB, reemplazar cualquier VgcUsb*.notify previa sin consumir
+     * para impedir colas acumuladas cuando Ultrahand esta pausado o la pantalla apagada. */
+    if (notif->style == OSD_STYLE_USB_OK ||
+        notif->style == OSD_STYLE_USB_ERROR ||
+        notif->style == OSD_STYLE_USB_EJECT) {
+        osdUltrahandCleanupUsbPending();
     }
 
     const uint32_t seq = ++g_uh_notify_seq;
