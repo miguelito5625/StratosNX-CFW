@@ -1,6 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <switch.h>
 
 #include "../common/vgc_core.h"
@@ -525,7 +529,365 @@ static void performCleanEjection(bool wait_for_ns_ack) {
     }
 }
 
+/* ---------------- Gestion automatica de mod CTGPDX para MK8D v3.0.3 (compatible con FastModManager) ---------------- */
+#define MK8D_BASE_TITLE_ID 0x0100152000022000ULL
+#define MK8D_V303_PROG_NCA "54e94baea54c082e3dfcc6f86dbc3e0a.nca"
+
+typedef enum {
+    MK8D_MOD_NOT_APPLICABLE = 0,
+    MK8D_MOD_READY_CTGPDX   = 1,
+    MK8D_MOD_READY_VANILLA  = 2,
+    MK8D_MOD_MISSING_ABORT  = 3
+} Mk8dModPrepResult;
+
+static bool sysContainsAsciiCI(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !needle[0]) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t j = 0;
+        while (j < nlen && p[j] &&
+               tolower((unsigned char)p[j]) == tolower((unsigned char)needle[j])) {
+            j++;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+static bool sysDirExists(const char *path) {
+    if (!path || !path[0]) return false;
+    struct stat st;
+    return (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+}
+
+static bool sysMkdirP(const char *path) {
+    if (!path || !path[0]) return false;
+    if (sysDirExists(path)) return true;
+
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    while (len > 1 && tmp[len - 1] == '/') {
+        tmp[--len] = '\0';
+    }
+
+    const char *start = tmp;
+    if (strncmp(tmp, "sdmc:/", 6) == 0) {
+        start = tmp + 6;
+    } else if (tmp[0] == '/') {
+        start = tmp + 1;
+    }
+
+    for (char *p = (char *)start; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0777);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0777);
+    return sysDirExists(tmp);
+}
+
+static bool sysRenameDirSdmc(const char *src_sdmc, const char *dst_sdmc) {
+    if (!src_sdmc || !dst_sdmc) return false;
+    if (rename(src_sdmc, dst_sdmc) == 0) {
+        return true;
+    }
+
+    FsFileSystem *sdmc = fsdevGetDeviceFileSystem("sdmc");
+    if (sdmc != NULL) {
+        const char *s = (strncmp(src_sdmc, "sdmc:", 5) == 0) ? (src_sdmc + 5) : src_sdmc;
+        const char *d = (strncmp(dst_sdmc, "sdmc:", 5) == 0) ? (dst_sdmc + 5) : dst_sdmc;
+        Result rc = fsFsRenameDirectory(sdmc, s, d);
+        if (R_SUCCEEDED(rc)) {
+            return true;
+        }
+        vgcLog("[SYSMODULE][CTGPDX][ERROR] fsFsRenameDirectory('%s' -> '%s') fallo rc=0x%08X", s, d, (unsigned)rc);
+    }
+    return false;
+}
+
+static bool sysIsProgramRunning(uint64_t tid) {
+    if (!hosversionAtLeast(5, 0, 0) || R_FAILED(g_pmdmnt_init_rc)) {
+        return false;
+    }
+    u64 pid = 0;
+    Result rc = pmdmntGetProcessId(&pid, tid);
+    return R_SUCCEEDED(rc) && pid != 0 && pid < 0x100000ULL;
+}
+
+static bool sysHasValidModPayload(const char *tid_dir) {
+    if (!sysDirExists(tid_dir)) return false;
+    char sub[512];
+    snprintf(sub, sizeof(sub), "%s/romfs", tid_dir);
+    if (sysDirExists(sub)) return true;
+    snprintf(sub, sizeof(sub), "%s/exefs", tid_dir);
+    if (sysDirExists(sub)) return true;
+    return false;
+}
+
+/* Busca la carpeta del mod CTGPDX bajo sdmc:/mods/Mario Kart 8 Deluxe/ (prioriza "CTGPDX v1.1.1" o cualquier "*CTGPDX*") */
+static bool sysFindCtgpdxModDir(char *out_dir, size_t out_dir_sz, char *out_name, size_t out_name_sz) {
+    const char *exact_dir  = "sdmc:/mods/Mario Kart 8 Deluxe/CTGPDX v1.1.1";
+    const char *exact_name = "CTGPDX v1.1.1";
+    if (sysDirExists(exact_dir)) {
+        snprintf(out_dir, out_dir_sz, "%s", exact_dir);
+        if (out_name && out_name_sz > 0) snprintf(out_name, out_name_sz, "%s", exact_name);
+        return true;
+    }
+
+    const char *game_mods = "sdmc:/mods/Mario Kart 8 Deluxe";
+    DIR *d = opendir(game_mods);
+    if (!d) return false;
+
+    bool found = false;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (!sysContainsAsciiCI(ent->d_name, "ctgpdx")) continue;
+        char cand[512];
+        snprintf(cand, sizeof(cand), "%s/%s", game_mods, ent->d_name);
+        if (sysDirExists(cand)) {
+            snprintf(out_dir, out_dir_sz, "%s", cand);
+            if (out_name && out_name_sz > 0) snprintf(out_name, out_name_sz, "%s", ent->d_name);
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static void sysSyncFastModManagerState(const char *mod_dir, const char *mod_name, bool active) {
+    if (!mod_dir || !mod_dir[0]) return;
+    char man_path[560];
+    snprintf(man_path, sizeof(man_path), "%s/.fmm_move_manifest.txt", mod_dir);
+
+    if (active) {
+        const char *man_body =
+            "FMM_MANIFEST_V1\n"
+            "PRESET=default\n"
+            "BASE=/atmosphere\n"
+            "TID=0100152000022000\n"
+            "MOVE=contents/0100152000022000\n";
+        char tmp_path[576];
+        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", man_path);
+        writeBinaryFileAtomicWithRetry(tmp_path, man_path, man_body, strlen(man_body));
+    } else {
+        remove(man_path);
+    }
+
+    if (mod_name && mod_name[0]) {
+        char cache_line[256];
+        snprintf(cache_line, sizeof(cache_line), "default: %s = %s = %d\n",
+                 mod_name, active ? "ACTIVE" : "INACTIVE", active ? 1 : 0);
+        writeBinaryFileAtomicWithRetry(
+            "sdmc:/mods/Mario Kart 8 Deluxe/mods_status_cache.tmp",
+            "sdmc:/mods/Mario Kart 8 Deluxe/mods_status_cache.txt",
+            cache_line, strlen(cache_line));
+    }
+}
+
+static bool sysIsMk8dTitle(uint64_t title_id, const char *xci_path) {
+    if ((title_id & ~0xFFFULL) == MK8D_BASE_TITLE_ID) return true;
+    if (sysContainsAsciiCI(xci_path, "0100152000022000")) return true;
+    return false;
+}
+
+/* Detecta si el XCI de MK8D corresponde especificamente a la version 3.0.3 (CNMT v1245184 / CTGPDX)
+ * sin hardcodear 4.0.1 ni ninguna otra version futura. */
+static bool sysIsMk8dVersion303(const char *xci_path) {
+    if (!xci_path || !xci_path[0]) return false;
+
+    /* 1. Deteccion rapida por nombre/etiqueta de version (0 I/O) */
+    if (sysContainsAsciiCI(xci_path, "ctgpdx") ||
+        sysContainsAsciiCI(xci_path, "v1245184") ||
+        sysContainsAsciiCI(xci_path, "3.0.3")) {
+        return true;
+    }
+
+    /* 2. Si el nombre contiene una etiqueta [v<numero>] distinta de 1245184 (ej. v1507328, v1572864, v0), no es 3.0.3 */
+    const char *p = xci_path;
+    while ((p = strchr(p, '[')) != NULL) {
+        p++;
+        if (*p == 'v' || *p == 'V') {
+            p++;
+            if (isdigit((unsigned char)*p)) {
+                unsigned long ver = strtoul(p, NULL, 10);
+                if (ver == 1245184UL) return true;
+                return false;
+            }
+        }
+    }
+
+    /* 3. Respaldo binario por HFS0 (por si el archivo fue renombrado sin version ni CTGPDX):
+     * buscar el Program NCA exacto del Update 3.0.3 dentro de la particion secure. */
+    bool is_303 = false;
+    if (vgcOpen(&g_vgc_ctx, xci_path) == VGC_OK) {
+        if (g_vgc_ctx.has_secure_partition && g_vgc_ctx.secure_partition_idx >= 0) {
+            const VgcPartitionInfo *sec = &g_vgc_ctx.partitions[g_vgc_ctx.secure_partition_idx];
+            for (uint32_t i = 0; i < sec->num_files; i++) {
+                if (sysContainsAsciiCI(sec->files[i].name, MK8D_V303_PROG_NCA)) {
+                    is_303 = true;
+                    break;
+                }
+            }
+        }
+        vgcClose(&g_vgc_ctx);
+    }
+    return is_303;
+}
+
+static void sysResetMk8dVersionAndCache(bool reset_required_version) {
+    if (reset_required_version) {
+        Result avm_rc = avmInitialize();
+        if (R_SUCCEEDED(avm_rc)) {
+            u32 prev_req = 0, after_req = 0;
+            Result get_rc  = avmGetLaunchRequiredVersion(MK8D_BASE_TITLE_ID, &prev_req);
+            Result push_rc = avmPushLaunchVersion(MK8D_BASE_TITLE_ID, 0);
+            Result chk_rc  = avmGetLaunchRequiredVersion(MK8D_BASE_TITLE_ID, &after_req);
+            avmExit();
+            vgcLog("[SYSMODULE][AVM] Reset required version MK8D 3.0.3: prev=%u(0x%X) push_rc=0x%X after=%u(0x%X)",
+                   (unsigned)prev_req, (unsigned)get_rc, (unsigned)push_rc, (unsigned)after_req, (unsigned)chk_rc);
+        } else {
+            vgcLog("[SYSMODULE][AVM][WARN] avmInitialize fallo rc=0x%08X", (unsigned)avm_rc);
+        }
+    }
+
+    if (hosversionAtLeast(3, 0, 0) && R_SUCCEEDED(nsInitialize())) {
+        Service appman;
+        memset(&appman, 0, sizeof(appman));
+        if (R_SUCCEEDED(nsGetApplicationManagerInterface(&appman))) {
+            u64 tid = MK8D_BASE_TITLE_ID;
+            Result inv_rc = serviceDispatchIn(&appman, 404, tid);
+            serviceClose(&appman);
+            vgcLog("[SYSMODULE][NS] InvalidateApplicationControlCache(MK8D) -> rc=0x%X", (unsigned)inv_rc);
+        }
+        nsExit();
+    }
+}
+
+static Mk8dModPrepResult sysPrepareMk8dCtgpdxMod(const char *xci_path, uint64_t title_id, bool *out_toggled) {
+    if (out_toggled) *out_toggled = false;
+    if (!sysIsMk8dTitle(title_id, xci_path)) {
+        return MK8D_MOD_NOT_APPLICABLE;
+    }
+
+    const char *active_tid_dir = "sdmc:/atmosphere/contents/0100152000022000";
+    const bool is_303 = sysIsMk8dVersion303(xci_path);
+    const bool active_exists = sysHasValidModPayload(active_tid_dir);
+
+    char mod_dir[512] = "";
+    char mod_name[128] = "CTGPDX v1.1.1";
+    const bool has_mod_dir = sysFindCtgpdxModDir(mod_dir, sizeof(mod_dir), mod_name, sizeof(mod_name));
+    char inactive_tid_dir[576] = "";
+    bool inactive_exists = false;
+    if (has_mod_dir) {
+        snprintf(inactive_tid_dir, sizeof(inactive_tid_dir), "%s/contents/0100152000022000", mod_dir);
+        inactive_exists = sysHasValidModPayload(inactive_tid_dir);
+    }
+
+    vgcLog("[SYSMODULE][CTGPDX] MK8D detectado: is_303=%d active=%d inactive=%d path='%s'",
+           is_303 ? 1 : 0, active_exists ? 1 : 0, inactive_exists ? 1 : 0, xci_path ? xci_path : "");
+
+    if (is_303) {
+        if (active_exists) {
+            if (has_mod_dir) sysSyncFastModManagerState(mod_dir, mod_name, true);
+            vgcLog("[SYSMODULE][CTGPDX] Mod CTGPDX ya estaba activo en %s.", active_tid_dir);
+            return MK8D_MOD_READY_CTGPDX;
+        }
+
+        if (inactive_exists) {
+            if (sysIsProgramRunning(MK8D_BASE_TITLE_ID)) {
+                vgcLog("[SYSMODULE][CTGPDX][WARN] MK8D esta abierto; cierre el juego antes de activar CTGPDX.");
+                OsdNotification n;
+                memset(&n, 0, sizeof(n));
+                n.style       = OSD_STYLE_USB_ERROR;
+                n.duration_ms = 5000;
+                n.min_hold_ms = 2000;
+                snprintf(n.title, sizeof(n.title), "Cierra Mario Kart 8 primero");
+                snprintf(n.line1, sizeof(n.line1), "No se pudo activar CTGPDX con el juego abierto");
+                vgcOsdEnqueue(&n);
+                return MK8D_MOD_MISSING_ABORT;
+            }
+
+            sysMkdirP("sdmc:/atmosphere/contents");
+            if (sysRenameDirSdmc(inactive_tid_dir, active_tid_dir)) {
+                char empty_contents[560];
+                snprintf(empty_contents, sizeof(empty_contents), "%s/contents", mod_dir);
+                rmdir(empty_contents);
+                sysSyncFastModManagerState(mod_dir, mod_name, true);
+                if (out_toggled) *out_toggled = true;
+                vgcLog("[SYSMODULE][CTGPDX][OK] Mod CTGPDX activado instantaneamente: '%s' -> '%s'",
+                       inactive_tid_dir, active_tid_dir);
+                return MK8D_MOD_READY_CTGPDX;
+            } else {
+                vgcLog("[SYSMODULE][CTGPDX][ERROR] Fallo al mover '%s' -> '%s'", inactive_tid_dir, active_tid_dir);
+                OsdNotification n;
+                memset(&n, 0, sizeof(n));
+                n.style       = OSD_STYLE_USB_ERROR;
+                n.duration_ms = 5500;
+                n.min_hold_ms = 2000;
+                snprintf(n.title, sizeof(n.title), "Error activando CTGPDX");
+                snprintf(n.line1, sizeof(n.line1), "No se pudo mover la carpeta del mod en la SD");
+                vgcOsdEnqueue(&n);
+                return MK8D_MOD_MISSING_ABORT;
+            }
+        }
+
+        /* Mod CTGPDX no instalado en ninguna de las dos rutas */
+        vgcLog("[SYSMODULE][CTGPDX][ERROR] Mod CTGPDX no encontrado en /mods/Mario Kart 8 Deluxe/ ni en /atmosphere/contents/0100152000022000.");
+        OsdNotification n;
+        memset(&n, 0, sizeof(n));
+        n.style       = OSD_STYLE_USB_ERROR;
+        n.duration_ms = 5500;
+        n.min_hold_ms = 2200;
+        snprintf(n.title, sizeof(n.title), "CTGPDX no instalado");
+        snprintf(n.line1, sizeof(n.line1), "No se puede ejecutar CTGPDX");
+        snprintf(n.line2, sizeof(n.line2), "Mod ausente en /mods y /atmosphere/contents");
+        vgcOsdEnqueue(&n);
+        return MK8D_MOD_MISSING_ABORT;
+    }
+
+    /* MK8D en otra version distinta a la 3.0.3 (4.0.1, futuras actualizaciones, 1.0.0, etc.) -> desactivar CTGPDX */
+    if (active_exists) {
+        if (sysIsProgramRunning(MK8D_BASE_TITLE_ID)) {
+            vgcLog("[SYSMODULE][CTGPDX][WARN] MK8D esta abierto; no se puede desactivar CTGPDX aun.");
+        } else {
+            if (!has_mod_dir) {
+                snprintf(mod_dir, sizeof(mod_dir), "sdmc:/mods/Mario Kart 8 Deluxe/CTGPDX v1.1.1");
+                snprintf(mod_name, sizeof(mod_name), "CTGPDX v1.1.1");
+                snprintf(inactive_tid_dir, sizeof(inactive_tid_dir), "%s/contents/0100152000022000", mod_dir);
+            }
+            char dst_contents[560];
+            snprintf(dst_contents, sizeof(dst_contents), "%s/contents", mod_dir);
+            sysMkdirP(dst_contents);
+
+            if (!sysDirExists(inactive_tid_dir) && sysRenameDirSdmc(active_tid_dir, inactive_tid_dir)) {
+                sysSyncFastModManagerState(mod_dir, mod_name, false);
+                if (out_toggled) *out_toggled = true;
+                vgcLog("[SYSMODULE][CTGPDX][OK] Mod CTGPDX desactivado automaticamente: '%s' -> '%s'",
+                       active_tid_dir, inactive_tid_dir);
+            } else {
+                vgcLog("[SYSMODULE][CTGPDX][WARN] No se pudo mover '%s' -> '%s' (ya existe destino o error FS)",
+                       active_tid_dir, inactive_tid_dir);
+            }
+        }
+    }
+
+    return MK8D_MOD_READY_VANILLA;
+}
+
 static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *title_name, bool from_usb) {
+    /* 0. Si es Mario Kart 8 Deluxe, activar/desactivar mod CTGPDX automaticamente antes de publicar el montaje */
+    bool ctgpdx_toggled = false;
+    Mk8dModPrepResult mk8d_res = sysPrepareMk8dCtgpdxMod(xci_path, title_id, &ctgpdx_toggled);
+    if (mk8d_res == MK8D_MOD_MISSING_ABORT) {
+        writeStatusFile(0, 0, 0, 0, xci_path);
+        return;
+    }
+
     /* Asignar handle monotonico unico por montaje (0x56474301, 0x56474302, ...) para invalidar caches en ns/ncm/lr */
     uint32_t vhandle = g_next_vgc_handle++;
     if (g_next_vgc_handle > 0x5647FFFFu || g_next_vgc_handle < 0x56474301u) {
@@ -543,6 +905,12 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
     /* Breve pausa (2 ciclos del watcher de 25 ms de fs.mitm) para detectar vgc_mounted.bin y senalizar a ns */
     svcSleepThread(50000000ULL); /* 50 ms */
 
+    if (mk8d_res == MK8D_MOD_READY_CTGPDX) {
+        sysResetMk8dVersionAndCache(true);
+    } else if (mk8d_res == MK8D_MOD_READY_VANILLA) {
+        sysResetMk8dVersionAndCache(false);
+    }
+
     writeStatusFile(1, sec_offset, sec_size, title_id, xci_path);
 
     const char *disp_name = (title_name && title_name[0]) ? title_name : xci_path;
@@ -550,9 +918,19 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
            from_usb ? "USB" : "microSD", vhandle, (unsigned long long)sec_offset,
            (unsigned long long)sec_size, (unsigned long long)title_id, disp_name);
 
-    vgcOsdEnqueueSimple(OSD_STYLE_SUCCESS,
-                        from_usb ? "Cartucho XCI USB montado" : "Cartucho XCI montado",
-                        disp_name, 2400, 1200);
+    if (mk8d_res == MK8D_MOD_READY_CTGPDX) {
+        vgcOsdEnqueueSimple(OSD_STYLE_SUCCESS,
+                            ctgpdx_toggled ? "CTGPDX activado y montado" : "CTGPDX montado (v3.0.3)",
+                            disp_name, 3000, 1400);
+    } else if (mk8d_res == MK8D_MOD_READY_VANILLA && ctgpdx_toggled) {
+        vgcOsdEnqueueSimple(OSD_STYLE_SUCCESS,
+                            "MK8D montado (CTGPDX OFF)",
+                            disp_name, 3000, 1400);
+    } else {
+        vgcOsdEnqueueSimple(OSD_STYLE_SUCCESS,
+                            from_usb ? "Cartucho XCI USB montado" : "Cartucho XCI montado",
+                            disp_name, 2400, 1200);
+    }
 }
 
 static void handleFastMountRequest(const char *xci_path, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *title_name) {
