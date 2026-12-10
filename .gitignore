@@ -20,3 +20,19 @@ src_fast_mod_manager/submodules/*
 src_portvault/build/*
 src_switchsweep/build/*
 
+# Artefactos de compilacion de repoatmosphere (el codigo fuente si se versiona)
+repoatmosphere/**/out/
+repoatmosphere/**/build/
+repoatmosphere/libraries/*/lib/
+repoatmosphere/**/*.gch
+repoatmosphere/**/*.o
+repoatmosphere/**/*.d
+repoatmosphere/**/*.a
+repoatmosphere/**/*.elf
+repoatmosphere/**/*.kip
+repoatmosphere/**/*.nso
+repoatmosphere/**/*.npdm
+repoatmosphere/**/*.nacp
+repoatmosphere/**/*.pfs0
+
+

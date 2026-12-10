@@ -5,9 +5,13 @@ description: Regla obligatoria de control de versiones con Git (commit local y p
 
 # Regla Obligatoria: Control de Versiones con Git y Push Automático a GitHub y GitLab
 
-Cada vez que el usuario solicite realizar modificaciones en el proyecto (código fuente, scripts, configuraciones, UI o binarios desplegados):
+Cada vez que el usuario solicite realizar modificaciones en el proyecto (código fuente de `src_xci_loader`, código fuente de Atmosphère en `repoatmosphere/`, scripts, configuraciones, UI o binarios desplegados):
 
-1. **Guardar cada cambio como un commit local al finalizar las modificaciones:**
+0. **Repositorio único unificado (sin `.git` internos):**
+   - Todo el código fuente de Atmosphère vive integrado dentro de **`repoatmosphere/`** en la raíz de `StratosNX-CFW` (sin carpeta `.git` interna, igual que `repohomenx/`).
+   - **Nunca** inicializar un repositorio Git separado dentro de `repoatmosphere/` ni hacer commits divididos en copias externas (`atmosfork/`). Todo cambio en Atmosphère, apps, sysmódulo, configuraciones o `SD_card_root/` se versiona en **un solo commit único** en `StratosNX-CFW` y se sube junto a GitHub y GitLab.
+
+1. **Guardar cada cambio como un único commit local al finalizar las modificaciones:**
    - Ejecutar `git add .` y `git commit -am "<resumen claro y conciso de los cambios>"` en la raíz del repositorio (`StratosNX-CFW`).
    - En Windows/PowerShell, asegurar que `C:\Program Files\Git\bin` esté en `$env:PATH` si `git` no responde directamente.
    - Si el usuario pide explícitamente diagnosticar *"sin modificar nada"*, no crear commits vacíos, no hacer `push` ni modificar archivos.

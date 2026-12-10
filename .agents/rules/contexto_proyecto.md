@@ -18,7 +18,7 @@ description: Contexto oficial del proyecto StratosNX CFW — XCI Loader (VGC) y 
   - `src_xci_loader/common/vgc_debug.h/.c` — Logger unificado (`sdmc:/atmosphere/logs/vgc_debug.log`, rotación 2 MB).
   - `src_xci_loader/sysmodule/main.c` y `osd_banner.h` — Sysmódulo `4200000000000562` (heap `896 KB`, `hosversionSet()`, OSD `480x64`, `GPIO 15`).
   - `src_xci_loader/app/main.c` — Aplicación `xci_loader.nro` / `vgc_menu.nro`.
-- **Código de Atmosphère `fs.mitm`:** `C:\Users\exbinario\Documents\desarrollo\antigravity\nintSwitch\atmosfork\atmosphere\stratosphere\ams_mitm\source\fs_mitm\` (`fs_mitm_service.hpp/.cpp`, `fsmitm_vgc.hpp/.cpp`, `fs_shim.h/.c`).
+- **Código de Atmosphère `fs.mitm` y `libstratosphere` (integrado en este repositorio):** `repoatmosphere/` (`repoatmosphere/stratosphere/ams_mitm/source/fs_mitm/`, `repoatmosphere/libraries/libstratosphere/source/`). **NO** editar ni usar la copia externa antigua `atmosfork/`; todo el desarrollo y control de versiones de Atmosphère se hace dentro de `repoatmosphere/` en `StratosNX-CFW`.
 - **Base oficial de Atmosphère 1.12.2:** `C:\Users\exbinario\Downloads\atmosphere-1.12.2-master-4e3f37038+hbl-2.4.5+hbmenu-3.6.1\atmosphere\` (`package3`, `reboot_payload.bin`).
 - **Directorio de despliegue local:** `SD_card_root/` (sincronizar siempre con `D:\` limpiando previamente logs anteriores según `despliegue_microsd_y_limpieza_logs.md`).
 
