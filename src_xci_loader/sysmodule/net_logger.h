@@ -16,10 +16,10 @@
 
 #define VGC_NETLOG_DEFAULT_HOST "192.168.1.18"
 #define VGC_NETLOG_DEFAULT_PORT 5620
-#define VGC_NETLOG_CONFIG_PATH  "sdmc:/atmosphere/config/vgc_netlog.ini"
 
 typedef struct {
     bool     config_loaded;
+    bool     enabled;
     bool     nifm_inited;
     bool     socket_inited;
     bool     hello_sent;
@@ -33,6 +33,7 @@ typedef struct {
 
 static VgcNetLogger g_netlog = {
     .config_loaded = false,
+    .enabled       = false,
     .nifm_inited   = false,
     .socket_inited = false,
     .hello_sent    = false,
@@ -47,33 +48,16 @@ static void vgcNetLogLoadConfig(void) {
     if (g_netlog.config_loaded) return;
     g_netlog.config_loaded = true;
 
-    strncpy(g_netlog.host, VGC_NETLOG_DEFAULT_HOST, sizeof(g_netlog.host) - 1);
-    g_netlog.host[sizeof(g_netlog.host) - 1] = '\0';
-    g_netlog.port = VGC_NETLOG_DEFAULT_PORT;
-
-    FILE *f = fopen(VGC_NETLOG_CONFIG_PATH, "r");
-    if (!f) return;
-
-    char line[128];
-    while (fgets(line, sizeof(line), f)) {
-        /* Quitar CR/LF y espacios finales */
-        size_t len = strlen(line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
-            line[--len] = '\0';
-        }
-        if (len == 0 || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
-
-        if (strncmp(line, "host=", 5) == 0 && line[5] != '\0') {
-            strncpy(g_netlog.host, line + 5, sizeof(g_netlog.host) - 1);
-            g_netlog.host[sizeof(g_netlog.host) - 1] = '\0';
-        } else if (strncmp(line, "port=", 5) == 0) {
-            int p = atoi(line + 5);
-            if (p > 0 && p <= 65535) {
-                g_netlog.port = (uint16_t)p;
-            }
-        }
+    /* Leer exclusivamente desde sdmc:/stratosnx.ini (por defecto: enabled=false, sin red) */
+    g_netlog.enabled = vgcIsNetlogEnabled();
+    vgcGetNetlogTarget(g_netlog.host, sizeof(g_netlog.host), &g_netlog.port);
+    if (g_netlog.host[0] == '\0') {
+        strncpy(g_netlog.host, VGC_NETLOG_DEFAULT_HOST, sizeof(g_netlog.host) - 1);
+        g_netlog.host[sizeof(g_netlog.host) - 1] = '\0';
     }
-    fclose(f);
+    if (g_netlog.port == 0) {
+        g_netlog.port = VGC_NETLOG_DEFAULT_PORT;
+    }
 }
 
 static bool vgcNetLogHasWifiIp(u32 *out_ip) {
@@ -163,7 +147,16 @@ static bool vgcNetLogEnsureSocket(void) {
 
 /* Envia en tiempo real cualquier contenido nuevo de sdmc:/atmosphere/logs/vgc_debug.log al servidor Python en la PC */
 static void vgcNetLogPoll(void) {
-    /* Ejecutar cada 4 iteraciones del bucle de 50 ms (~200 ms) para no sobrecargar E/S */
+    /* Si netlog esta desactivado en sdmc:/stratosnx.ini (o sin archivo), retorno inmediato:
+     * 0 sockets BSD, 0 llamadas a nifm, 0 stat() sobre la microSD. */
+    if (!g_netlog.config_loaded) {
+        vgcNetLogLoadConfig();
+    }
+    if (!g_netlog.enabled) {
+        return;
+    }
+
+    /* Ejecutar cada 4 iteraciones del bucle de 25 ms (~100 ms) solo cuando netlog esta activo */
     g_netlog.poll_divider++;
     if ((g_netlog.poll_divider & 3U) != 0U) {
         return;

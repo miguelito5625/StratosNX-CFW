@@ -18,7 +18,12 @@ void vgcInitBootLogging(const char *override_path);
 /* Abre el archivo único de log en modo append sin borrar entradas previas del arranque */
 void vgcInitLogging(const char *override_path);
 
-/* Escribe una línea con timestamp (tick ARM) y fuerza flush inmediato a la microSD */
+/* Devuelve configuracion cargada desde sdmc:/stratosnx.ini (lectura unica cacheada en RAM) */
+uint8_t vgcGetLogLevel(void);
+bool vgcIsNetlogEnabled(void);
+void vgcGetNetlogTarget(char *out_host, size_t host_sz, uint16_t *out_port);
+
+/* Escribe una línea con timestamp (tick ARM) segun el nivel configurado en sdmc:/stratosnx.ini */
 void vgcLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 void vgcCloseLogging(void);

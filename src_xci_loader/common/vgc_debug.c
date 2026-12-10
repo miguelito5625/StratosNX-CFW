@@ -1,4 +1,5 @@
 #include "vgc_debug.h"
+#include "vgc_config.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -13,6 +14,50 @@ static uint64_t getHostTick(void) {
 #endif
 
 static char g_log_path[512] = VGC_UNIFIED_LOG_PATH;
+static StratosNxConfig g_cfg = { 0 };
+static bool g_is_sysmodule_comp = false;
+
+static void ensureConfigLoaded(void) {
+    if (!g_cfg.loaded) {
+        stratosnxConfigLoad(&g_cfg);
+    }
+}
+
+uint8_t vgcGetLogLevel(void) {
+    ensureConfigLoaded();
+    return g_cfg.log_level;
+}
+
+bool vgcIsNetlogEnabled(void) {
+    ensureConfigLoaded();
+    return g_cfg.netlog_enabled;
+}
+
+void vgcGetNetlogTarget(char *out_host, size_t host_sz, uint16_t *out_port) {
+    ensureConfigLoaded();
+    if (out_host && host_sz > 0) {
+        strncpy(out_host, g_cfg.netlog_host, host_sz - 1);
+        out_host[host_sz - 1] = '\0';
+    }
+    if (out_port) {
+        *out_port = g_cfg.netlog_port;
+    }
+}
+
+static bool shouldEmitLog(const char *fmt) {
+    ensureConfigLoaded();
+    if (g_cfg.log_level == 0) {
+        return false;
+    }
+    if (g_is_sysmodule_comp ? !g_cfg.log_sysmodule : !g_cfg.log_app) {
+        return false;
+    }
+    if (g_cfg.log_level >= 2) {
+        return true;
+    }
+    /* log_level == 1: solo errores criticos */
+    return stratosnxIsCriticalLogFmt(fmt);
+}
 
 static void setOverridePath(const char *override_path) {
     if (override_path && override_path[0] != '\0') {
@@ -54,8 +99,15 @@ static FILE *openUnifiedLogFile(const char *mode) {
 
 void vgcInitBootLogging(const char *override_path) {
     setOverridePath(override_path);
+    g_is_sysmodule_comp = true;
+    stratosnxConfigLoad(&g_cfg);
 
-    /* En el arranque del sistema iniciamos el archivo único de log limpio para la sesión de encendido actual */
+    /* En log_level=0 (apagado) o log_level=1 (solo errores criticos) no creamos ni tocamos vgc_debug.log al arrancar */
+    if (g_cfg.log_level < 2 || !g_cfg.log_sysmodule) {
+        return;
+    }
+
+    /* En modo diagnostico completo (log_level=2) iniciamos el archivo unico limpio para la sesion */
     FILE *f = openUnifiedLogFile("w");
     if (!f) {
         f = openUnifiedLogFile("a");
@@ -69,8 +121,9 @@ void vgcInitBootLogging(const char *override_path) {
 #endif
         fprintf(f, "========================================================================\n");
         fprintf(f, "STRATOSNX CFW - ARCHIVO UNICO DE LOG XCI LOADER (VGC)\n");
-        fprintf(f, "Ruta: %s | Boot Tick: %llu\n", g_log_path, (unsigned long long)tick);
-        fprintf(f, "Modo: Escritura inmediata sin buffer (Direct Flush) desde el arranque\n");
+        fprintf(f, "Ruta: %s | Boot Tick: %llu | log_level=%u | netlog=%u\n",
+                g_log_path, (unsigned long long)tick, (unsigned)g_cfg.log_level, g_cfg.netlog_enabled ? 1U : 0U);
+        fprintf(f, "Modo: Diagnostico completo (sdmc:/stratosnx.ini)\n");
         fprintf(f, "========================================================================\n");
         fflush(f);
         fclose(f);
@@ -79,6 +132,13 @@ void vgcInitBootLogging(const char *override_path) {
 
 void vgcInitLogging(const char *override_path) {
     setOverridePath(override_path);
+    g_is_sysmodule_comp = false;
+    stratosnxConfigLoad(&g_cfg);
+
+    /* En log_level < 2 no abrir ni crear vgc_debug.log hasta que ocurra un error critico */
+    if (g_cfg.log_level < 2 || !g_cfg.log_app) {
+        return;
+    }
 
     FILE *f = openUnifiedLogFile("a");
     if (f) {
@@ -100,6 +160,10 @@ static void rotateLogIfNeeded(void) {
 }
 
 void vgcLog(const char *fmt, ...) {
+    if (!shouldEmitLog(fmt)) {
+        return;
+    }
+
     rotateLogIfNeeded();
     FILE *f = openUnifiedLogFile("a");
     if (!f) return;
