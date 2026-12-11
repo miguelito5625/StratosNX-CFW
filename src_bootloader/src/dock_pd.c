@@ -881,16 +881,24 @@ void dock_pd_poll(void)
 		return;
 
 	u16 alert = 0, s1 = 0, s2 = 0, dp_st = 0;
-	if (_bm92t_read_u16(REG_ALERT_STATUS, &alert))
+	if (_bm92t_read_u16(REG_ALERT_STATUS, &alert) ||
+	    _bm92t_read_u16(REG_STATUS1, &s1) ||
+	    _bm92t_read_u16(REG_STATUS2, &s2) ||
+	    _bm92t_read_u16(REG_DP_STATUS, &dp_st))
+	{
+		u32 err_now = get_tmr_ms();
+		if (err_now - s_pd.last_pdo_try_ms >= 1000u)
+		{
+			s_pd.last_pdo_try_ms = err_now;
+			dock_log_printf("PD: poll I2C read error!");
+		}
 		return;
-	if (_bm92t_read_u16(REG_STATUS1, &s1))
-		return;
-	if (_bm92t_read_u16(REG_STATUS2, &s2))
-		return;
-	if (_bm92t_read_u16(REG_DP_STATUS, &dp_st))
-		return;
+	}
 
-	if ((alert && alert != ALERT_DP_EVENT) || !s_pd.have_prev_regs ||
+	/* Ignore spurious pure DP event bit without blocking state machine or watchdog. */
+	alert &= (u16)~ALERT_DP_EVENT;
+
+	if (alert || !s_pd.have_prev_regs ||
 	    s1 != s_pd.prev_s1 || s2 != s_pd.prev_s2 || dp_st != s_pd.prev_dp_st)
 	{
 #if DOCK_DEBUG_LOG_ENABLE
@@ -904,10 +912,6 @@ void dock_pd_poll(void)
 	}
 
 	s_pd.plugged = _is_plugged(s1);
-
-	/* Ignore spurious pure DP events. */
-	if (alert == ALERT_DP_EVENT)
-		return;
 
 	/* Internal BM92T36 fault recovery. */
 	if (s1 & STATUS1_FAULT_MASK)

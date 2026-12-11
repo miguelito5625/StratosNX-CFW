@@ -116,8 +116,11 @@
 #define  SOR_CLK_LINK_SPEED_SHIFT              2u
 #define  SOR_CLK_LINK_SPEED_MASK               (0x1Fu << 2)
 #define NV_SOR_PWR                             0x15u
+#define  SOR_PWR_NORMAL_STATE_PD               0u
+#define  SOR_PWR_NORMAL_STATE_PU               BIT(0)
 #define  SOR_PWR_MODE_MASK                     BIT(28)
 #define  SOR_PWR_MODE_SAFE                     BIT(28)
+#define  SOR_PWR_SETTING_NEW_TRIGGER           BIT(31)
 #define NV_SOR_TEST                            0x16u
 #define  SOR_TEST_HEAD_OPMODE_MASK             (0x3u << 8)
 #define  SOR_TEST_HEAD_OPMODE_SLEEP            (0u << 8)
@@ -311,8 +314,12 @@ static const u8 s_lt_tx_pu[4][10] = {
 	{ 0x20, 0x20, 0x20, 0x40, 0x30, 0x30, 0x40, 0x40, 0x40, 0x60 },
 };
 
-/* Swapped DP lane bit shifts inside NV_SOR_DC0 / NV_SOR_PR0 / NV_SOR_POSTCURSOR0 */
-static const u8 s_sor_lane_shift[4] = { 16u, 8u, 0u, 24u };
+/*
+ * Tegra210 / Tegra210B01 SOR1 uses xbar_ctrl = {2, 1, 0, 3, 4} (tegra210-soc-base.dtsi
+ * and Linux tegra210_sor_lane_map = {0, 1, 2, 3}), so DP Lane 0..3 map linearly to
+ * physical pad bytes 0..3 inside NV_SOR_DC0 / NV_SOR_PR0 / NV_SOR_POSTCURSOR0.
+ */
+static const u8 s_sor_lane_shift[4] = { 0u, 8u, 16u, 24u };
 
 typedef struct _dp_link_cfg_t
 {
@@ -735,12 +742,16 @@ static inline void _sor1_super_update(void)
 	_sor1_w(NV_SOR_SUPER_STATE0, 0u);
 }
 
+/*
+ * Tegra210 / Tegra210B01 SOR1 xbar_ctrl = {2, 1, 0, 3, 4} maps DP Lane 0 -> pad bit 0,
+ * DP Lane 1 -> pad bit 1, DP Lane 2 -> pad bit 2, DP Lane 3 -> pad bit 3.
+ */
 static u32 _sor1_pd_tx_bitmap(u32 lane_count)
 {
 	u32 val = 0u;
-	if (lane_count >= 1u) val |= SOR_PADCTL_PD_TXD_0_NO;
-	if (lane_count >= 2u) val |= SOR_PADCTL_PD_TXD_1_NO;
-	if (lane_count >= 4u) val |= SOR_PADCTL_PD_TXD_2_NO | SOR_PADCTL_PD_TXD_3_NO;
+	if (lane_count >= 1u) val |= BIT(0); /* DP Lane 0 (xbar index 2 -> PD_TXD_2_NO) */
+	if (lane_count >= 2u) val |= BIT(1); /* DP Lane 1 (xbar index 1 -> PD_TXD_1_NO) */
+	if (lane_count >= 4u) val |= BIT(2) | BIT(3); /* DP Lanes 2 & 3 */
 	return val;
 }
 
@@ -916,8 +927,8 @@ static void _sor1_precharge_lanes(u32 lane_count)
 
 static void _sor1_config_xbar(void)
 {
-	/* Identity mapping: bypass=0, swap=0, xsel[0..4] = {0, 1, 2, 3, 4} */
-	u32 val = (0u << 2) | (1u << 5) | (2u << 8) | (3u << 11) | (4u << 14);
+	/* Tegra210 / T210B01 Switch sor1: nvidia,xbar-ctrl = <2 1 0 3 4> (tegra210-soc-base.dtsi) */
+	u32 val = (2u << 2) | (1u << 5) | (0u << 8) | (3u << 11) | (4u << 14);
 	_sor1_mod(NV_SOR_XBAR_CTRL, 0x1FFFFu, val);
 	_sor1_w(NV_SOR_XBAR_POL, 0u);
 }
@@ -1404,14 +1415,19 @@ static bool _dp_apply_and_train(dp_link_cfg_t *cfg)
 			}
 
 			_sor1_program_tu_and_symbols(cfg);
+			/* Select DP-A protocol before enabling port & link training (matches Linux sor.c). */
+			_sor1_mod(NV_SOR_STATE1, (0xFu << 8), SOR_S1_PROTO_DP_A);
 			_sor1_mod(NV_SOR_DP_LINKCTL0, SOR_LINKCTL_ENABLE, SOR_LINKCTL_ENABLE);
 			_sor1_config_xbar();
 
 			/* Switch SOR1 clock to macro brick clock */
 			_sor1_set_clk_mux(1u);
-			dock_log_printf("DP: SOR1 clk_src=0x%08X PTO_SOR1=%u kHz",
+			dock_log_printf("DP: SOR1 clk_src=0x%08X PTO_SOR1=%u kHz XBAR=0x%08X PADCTL=0x%08X LINKCTL=0x%08X",
 			                CLOCK(CLK_RST_CONTROLLER_CLK_SOURCE_SOR1),
-			                clock_get_dev_freq(CLK_PTO_SOR1));
+			                clock_get_dev_freq(CLK_PTO_SOR1),
+			                _sor1_r(NV_SOR_XBAR_CTRL),
+			                _sor1_r(NV_SOR_DP_PADCTL0),
+			                _sor1_r(NV_SOR_DP_LINKCTL0));
 
 			if (_dp_train_current_cfg(cfg))
 				return true;
@@ -1541,8 +1557,20 @@ static void _sor1_config_head1_panel(void)
 	(void)_sor1_poll(NV_SOR_PWM_CTL, SOR_PWM_CTL_TRIGGER, 0u, 100u);
 }
 
+static bool _sor1_set_power_state(bool pu)
+{
+	u32 reg = pu ? SOR_PWR_NORMAL_STATE_PU : SOR_PWR_NORMAL_STATE_PD;
+	if ((_sor1_r(NV_SOR_PWR) & SOR_PWR_NORMAL_STATE_PU) == reg)
+		return true;
+	_sor1_w(NV_SOR_PWR, reg | SOR_PWR_SETTING_NEW_TRIGGER);
+	return _sor1_poll(NV_SOR_PWR, SOR_PWR_SETTING_NEW_TRIGGER, 0u, 250u);
+}
+
 static bool _sor1_attach_head1(void)
 {
+	if (!_sor1_set_power_state(true))
+		dock_log_printf("DP: WARN SOR_PWR PU timeout PWR=0x%08X", _sor1_r(NV_SOR_PWR));
+
 	u32 saved_access = DISPLAY_B(DC_CMD_STATE_ACCESS);
 	DISPLAY_B(DC_CMD_STATE_ACCESS) = saved_access | WRITE_MUX_ACTIVE;
 
@@ -1610,11 +1638,13 @@ static void _sor1_detach_and_stop_dc(void)
 
 		_sor1_w(NV_SOR_STATE1, SOR_S1_OWNER_NONE | SOR_S1_SUBOWNER_NONE | SOR_S1_PROTO_LVDS);
 		_sor1_update();
+		(void)_sor1_set_power_state(false);
 		s_dp.sor_attached = false;
 	}
 
-	/* Stop DISPLAY_B cleanly */
-	if (CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_L) & BIT(CLK_L_DISP2))
+	/* Stop DISPLAY_B cleanly (ONLY if clock is enabled AND reset is deasserted!) */
+	if ((CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_L) & BIT(CLK_L_DISP2)) &&
+	    !(CLOCK(CLK_RST_CONTROLLER_RST_DEVICES_L) & BIT(CLK_L_DISP2)))
 	{
 		DISPLAY_B(DC_CMD_STATE_ACCESS) = READ_MUX_ASSEMBLY | WRITE_MUX_ASSEMBLY;
 		DISPLAY_B(DC_CMD_DISPLAY_WINDOW_HEADER) = WINDOW_A_SELECT;
@@ -1832,15 +1862,22 @@ void dp_dock_disable(void)
 	if (!s_dp.active && !s_dp.hw_powered && !s_dp.ldo8_on)
 		return;
 
-	/* Put DP sink to D3 power-save if HPD is still asserted. */
-	if (s_dp.hw_powered && (CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_Y) & BIT(CLK_Y_DPAUX1)))
+	bool dpaux_live = s_dp.hw_powered &&
+	                  (CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_Y) & BIT(CLK_Y_DPAUX1)) &&
+	                  !(CLOCK(CLK_RST_CONTROLLER_RST_DEVICES_Y) & BIT(CLK_Y_DPAUX1));
+	bool sor1_live  = s_dp.hw_powered &&
+	                  (CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_X) & BIT(CLK_X_SOR1)) &&
+	                  !(CLOCK(CLK_RST_CONTROLLER_RST_DEVICES_X) & BIT(CLK_X_SOR1));
+
+	/* Put DP sink to D3 power-save if DPAUX1 is live and HPD is still asserted. */
+	if (dpaux_live)
 	{
 		if (_dpaux1_is_hpd_high())
 			(void)_dpcd_write(DPCD_SET_POWER, DPCD_SET_POWER_D3);
 	}
 
-	/* Detach SOR1 and stop DISPLAY_B cleanly. */
-	if (s_dp.hw_powered && (CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_X) & BIT(CLK_X_SOR1)))
+	/* Detach SOR1 and stop DISPLAY_B cleanly (NEVER touch SOR1 MMIO while held in reset!). */
+	if (sor1_live)
 	{
 		_sor1_detach_and_stop_dc();
 		_sor1_set_clk_mux(0u); /* Return to sor_safe */
@@ -1849,11 +1886,13 @@ void dp_dock_disable(void)
 	}
 	else
 	{
+		s_dp.sor_attached = false;
+		s_dp.pad_powered  = false;
 		_sor1_detach_and_stop_dc();
 	}
 
 	/* Power down DPAUX1 hybrid pad. */
-	if (s_dp.hw_powered && (CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_Y) & BIT(CLK_Y_DPAUX1)))
+	if (dpaux_live)
 	{
 		_dpaux1_w(DPAUX_INTR_EN_AUX, 0u);
 		_dpaux1_w(DPAUX_HYBRID_SPARE, 1u); /* Power down */

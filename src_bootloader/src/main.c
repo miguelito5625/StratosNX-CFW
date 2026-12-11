@@ -392,7 +392,7 @@ void ipl_main(void)
 			}
 			else if (dock_pd_is_dp_ready())
 			{
-				if (dp_retry_count < 12u && (s32)(now - next_dp_retry) >= 0)
+				if (dp_retry_count < 3u && (s32)(now - next_dp_retry) >= 0)
 				{
 					dock_log_printf("MAIN: invoking dp_dock_enable(lanes=%u) attempt=%u",
 					                dock_pd_get_lanes(), dp_retry_count + 1u);
@@ -403,15 +403,16 @@ void ipl_main(void)
 							focused = UI_ITEM_ATMOSPHERE;
 						strcpy(toast, "Dock HDMI 720p Active");
 						toast_col   = 0xFF38EEFF;
-						toast_until = now + 3000u;
+						toast_until = get_tmr_ms() + 3000u;
 						dirty = true;
 					}
 					else
 					{
 						dp_retry_count++;
-						next_dp_retry = now + 700u;
-						dock_log_printf("MAIN: dp_dock_enable failed (retry=%u/12)", dp_retry_count);
+						next_dp_retry = get_tmr_ms() + 2000u;
+						dock_log_printf("MAIN: dp_dock_enable failed (retry=%u/3)", dp_retry_count);
 					}
+					last_dock_ms = get_tmr_ms();
 				}
 			}
 			else
