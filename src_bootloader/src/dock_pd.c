@@ -17,6 +17,7 @@
 #include <utils/types.h>
 #include <utils/util.h>
 
+#include "dock_log.h"
 #include "dock_pd.h"
 
 #define BM92T36_I2C_ADDR            0x18u
@@ -124,16 +125,19 @@
 #define VDM_ND_HOST                 1u
 #define VDM_ND_REQST                0x00u
 
-/* Tegra210 I2C1 packet-mode register offsets (for writes > 8 bytes with proper STOP) */
+/* Tegra210 I2C1 packet-mode register offsets (clean STOP + REP_START) */
 #define I2C_CNFG                    (0x00u / 4u)
 #define I2C_CMD_ADDR0               (0x04u / 4u)
 #define I2C_STATUS                  (0x1Cu / 4u)
 #define I2C_TX_FIFO                 (0x50u / 4u)
+#define I2C_RX_FIFO                 (0x54u / 4u)
 #define I2C_PACKET_TRANSFER_STATUS  (0x58u / 4u)
 #define I2C_FIFO_CONTROL            (0x5Cu / 4u)
+#define I2C_FIFO_STATUS             (0x60u / 4u)
 #define I2C_CONFIG_LOAD             (0x8Cu / 4u)
 
 #define I2C_CNFG_CMD1_WRITE         (0u << 6)
+#define I2C_CNFG_CMD1_READ          BIT(6)
 #define I2C_CNFG_NORMAL_MODE_GO     BIT(9)
 #define I2C_CNFG_PACKET_MODE_GO     BIT(10)
 #define I2C_CNFG_NEW_MASTER_FSM     BIT(11)
@@ -142,8 +146,11 @@
 #define I2C_STATUS_BUSY             BIT(8)
 #define I2C_FIFO_RX_FLUSH           BIT(0)
 #define I2C_FIFO_TX_FLUSH           BIT(1)
+#define I2C_FIFO_RX_FULL_CNT        0xFu
 #define I2C_PKT_PROT_I2C            BIT(4)
+#define I2C_HDR_REP_START           BIT(16)
 #define I2C_HDR_IE_ENABLE           BIT(17)
+#define I2C_HDR_READ                BIT(19)
 #define I2C_PKT_XFER_COMPLETE       BIT(24)
 #define I2C_CFG_LOAD_MSTR           BIT(0)
 #define I2C_CFG_LOAD_TIMEOUT        BIT(2)
@@ -244,7 +251,37 @@ static struct
 	bm92t_state_t state;
 	u32           state_ts_ms;
 	u32           init_ts_ms;
+	u32           last_pdo_try_ms;
+	bool          have_prev_regs;
+	u16           prev_s1;
+	u16           prev_s2;
+	u16           prev_dp_st;
 } s_pd;
+
+#if DOCK_DEBUG_LOG_ENABLE
+static const char * const s_state_names[] = {
+	"ST_INIT",
+	"ST_NEW_PDO",
+	"ST_PS_RDY_SENT",
+	"ST_DR_SWAP_SENT",
+	"ST_VDM_DISC_ID_SENT",
+	"ST_VDM_ACCEPT_DISC_ID",
+	"ST_VDM_DISC_SVID_SENT",
+	"ST_VDM_ACCEPT_DISC_SVID",
+	"ST_VDM_DISC_MODE_SENT",
+	"ST_VDM_ACCEPT_DISC_MODE",
+	"ST_VDM_ENTER_ND_SENT",
+	"ST_VDM_ACCEPT_ENTER_ND",
+	"ST_DP_DISCOVER_MODE",
+	"ST_DP_CFG_START_HPD_SENT",
+	"ST_VDM_ND_QUERY_SENT",
+	"ST_VDM_ACCEPT_ND_QUERY",
+	"ST_VDM_ND_LED_SENT",
+	"ST_VDM_ACCEPT_ND_LED",
+	"ST_ND_HANDLED",
+	"ST_NORMAL_HANDLED"
+};
+#endif
 
 static void _i2c1_load_cfg_wait(vu32 *base)
 {
@@ -339,9 +376,81 @@ static int _bm92t_write_raw(const u8 *buf, u32 len)
 	return _bm92t_write_packet(buf, len);
 }
 
+/*
+ * Clean packet-mode repeated-start read on I2C_1 (1-byte reg + up to 32-byte RX)
+ * with early NOACK detection and BUSY completion wait.
+ */
+static int _bm92t_read_packet(u8 reg, u8 *rx_buf, u32 rx_size)
+{
+	if (!rx_buf || rx_size == 0 || rx_size > 32u)
+		return 1;
+
+	vu32 *base = (vu32 *)I2C_BASE; /* I2C_1 offset is 0x0 */
+	int res = 0;
+
+	base[I2C_CMD_ADDR0] = (BM92T36_I2C_ADDR << 1) | 1u;
+	base[I2C_CNFG] = I2C_CNFG_DEBOUNCE_4T | I2C_CNFG_NEW_MASTER_FSM | I2C_CNFG_CMD1_READ;
+	base[I2C_FIFO_CONTROL] = I2C_FIFO_RX_FLUSH | I2C_FIFO_TX_FLUSH;
+	_i2c1_load_cfg_wait(base);
+
+	base[I2C_CNFG] = (base[I2C_CNFG] & ~I2C_CNFG_NORMAL_MODE_GO) | I2C_CNFG_PACKET_MODE_GO;
+
+	/* Packet 1: write 1-byte register address with Repeated START */
+	base[I2C_TX_FIFO] = I2C_PKT_PROT_I2C;
+	base[I2C_TX_FIFO] = 0u; /* tx_size - 1 */
+	base[I2C_TX_FIFO] = I2C_HDR_REP_START | (BM92T36_I2C_ADDR << 1);
+	base[I2C_TX_FIFO] = (u32)reg;
+
+	/* Packet 2: read rx_size bytes followed by STOP */
+	base[I2C_TX_FIFO] = I2C_PKT_PROT_I2C;
+	base[I2C_TX_FIFO] = rx_size - 1u;
+	base[I2C_TX_FIFO] = I2C_HDR_READ | (BM92T36_I2C_ADDR << 1);
+
+	u32 rem = rx_size;
+	u32 deadline = get_tmr_ms() + 150u;
+	while (rem)
+	{
+		if (base[I2C_FIFO_STATUS] & I2C_FIFO_RX_FULL_CNT)
+		{
+			u32 chunk = MIN(rem, 4u);
+			u32 word = base[I2C_RX_FIFO];
+			memcpy(rx_buf, &word, chunk);
+			rx_buf += chunk;
+			rem -= chunk;
+			continue;
+		}
+		if (base[I2C_STATUS] & I2C_STATUS_NOACK)
+		{
+			res = 1;
+			break;
+		}
+		if ((s32)(get_tmr_ms() - deadline) >= 0)
+		{
+			res = 1;
+			break;
+		}
+		usleep(15);
+	}
+
+	if (!res)
+	{
+		u32 bus_wait = get_tmr_ms() + 10u;
+		while ((base[I2C_STATUS] & I2C_STATUS_BUSY) &&
+		       (s32)(get_tmr_ms() - bus_wait) < 0)
+			usleep(10);
+	}
+
+	if (base[I2C_STATUS] & I2C_STATUS_NOACK)
+		res = 1;
+
+	usleep(20);
+	base[I2C_CNFG] &= ~(I2C_CNFG_PACKET_MODE_GO | I2C_CNFG_NORMAL_MODE_GO);
+	return res;
+}
+
 static int _bm92t_read_reg(u8 reg, u8 *buf, u32 len)
 {
-	return i2c_recv_buf_big(buf, len, I2C_1, BM92T36_I2C_ADDR, reg);
+	return _bm92t_read_packet(reg, buf, len);
 }
 
 static int _bm92t_read_u16(u8 reg, u16 *out)
@@ -371,6 +480,10 @@ static int _bm92t_send_vdm(const u8 *msg, u32 len)
 
 static void _bm92t_set_state(bm92t_state_t st)
 {
+#if DOCK_DEBUG_LOG_ENABLE
+	if (st != s_pd.state)
+		dock_log_printf("PD: state %s -> %s", s_state_names[s_pd.state], s_state_names[st]);
+#endif
 	s_pd.state = st;
 	s_pd.state_ts_ms = get_tmr_ms();
 }
@@ -422,9 +535,11 @@ static void _bm92t_system_reset_auto(bool force)
 
 	if (force)
 	{
+		dock_log_printf("PD: SYS_RESET (force)");
 		_bm92t_send_cmd(CMD_SYS_RESET);
 		msleep(35);
 		_bm92t_read_u16(REG_ALERT_STATUS, &alert);
+		dock_log_printf("PD: post force SYS_RESET alert=0x%04X", alert);
 		return;
 	}
 
@@ -433,13 +548,19 @@ static void _bm92t_system_reset_auto(bool force)
 	if (_bm92t_read_u16(REG_DP_STATUS, &dp_st))
 		return;
 
+	dock_log_printf("PD: pre-reset s1=0x%04X dp_st=0x%04X plugged=%u dfp=%u cmd_ok=%u",
+	                s1, dp_st, _is_plugged(s1) ? 1u : 0u,
+	                _is_dfp(s1) ? 1u : 0u, _is_lastcmd_ok(s1) ? 1u : 0u);
+
 	if (_is_plugged(s1))
 	{
 		if (_is_dfp(s1) || (dp_st & DP_STATUS_DP_EN) || !_is_lastcmd_ok(s1))
 		{
+			dock_log_printf("PD: triggering auto SYS_RESET");
 			_bm92t_send_cmd(CMD_SYS_RESET);
 			msleep(100);
 			_bm92t_read_u16(REG_ALERT_STATUS, &alert);
+			dock_log_printf("PD: post auto SYS_RESET alert=0x%04X", alert);
 		}
 	}
 }
@@ -483,16 +604,27 @@ static bool _bm92t_check_pdo(void)
 	memset(&s_pd.pdo, 0, sizeof(s_pd.pdo));
 
 	if (_bm92t_read_reg(REG_READ_PDOS_SRC, pdos_raw, sizeof(pdos_raw)))
+	{
+		dock_log_printf("PD: check_pdo I2C read failed");
 		return false;
+	}
 
 	u32 byte_cnt = pdos_raw[0];
 	if (byte_cnt > 28u)
 		byte_cnt = 28u;
 	u32 pdos_no = byte_cnt / sizeof(pd_object_t);
+	dock_log_printf("PD: check_pdo raw_bytes=%u count=%u", pdos_raw[0], pdos_no);
 	if (pdos_no == 0)
 		return false;
 
 	memcpy(pdo, pdos_raw + 1, pdos_no * sizeof(pd_object_t));
+
+	for (u32 i = 0; i < pdos_no; i++)
+	{
+		dock_log_printf("PD:  PDO[%u]: type=%u %umV %umA info=0x%03X",
+		                i + 1u, (u32)pdo[i].type,
+		                (u32)pdo[i].volt * 50u, (u32)pdo[i].amp * 10u, (u32)pdo[i].info);
+	}
 
 	if (pdo[0].info & PDO_INFO_DR_DATA)
 		s_pd.drd_support = true;
@@ -510,8 +642,11 @@ static bool _bm92t_check_pdo(void)
 		{
 			s_pd.pdo_no = 2u;
 			s_pd.pdo = pdo[1];
+			dock_log_printf("PD: matched Nintendo Dock PDO#2 (15V %umA, drd=%u)",
+			                a1, s_pd.drd_support ? 1u : 0u);
 			return true;
 		}
+		dock_log_printf("PD: 2-PDO non-dock rejected (v1=%u a1=%u type=%u)", v1, a1, (u32)pdo[1].type);
 		return false;
 	}
 
@@ -540,6 +675,9 @@ static bool _bm92t_check_pdo(void)
 		}
 	}
 
+	dock_log_printf("PD: selected generic PDO#%u (%umV %umA, drd=%u)",
+	                s_pd.pdo_no, (u32)s_pd.pdo.volt * 50u, (u32)s_pd.pdo.amp * 10u,
+	                s_pd.drd_support ? 1u : 0u);
 	return (s_pd.pdo_no != 0);
 }
 
@@ -559,8 +697,14 @@ static bool _bm92t_send_rdo(void)
 	memcpy(&msg[2], &rdo, sizeof(rdo));
 
 	if (_bm92t_write_raw(msg, sizeof(msg)))
+	{
+		dock_log_printf("PD: send_rdo write SET_RDO failed");
 		return false;
-	return (_bm92t_send_cmd(CMD_SEND_RDO) == 0);
+	}
+	int err = _bm92t_send_cmd(CMD_SEND_RDO);
+	dock_log_printf("PD: send_rdo obj=%u max=%umA op=%umA err=%d",
+	                s_pd.pdo_no, (u32)s_pd.pdo.amp * 10u, s_pd.charging_limit, err);
+	return (err == 0);
 }
 
 static void _bm92t_send_nd_led(u8 duty, u8 time_on, u8 time_off, u8 fade)
@@ -580,7 +724,12 @@ static bool _bm92t_handle_dp_config_and_hpd(void)
 	memset(msg, 0, sizeof(msg));
 
 	if (_bm92t_read_reg(REG_INCOMING_VDM, msg, sizeof(msg)))
+	{
+		dock_log_printf("PD: dp_cfg read INCOMING_VDM failed");
 		return false;
+	}
+
+	dock_log_hex("PD: dp_cfg INCOMING_VDM:", msg, sizeof(msg));
 
 	u8 cfg[6] = {
 		REG_OUTGOING_VDM, 0x04,
@@ -629,15 +778,27 @@ static bool _bm92t_handle_dp_config_and_hpd(void)
 	}
 
 	if (msg[0] != 4u || valid_lanes == 0)
+	{
+		dock_log_printf("PD: dp_cfg invalid msg[0]=%u valid_lanes=%u nin=%u",
+		                msg[0], valid_lanes, s_pd.is_nintendo_dock ? 1u : 0u);
 		return false;
+	}
 
 	if (_bm92t_write_raw(cfg, sizeof(cfg)))
+	{
+		dock_log_printf("PD: dp_cfg write OUTGOING_VDM failed");
 		return false;
+	}
 
 	if (_bm92t_send_cmd(CMD_DP_CFG_AND_START_HPD))
+	{
+		dock_log_printf("PD: dp_cfg CMD_DP_CFG_AND_START_HPD failed");
 		return false;
+	}
 
 	s_pd.active_lanes = (valid_lanes > s_pd.preferred_lanes) ? s_pd.preferred_lanes : valid_lanes;
+	dock_log_printf("PD: dp_cfg sent cfg=[%02X %02X %02X %02X] valid_lanes=%u active_lanes=%u",
+	                cfg[2], cfg[3], cfg[4], cfg[5], valid_lanes, s_pd.active_lanes);
 	return true;
 }
 
@@ -648,24 +809,32 @@ bool dock_pd_init(void)
 	/* Switch Lite (Hoag) has no DisplayPort mux/output and repurposes LDO8 for I2C1. */
 	u32 hw_type = fuse_read_hw_type();
 	if (hw_type == FUSE_NX_HW_TYPE_HOAG)
+	{
+		dock_log_printf("PD: skipped on Switch Lite (hw_type=%u)", hw_type);
 		return false;
+	}
 
 	/* Icosa/Iowa have 2 DP lanes routed through PI3USB30532; Aula supports 2 (and 4 on Pin C). */
 	s_pd.preferred_lanes = (hw_type == FUSE_NX_HW_TYPE_AULA) ? 4u : 2u;
 	s_pd.active_lanes = 2u;
 
 	/* Probe BM92T36 over I2C_1 (already initialized by hw_init()). */
-	u16 fw_rev = 0, man_id = 0, dev_id = 0;
-	if (_bm92t_read_u16(REG_FW_REVISION, &fw_rev) ||
-	    _bm92t_read_u16(REG_MAN_ID, &man_id) ||
-	    _bm92t_read_u16(REG_DEV_ID, &dev_id))
+	u16 fw_type = 0, fw_rev = 0, man_id = 0, dev_id = 0;
+	int err_ft = _bm92t_read_u16(REG_FW_TYPE, &fw_type);
+	int err_fr = _bm92t_read_u16(REG_FW_REVISION, &fw_rev);
+	int err_mi = _bm92t_read_u16(REG_MAN_ID, &man_id);
+	int err_di = _bm92t_read_u16(REG_DEV_ID, &dev_id);
+
+	dock_log_printf("PD: probe hw=%u pref_lanes=%u err=[%d,%d,%d,%d] fw_type=0x%04X fw_rev=0x%04X man=0x%04X dev=0x%04X",
+	                hw_type, s_pd.preferred_lanes, err_ft, err_fr, err_mi, err_di,
+	                fw_type, fw_rev, man_id, dev_id);
+
+	/* Match Switch L4T bm92t_probe(): only require valid I2C response and fw_rev > 0x0644. */
+	if (err_fr != 0 || fw_rev <= 0x0644u || fw_rev == 0xFFFFu)
 	{
+		dock_log_printf("PD: probe FAILED (err_fr=%d fw_rev=0x%04X)", err_fr, fw_rev);
 		return false;
 	}
-
-	/* Verify ROHM BM92T36 (ManID 0x04B5, DevID 0x03B0) and firmware > 0x644. */
-	if (man_id != 0x04B5u || dev_id != 0x03B0u || fw_rev <= 0x0644u)
-		return false;
 
 	/* Configure VCONN enable GPIO (PK5) LOW before enabling 5V source rail. */
 	PINMUX_AUX(PINMUX_AUX_GPIO_PK5) = PINMUX_PULL_DOWN;
@@ -694,9 +863,13 @@ bool dock_pd_init(void)
 	_bm92t_set_state(ST_INIT);
 
 	/* Read initial plug presence. */
-	u16 s1 = 0;
+	u16 s1 = 0, s2 = 0, dp_st = 0;
 	if (!_bm92t_read_u16(REG_STATUS1, &s1))
 		s_pd.plugged = _is_plugged(s1);
+	(void)_bm92t_read_u16(REG_STATUS2, &s2);
+	(void)_bm92t_read_u16(REG_DP_STATUS, &dp_st);
+	dock_log_printf("PD: init OK s1=0x%04X s2=0x%04X dp_st=0x%04X plugged=%u",
+	                s1, s2, dp_st, s_pd.plugged ? 1u : 0u);
 
 	msleep(60);
 	return true;
@@ -716,7 +889,19 @@ void dock_pd_poll(void)
 		return;
 	if (_bm92t_read_u16(REG_DP_STATUS, &dp_st))
 		return;
-	(void)dp_st;
+
+	if ((alert && alert != ALERT_DP_EVENT) || !s_pd.have_prev_regs ||
+	    s1 != s_pd.prev_s1 || s2 != s_pd.prev_s2 || dp_st != s_pd.prev_dp_st)
+	{
+#if DOCK_DEBUG_LOG_ENABLE
+		dock_log_printf("PD: poll st=%s alert=0x%04X s1=0x%04X s2=0x%04X dp=0x%04X",
+		                s_state_names[s_pd.state], alert, s1, s2, dp_st);
+#endif
+		s_pd.have_prev_regs = true;
+		s_pd.prev_s1 = s1;
+		s_pd.prev_s2 = s2;
+		s_pd.prev_dp_st = dp_st;
+	}
 
 	s_pd.plugged = _is_plugged(s1);
 
@@ -727,6 +912,7 @@ void dock_pd_poll(void)
 	/* Internal BM92T36 fault recovery. */
 	if (s1 & STATUS1_FAULT_MASK)
 	{
+		dock_log_printf("PD: FAULT in s1=0x%04X alert=0x%04X", s1, alert);
 		s_pd.dp_ready = false;
 		s_pd.is_nintendo_dock = false;
 		_bm92t_set_state(ST_INIT);
@@ -748,6 +934,7 @@ void dock_pd_poll(void)
 
 	if (alert & ALERT_SRC_FAULT)
 	{
+		dock_log_printf("PD: ALERT_SRC_FAULT -> CMD_PD_HARD_RST");
 		_bm92t_send_cmd(CMD_PD_HARD_RST);
 		s_pd.dp_ready = false;
 		s_pd.is_nintendo_dock = false;
@@ -760,6 +947,7 @@ void dock_pd_poll(void)
 	{
 		if (s_pd.state != ST_INIT || s_pd.dp_ready)
 		{
+			dock_log_printf("PD: unplugged -> reset state");
 			s_pd.dp_ready = false;
 			s_pd.is_nintendo_dock = false;
 			_bm92t_set_state(ST_INIT);
@@ -774,7 +962,7 @@ void dock_pd_poll(void)
 		if ((alert & ALERT_CONTRACT) && !s_pd.first_init)
 		{
 			if (!(alert & ALERT_PDO))
-				msleep(150);
+				msleep(300);
 		}
 		else if (!s_pd.first_init)
 		{
@@ -792,9 +980,14 @@ void dock_pd_poll(void)
 	    s_pd.state != ST_NORMAL_HANDLED &&
 	    (now - s_pd.state_ts_ms) > 2500u)
 	{
+#if DOCK_DEBUG_LOG_ENABLE
+		dock_log_printf("PD: WATCHDOG timeout in %s (s1=0x%04X dp=0x%04X)",
+		                s_state_names[s_pd.state], s1, dp_st);
+#endif
 		s_pd.dp_ready = false;
 		_bm92t_set_state(ST_INIT);
 		s_pd.first_init = true;
+		s_pd.init_ts_ms = now;
 		return;
 	}
 
@@ -828,15 +1021,14 @@ void dock_pd_poll(void)
 			s_pd.first_init = false;
 
 		if ((alert & ALERT_CONTRACT) ||
-		    (s_pd.first_init && (s1 & STATUS1_SPDSNK)))
+		    (s_pd.first_init && (s1 & STATUS1_SPDSNK) && (now - s_pd.last_pdo_try_ms >= 150u)))
 		{
+			s_pd.last_pdo_try_ms = now;
+			if ((alert & ALERT_PLUGPULL) && (alert & ALERT_CONTRACT) && !(alert & ALERT_PDO))
+				msleep(300);
+
 			if (!_bm92t_check_pdo())
-			{
-				/* Non-PD charger or PDOs not arrived yet; only clear first_init once contract arrived. */
-				if (alert & ALERT_CONTRACT)
-					s_pd.first_init = false;
 				break;
-			}
 
 			s_pd.first_init = false;
 			if (_bm92t_send_rdo())
@@ -904,6 +1096,9 @@ void dock_pd_poll(void)
 
 			vd_object_t vdo;
 			memcpy(&vdo, &vdm[5], sizeof(vdo));
+			dock_log_hex("PD: DISC_ID VDM:", vdm, 21u);
+			dock_log_printf("PD: VDO type=%u vid=0x%04X pid=0x%04X modal=%u",
+			                (u32)vdo.type, (u32)vdo.vid, (u32)vdo.pid, (u32)vdo.modal);
 
 			if (vdo.type == VDO_ID_TYPE_ALTERNATE &&
 			    vdo.vid == VID_NINTENDO &&
@@ -934,14 +1129,16 @@ void dock_pd_poll(void)
 		if (alert & ALERT_CMD_DONE)
 		{
 			memset(vdm, 0, sizeof(vdm));
-			if (!_bm92t_read_reg(REG_INCOMING_VDM, vdm, sizeof(vdm)) &&
-			    vdm[1] == (VDM_ACK | VDM_CMD_DISC_SVID))
+			int r = _bm92t_read_reg(REG_INCOMING_VDM, vdm, sizeof(vdm));
+			dock_log_hex("PD: DISC_SVID VDM:", vdm, 13u);
+			if (!r && vdm[1] == (VDM_ACK | VDM_CMD_DISC_SVID))
 			{
 				if (_bm92t_send_vdm(s_vdm_discover_mode, sizeof(s_vdm_discover_mode)) == 0)
 					_bm92t_set_state(ST_VDM_DISC_MODE_SENT);
 			}
 			else
 			{
+				dock_log_printf("PD: DISC_SVID rejected r=%d", r);
 				_bm92t_set_state(ST_NORMAL_HANDLED);
 			}
 		}
@@ -959,7 +1156,9 @@ void dock_pd_poll(void)
 		if (alert & ALERT_CMD_DONE)
 		{
 			memset(vdm, 0, sizeof(vdm));
-			if (!_bm92t_read_reg(REG_INCOMING_VDM, vdm, sizeof(vdm)) &&
+			int r = _bm92t_read_reg(REG_INCOMING_VDM, vdm, sizeof(vdm));
+			dock_log_hex("PD: DISC_MODE VDM:", vdm, 13u);
+			if (!r &&
 			    vdm[0] > 4u &&
 			    vdm[1] == (VDM_ACK | VDM_CMD_DISC_MODE) &&
 			    vdm[2] == VDM_STRUCTURED &&
@@ -975,6 +1174,7 @@ void dock_pd_poll(void)
 			}
 			else
 			{
+				dock_log_printf("PD: DISC_MODE no DP UFP_D r=%d", r);
 				_bm92t_set_state(ST_NORMAL_HANDLED);
 			}
 		}
@@ -992,7 +1192,9 @@ void dock_pd_poll(void)
 		if (alert & ALERT_CMD_DONE)
 		{
 			memset(vdm, 0, sizeof(vdm));
-			if (!_bm92t_read_reg(REG_INCOMING_VDM, vdm, sizeof(vdm)) &&
+			int r = _bm92t_read_reg(REG_INCOMING_VDM, vdm, sizeof(vdm));
+			dock_log_hex("PD: ENTER_ND VDM:", vdm, 9u);
+			if (!r &&
 			    vdm[1] == (VDM_ACK | VDM_CMD_ENTER_MODE) &&
 			    vdm[2] == (VDM_STRUCTURED | 1u) &&
 			    vdm[3] == 0x7Eu && vdm[4] == 0x05u)
@@ -1005,6 +1207,7 @@ void dock_pd_poll(void)
 			}
 			else
 			{
+				dock_log_printf("PD: ENTER_ND failed r=%d", r);
 				_bm92t_set_state(ST_INIT);
 			}
 		}
@@ -1027,6 +1230,8 @@ void dock_pd_poll(void)
 			{
 				/* BM92T36 has routed DP mux (PI3USB30532) and started HPD forwarding! */
 				s_pd.dp_ready = true;
+				dock_log_printf("PD: DP ALT-MODE READY! lanes=%u nin_dock=%u dp_st=0x%04X",
+				                s_pd.active_lanes, s_pd.is_nintendo_dock ? 1u : 0u, dp_st);
 				if (s_pd.is_nintendo_dock)
 				{
 					_bm92t_send_vdm(s_vdm_nd_query_dev, sizeof(s_vdm_nd_query_dev));
@@ -1039,6 +1244,7 @@ void dock_pd_poll(void)
 			}
 			else
 			{
+				dock_log_printf("PD: CMD_DP_CFG_AND_START_HPD FAILED s1=0x%04X", s1);
 				_bm92t_set_state(ST_INIT);
 			}
 		}

@@ -24,6 +24,7 @@
 #include <utils/types.h>
 #include <utils/util.h>
 
+#include "dock_log.h"
 #include "dp_dock.h"
 
 /* =========================================================================
@@ -636,7 +637,10 @@ static bool _dpaux1_xfer(u32 cmd, u32 addr, u8 *data, u32 len)
 	while (true)
 	{
 		if (!_dpaux1_is_hpd_high())
+		{
+			dock_log_printf("DP: AUX abort HPD=0 cmd=0x%X addr=0x%X len=%u", cmd, addr, len);
 			return false;
+		}
 
 		_dpaux1_w(DPAUX_DP_AUXCTL, ctl | DPAUX_AUXCTL_TRANSACTREQ);
 		(void)_dpaux1_poll(DPAUX_DP_AUXCTL, DPAUX_AUXCTL_TRANSACTREQ, 0u, 40u);
@@ -648,7 +652,10 @@ static bool _dpaux1_xfer(u32 cmd, u32 addr, u8 *data, u32 len)
 		{
 			_dpaux1_w(DPAUX_DP_AUXSTAT, st);
 			if (timeout_retries-- == 0)
+			{
+				dock_log_printf("DP: AUX err cmd=0x%X addr=0x%X len=%u st=0x%08X", cmd, addr, len, st);
 				return false;
+			}
 			usleep(500);
 			continue;
 		}
@@ -659,13 +666,19 @@ static bool _dpaux1_xfer(u32 cmd, u32 addr, u8 *data, u32 len)
 		{
 			_dpaux1_w(DPAUX_DP_AUXSTAT, st);
 			if (defer_retries-- == 0)
+			{
+				dock_log_printf("DP: AUX defer exhausted cmd=0x%X addr=0x%X st=0x%08X", cmd, addr, st);
 				return false;
+			}
 			usleep(500);
 			continue;
 		}
 
 		if (rtype != DPAUX_AUXSTAT_REPLYTYPE_ACK)
+		{
+			dock_log_printf("DP: AUX non-ACK cmd=0x%X addr=0x%X st=0x%08X", cmd, addr, st);
 			return false;
+		}
 
 		if (!is_write)
 		{
@@ -749,16 +762,24 @@ static void _sor1_set_link_bw(u8 link_bw)
 
 static void _sor1_apply_prods(u8 link_bw)
 {
+	u32 loadadj = (link_bw <= DP_LINK_BW_RBR) ? 3u : 4u; /* Switch DTSI: RBR=3, HBR=4 */
+
 	_sor1_mod(NV_SOR_CLK_CNTRL, SOR_CLK_SEL_MASK, SOR_CLK_SEL_DIFF_DPCLK);
-	_sor1_mod(NV_SOR_PLL0, 0x0F000F10u, 0x01000310u);
-	_sor1_mod(NV_SOR_PLL1, 0x03F00100u, 0x00400100u);
-	_sor1_mod(NV_SOR_PLL3, 0x00002000u, 0x00002000u);
 	_sor1_w(NV_SOR_LVDS, 0u);
 	_sor1_mod(NV_SOR_DP_SPARE0, SOR_SPARE_SEQ_ENABLE, SOR_SPARE_SEQ_ENABLE);
 
-	if (!s_dp.is_t210)
+	if (s_dp.is_t210)
 	{
+		/* soc_t210_prods.dtsi -> sor1 prod_c_dp */
+		_sor1_mod(NV_SOR_PLL0, 0x0F000F10u, 0x01000310u);
+		_sor1_mod(NV_SOR_PLL1, 0x03F00100u, (loadadj << 20) | 0x00000100u);
+		_sor1_mod(NV_SOR_PLL3, 0x00002000u, 0x00002000u);
+	}
+	else
+	{
+		/* soc_t210b01_prods.dtsi -> sor1 prod_c_dp + prod_c_rbr/hbr/hbr2 */
 		_sor1_mod(NV_SOR_PLL0, 0x000F0000u, 0x00050000u);
+		_sor1_mod(NV_SOR_PLL1, 0x00F00100u, (loadadj << 20) | 0x00000100u);
 		_sor1_mod(NV_SOR_DP_PADCTL0, SOR_PADCTL_TX_PU_VAL_MASK,
 		          ((link_bw > DP_LINK_BW_HBR) ? 0x20u : 0x10u) << SOR_PADCTL_TX_PU_VAL_SHIFT);
 		_sor1_mod(NV_SOR_T210B01_PLL4, 0x00400000u, 0u);
@@ -803,6 +824,8 @@ static void _sor1_rterm_cal(void)
 
 	_sor1_io_set_dpd(false);
 	usleep(20);
+
+	dock_log_printf("DP: rterm_cal done termadj=%u PLL1=0x%08X", termadj, _sor1_r(NV_SOR_PLL1));
 }
 
 static void _sor1_dp_pad_power_up(void)
@@ -1139,11 +1162,18 @@ static void _lt_wait_aux(u8 aux_rd_interval, bool is_cr)
 		msleep((u32)aux_rd_interval * 4u);
 }
 
-static bool _lt_read_status(u32 n_lanes, bool *cr_ok, bool *ce_ok, u32 *cr_mask)
+static bool _lt_read_status(u32 n_lanes, bool *cr_ok, bool *ce_ok, u32 *cr_mask, u8 raw_st[3])
 {
 	u8 st[3] = { 0, 0, 0 }; /* 0x202, 0x203, 0x204 */
 	if (!_dpcd_read_buf(DPCD_LANE0_1_STATUS, st, 3u))
 		return false;
+
+	if (raw_st)
+	{
+		raw_st[0] = st[0];
+		raw_st[1] = st[1];
+		raw_st[2] = st[2];
+	}
 
 	bool cr = true;
 	bool ce = true;
@@ -1221,11 +1251,16 @@ static bool _dp_train_current_cfg(const dp_link_cfg_t *cfg)
 
 		bool cr_ok = false, ce_ok = false;
 		u32 cr_mask = 0u;
-		if (!_lt_read_status(n_lanes, &cr_ok, &ce_ok, &cr_mask))
+		u8 raw_st[3] = { 0, 0, 0 };
+		if (!_lt_read_status(n_lanes, &cr_ok, &ce_ok, &cr_mask, raw_st))
 		{
+			dock_log_printf("DP: LT CR#%u read_status failed", attempt);
 			_dp_set_tpg(0u, n_lanes);
 			return false;
 		}
+		dock_log_printf("DP: LT CR#%u vs=[%u,%u] pe=[%u,%u] st=[%02X %02X %02X] cr=%u",
+		                attempt, vs[0], vs[1], pe[0], pe[1],
+		                raw_st[0], raw_st[1], raw_st[2], cr_ok ? 1u : 0u);
 		if (cr_ok)
 		{
 			cr_passed = true;
@@ -1242,6 +1277,7 @@ static bool _dp_train_current_cfg(const dp_link_cfg_t *cfg)
 		memcpy(prev_vs, vs, sizeof(prev_vs));
 		if (!_lt_read_adjust(n_lanes, pc2_supported, vs, pe, pc))
 		{
+			dock_log_printf("DP: LT CR#%u read_adjust failed", attempt);
 			_dp_set_tpg(0u, n_lanes);
 			return false;
 		}
@@ -1261,6 +1297,7 @@ static bool _dp_train_current_cfg(const dp_link_cfg_t *cfg)
 
 	if (!cr_passed)
 	{
+		dock_log_printf("DP: LT CR FAILED");
 		_dp_set_tpg(0u, n_lanes);
 		return false;
 	}
@@ -1275,7 +1312,16 @@ static bool _dp_train_current_cfg(const dp_link_cfg_t *cfg)
 
 		bool cr_ok = false, ce_ok = false;
 		u32 cr_mask = 0u;
-		if (!_lt_read_status(n_lanes, &cr_ok, &ce_ok, &cr_mask) || !cr_ok)
+		u8 raw_st[3] = { 0, 0, 0 };
+		if (!_lt_read_status(n_lanes, &cr_ok, &ce_ok, &cr_mask, raw_st))
+		{
+			dock_log_printf("DP: LT CE#%u read_status failed", attempt);
+			break;
+		}
+		dock_log_printf("DP: LT CE#%u vs=[%u,%u] pe=[%u,%u] st=[%02X %02X %02X] cr=%u ce=%u",
+		                attempt, vs[0], vs[1], pe[0], pe[1],
+		                raw_st[0], raw_st[1], raw_st[2], cr_ok ? 1u : 0u, ce_ok ? 1u : 0u);
+		if (!cr_ok)
 			break;
 
 		if (ce_ok)
@@ -1293,6 +1339,7 @@ static bool _dp_train_current_cfg(const dp_link_cfg_t *cfg)
 	}
 
 	_dp_set_tpg(0u, n_lanes);
+	dock_log_printf("DP: LT result ce_passed=%u", ce_passed ? 1u : 0u);
 	return ce_passed;
 }
 
@@ -1317,22 +1364,44 @@ static bool _dp_apply_and_train(dp_link_cfg_t *cfg)
 			cfg->link_bw    = bw;
 			cfg->lane_count = lanes;
 			if (!_dp_calc_config(cfg))
+			{
+				dock_log_printf("DP: calc_config rejected bw=0x%02X lanes=%u", bw, lanes);
 				continue;
+			}
+
+			dock_log_printf("DP: try bw=0x%02X lanes=%u tu=%u wm=%u cnt=%u frac=%u pol=%u hb=%u vb=%u",
+			                bw, lanes, cfg->tu_size, cfg->watermark,
+			                cfg->active_count, cfg->active_frac, cfg->active_polarity,
+			                cfg->hblank_sym, cfg->vblank_sym);
 
 			/* Switch to safe clk while updating link rate & lanes */
 			_sor1_set_clk_mux(0u);
 			_sor1_set_link_bw(cfg->link_bw);
 			_sor1_apply_prods(cfg->link_bw);
 			if (!_sor1_power_lanes(cfg->lane_count, true))
+			{
+				dock_log_printf("DP: power_lanes(%u) timeout", cfg->lane_count);
 				continue;
+			}
 
-			/* Configure sink DPCD link parameters */
-			u8 lc_dpcd = cfg->lane_count | (cfg->enhanced_framing ? DPCD_LANE_COUNT_ENHANCED_FRAME_EN : 0u);
+			/* Configure sink DPCD link parameters (lane count before enhanced framing, per L4T) */
 			if (!_dpcd_write(DPCD_MAIN_LINK_CHANNEL_CODING_SET, 0x01u) ||
 			    !_dpcd_write(DPCD_DOWNSPREAD_CTRL, 0x00u) ||
 			    !_dpcd_write(DPCD_LINK_BW_SET, cfg->link_bw) ||
-			    !_dpcd_write(DPCD_LANE_COUNT_SET, lc_dpcd))
+			    !_dpcd_write(DPCD_LANE_COUNT_SET, cfg->lane_count))
+			{
+				dock_log_printf("DP: DPCD link config write failed");
 				continue;
+			}
+			if (cfg->enhanced_framing)
+			{
+				if (!_dpcd_write(DPCD_LANE_COUNT_SET,
+				                 cfg->lane_count | DPCD_LANE_COUNT_ENHANCED_FRAME_EN))
+				{
+					dock_log_printf("DP: DPCD enhanced_framing write failed");
+					continue;
+				}
+			}
 
 			_sor1_program_tu_and_symbols(cfg);
 			_sor1_mod(NV_SOR_DP_LINKCTL0, SOR_LINKCTL_ENABLE, SOR_LINKCTL_ENABLE);
@@ -1340,6 +1409,9 @@ static bool _dp_apply_and_train(dp_link_cfg_t *cfg)
 
 			/* Switch SOR1 clock to macro brick clock */
 			_sor1_set_clk_mux(1u);
+			dock_log_printf("DP: SOR1 clk_src=0x%08X PTO_SOR1=%u kHz",
+			                CLOCK(CLK_RST_CONTROLLER_CLK_SOURCE_SOR1),
+			                clock_get_dev_freq(CLK_PTO_SOR1));
 
 			if (_dp_train_current_cfg(cfg))
 				return true;
@@ -1361,6 +1433,12 @@ static void _display_b_setup_720p(void)
 	usleep(20);
 	CLOCK(CLK_RST_CONTROLLER_RST_DEV_L_CLR) = BIT(CLK_L_DISP2);
 	usleep(20);
+
+	dock_log_printf("DP: DISP2 clk_src=0x%08X enb_l=0x%08X PTO_DISP2=%u kHz fb=0x%08X",
+	                CLOCK(CLK_RST_CONTROLLER_CLK_SOURCE_DISP2),
+	                CLOCK(CLK_RST_CONTROLLER_CLK_OUT_ENB_L),
+	                clock_get_dev_freq(CLK_PTO_DISP2),
+	                (u32)NYX_FB2_ADDRESS);
 
 	DISPLAY_B(DC_CMD_STATE_ACCESS) = READ_MUX_ASSEMBLY | WRITE_MUX_ASSEMBLY;
 	DISPLAY_B(DC_CMD_INT_ENABLE)   = 0u;
@@ -1476,6 +1554,8 @@ static bool _sor1_attach_head1(void)
 	_sor1_super_update();
 	if (!_sor1_poll(NV_SOR_TEST, SOR_TEST_ATTACHED_MASK, SOR_TEST_ATTACHED_TRUE, 250u))
 	{
+		dock_log_printf("DP: attach TIMEOUT NV_SOR_TEST=0x%08X PWR=0x%08X S1=0x%08X",
+		                _sor1_r(NV_SOR_TEST), _sor1_r(NV_SOR_PWR), _sor1_r(NV_SOR_STATE1));
 		DISPLAY_B(DC_CMD_STATE_ACCESS) = saved_access;
 		return false;
 	}
@@ -1484,21 +1564,28 @@ static bool _sor1_attach_head1(void)
 	_sor1_w(NV_SOR_SUPER_STATE1, SOR_SS1_HEAD_SLEEP | SOR_SS1_ORMODE_NORMAL | SOR_SS1_ATTACHED_YES);
 	_sor1_super_update();
 
-	/* Step 3: Start DISPLAY_B continuous scanout & enable DC -> SOR1 path directly in ACTIVE */
+	/* Step 3: Start DISPLAY_B continuous scanout first, then enable DC -> SOR1 path (per L4T) */
 	DISPLAY_B(DC_DISP_DISP_TIMING_OPTIONS) = VSYNC_H_POSITION(1);
-	DISPLAY_B(DC_DISP_DISP_WIN_OPTIONS)    = SOR1_ENABLE;
 	DISPLAY_B(DC_CMD_DISPLAY_COMMAND)      = DISP_CTRL_MODE_C_DISPLAY;
+	DISPLAY_B(DC_DISP_DISP_WIN_OPTIONS)    = SOR1_ENABLE;
 
 	/* Step 4: Wake SOR1 head */
 	_sor1_w(NV_SOR_SUPER_STATE1, SOR_SS1_HEAD_AWAKE | SOR_SS1_ORMODE_NORMAL | SOR_SS1_ATTACHED_YES);
 	_sor1_super_update();
-	(void)_sor1_poll(NV_SOR_TEST, SOR_TEST_HEAD_OPMODE_MASK, SOR_TEST_HEAD_OPMODE_AWAKE, 250u);
+	bool awake_ok = _sor1_poll(NV_SOR_TEST, SOR_TEST_HEAD_OPMODE_MASK, SOR_TEST_HEAD_OPMODE_AWAKE, 250u);
 
 	/* Keep ASSEMBLY in sync with ACTIVE so any future state update preserves SOR1_ENABLE & Win A */
 	DISPLAY_B(DC_CMD_STATE_ACCESS)      = saved_access;
 	DISPLAY_B(DC_DISP_DISP_WIN_OPTIONS) = SOR1_ENABLE;
 	DISPLAY_B(DC_CMD_STATE_CONTROL)     = GENERAL_UPDATE  | WIN_A_UPDATE;
 	DISPLAY_B(DC_CMD_STATE_CONTROL)     = GENERAL_ACT_REQ | WIN_A_ACT_REQ;
+
+	dock_log_printf("DP: attach DONE awake=%u TEST=0x%08X PWR=0x%08X S1=0x%08X SS1=0x%08X DC_CMD=0x%08X DC_WIN=0x%08X",
+	                awake_ok ? 1u : 0u,
+	                _sor1_r(NV_SOR_TEST), _sor1_r(NV_SOR_PWR),
+	                _sor1_r(NV_SOR_STATE1), _sor1_r(NV_SOR_SUPER_STATE1),
+	                DISPLAY_B(DC_CMD_DISPLAY_COMMAND),
+	                DISPLAY_B(DC_DISP_DISP_WIN_OPTIONS));
 
 	s_dp.sor_attached = true;
 	return true;
@@ -1561,6 +1648,8 @@ bool dp_dock_enable(u32 max_lanes)
 
 	memset(&s_dp, 0, sizeof(s_dp));
 	s_dp.is_t210 = (hw_get_chip_id() == GP_HIDREV_MAJOR_T210);
+	dock_log_printf("DP: enable start chip=0x%02X is_t210=%u max_lanes=%u",
+	                hw_get_chip_id(), s_dp.is_t210 ? 1u : 0u, max_lanes);
 
 	/* 1. Power up LDO8 (vdd-dp-pad: 1.05V on Erista T210, 1.00V on Mariko/OLED T210B01). */
 	max7762x_regulator_set_voltage(REGULATOR_LDO8, s_dp.is_t210 ? 1050000u : 1000000u);
@@ -1571,17 +1660,29 @@ bool dp_dock_enable(u32 max_lanes)
 	/* 2. Unpowergate DISB and SOR partitions following Tegra210 TRM sequence. */
 	_pmc_unpowergate_disb_sor();
 	s_dp.hw_powered = true;
+	dock_log_printf("DP: PMC pwrgate=0x%08X clamp=0x%08X",
+	                PMC(APBDEV_PMC_PWRGATE_STATUS), PMC(APBDEV_PMC_CLAMP_STATUS));
 
 	/* 3. Bring up DPAUX1 and wait briefly for Dock HPD assertion. */
 	_dpaux1_hw_init();
+	dock_log_printf("DP: DPAUX1 init padctl=0x%08X spare=0x%08X auxstat=0x%08X",
+	                _dpaux1_r(DPAUX_HYBRID_PADCTL),
+	                _dpaux1_r(DPAUX_HYBRID_SPARE),
+	                _dpaux1_r(DPAUX_DP_AUXSTAT));
 
-	u32 hpd_deadline = get_tmr_ms() + 250u;
+	u32 hpd_t0 = get_tmr_ms();
+	u32 hpd_deadline = hpd_t0 + 300u;
 	while (!_dpaux1_is_hpd_high())
 	{
 		if ((s32)(get_tmr_ms() - hpd_deadline) >= 0)
+		{
+			dock_log_printf("DP: FAIL HPD stayed LOW (auxstat=0x%08X)", _dpaux1_r(DPAUX_DP_AUXSTAT));
 			goto fail;
+		}
 		msleep(10);
 	}
+	dock_log_printf("DP: HPD HIGH after %u ms (auxstat=0x%08X)",
+	                get_tmr_ms() - hpd_t0, _dpaux1_r(DPAUX_DP_AUXSTAT));
 	/* Brief debounce after HPD goes high (DP bridges need ~15ms to initialize AUX). */
 	msleep(20);
 
@@ -1597,17 +1698,27 @@ bool dp_dock_enable(u32 max_lanes)
 		msleep(5);
 	}
 	if (!woke)
+	{
+		dock_log_printf("DP: FAIL sink D0 wake failed");
 		goto fail;
+	}
 
 	u8 caps[16];
 	memset(caps, 0, sizeof(caps));
 	if (!_dpcd_read_buf(DPCD_REV, caps, sizeof(caps)))
+	{
+		dock_log_printf("DP: FAIL DPCD caps read failed");
 		goto fail;
+	}
+	dock_log_hex("DP: DPCD 0x00..0x0F:", caps, sizeof(caps));
 
 	u8 sink_bw    = caps[DPCD_MAX_LINK_RATE];
 	u8 sink_lanes = caps[DPCD_MAX_LANE_COUNT] & DPCD_MAX_LANE_COUNT_MASK;
 	if (sink_bw < DP_LINK_BW_RBR || sink_lanes == 0u)
+	{
+		dock_log_printf("DP: FAIL invalid caps bw=0x%02X lanes=%u", sink_bw, sink_lanes);
 		goto fail;
+	}
 
 	/* Cap at HBR (2.70 Gbps): plenty of margin for 720p60 with superior cable/dock stability. */
 	u8 cap_bw = (sink_bw >= DP_LINK_BW_HBR) ? DP_LINK_BW_HBR : DP_LINK_BW_RBR;
@@ -1627,15 +1738,31 @@ bool dp_dock_enable(u32 max_lanes)
 	s_dp.cfg.link_bw          = cap_bw;
 	s_dp.cfg.lane_count       = cap_lanes;
 
+	dock_log_printf("DP: caps rev=0x%02X sink_bw=0x%02X->0x%02X sink_lanes=%u->%u ef=%u tps3=%u assr=%u aux_rd=%u",
+	                caps[0], sink_bw, cap_bw, sink_lanes, cap_lanes,
+	                s_dp.cfg.enhanced_framing ? 1u : 0u,
+	                s_dp.cfg.tps3_supported ? 1u : 0u,
+	                s_dp.cfg.assr_cap ? 1u : 0u,
+	                s_dp.cfg.aux_rd_interval);
+
 	/* Write NVIDIA source IEEE OUI (0x00044B) as Tegra L4T does. */
 	static const u8 nv_oui[3] = { 0x00, 0x04, 0x4B };
 	(void)_dpcd_write_buf(DPCD_SOURCE_IEEE_OUI, nv_oui, sizeof(nv_oui));
 
 	/* 5. Lock PLL_D2 (74.250 MHz) and PLL_DP (270.000 MHz), enable DP2 & SOR1 clocks. */
 	if (!_pll_d2_enable_74250khz())
+	{
+		dock_log_printf("DP: FAIL PLL_D2 lock timeout BASE=0x%08X", CLOCK(CLK_RST_CONTROLLER_PLLD2_BASE));
 		goto fail;
+	}
 	if (!_pll_dp_enable_270mhz())
+	{
+		dock_log_printf("DP: FAIL PLL_DP lock timeout BASE=0x%08X", CLOCK(CLK_RST_CONTROLLER_PLLDP_BASE));
 		goto fail;
+	}
+	dock_log_printf("DP: PLLs locked PLLD2=0x%08X PLLDP=0x%08X",
+	                CLOCK(CLK_RST_CONTROLLER_PLLD2_BASE),
+	                CLOCK(CLK_RST_CONTROLLER_PLLDP_BASE));
 
 	CLOCK(CLK_RST_CONTROLLER_CLK_ENB_W_SET) = BIT(CLK_W_DP2);
 
@@ -1653,6 +1780,9 @@ bool dp_dock_enable(u32 max_lanes)
 	_sor1_apply_prods(s_dp.cfg.link_bw);
 	_sor1_rterm_cal();
 	_sor1_dp_pad_power_up();
+	dock_log_printf("DP: pad_up IO_DPD=0x%08X PLL0=0x%08X PLL1=0x%08X PLL2=0x%08X",
+	                PMC(APBDEV_PMC_IO_DPD_STATUS),
+	                _sor1_r(NV_SOR_PLL0), _sor1_r(NV_SOR_PLL1), _sor1_r(NV_SOR_PLL2));
 
 	/* Configure external panel & macro clock select in DP_SPARE0. */
 	u32 spare = _sor1_r(NV_SOR_DP_SPARE0);
@@ -1670,14 +1800,22 @@ bool dp_dock_enable(u32 max_lanes)
 
 	/* 7. Run DisplayPort Link Training (with automatic HBR->RBR / lane fallback). */
 	if (!_dp_apply_and_train(&s_dp.cfg))
+	{
+		dock_log_printf("DP: FAIL all link training configs failed");
 		goto fail;
+	}
 
 	/* 8. Bring up DISPLAY_B scanning NYX_FB2_ADDRESS at 1280x720p60 & attach SOR1. */
 	_display_b_setup_720p();
 	if (!_sor1_attach_head1())
+	{
+		dock_log_printf("DP: FAIL sor1_attach_head1 failed");
 		goto fail;
+	}
 
 	s_dp.active = true;
+	dock_log_printf("DP: ENABLED OK! 1280x720p60 bw=0x%02X lanes=%u",
+	                s_dp.cfg.link_bw, s_dp.cfg.lane_count);
 	return true;
 
 fail:

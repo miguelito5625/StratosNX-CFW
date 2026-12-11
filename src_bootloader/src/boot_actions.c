@@ -15,6 +15,7 @@
 #include <utils/util.h>
 
 #include "boot_actions.h"
+#include "dock_log.h"
 #include "dock_pd.h"
 #include "dp_dock.h"
 
@@ -45,6 +46,7 @@ void boot_actions_set_hw_flags(bool vic_ready, bool touch_ready)
 static void _teardown_extra_hw(void)
 {
 	/* Cleanly shut down Dock HDMI (SOR1/DISPLAY_B/LDO8) and BM92T36 Alt-Mode first. */
+	dock_log_end();
 	dp_dock_disable();
 	dock_pd_shutdown();
 

@@ -9,6 +9,7 @@
 #include <bdk.h>
 
 #include "boot_actions.h"
+#include "dock_log.h"
 #include "dock_pd.h"
 #include "dp_dock.h"
 #include "emummc_cfg.h"
@@ -175,6 +176,9 @@ void ipl_main(void)
 
 	/* Mount microSD card. */
 	bool sd_ok = (sd_mount() == 0);
+	dock_log_init(sd_ok);
+	dock_log_printf("BOOT: chip=0x%02X is_mariko=%u hw_type=%u sd_ok=%u",
+	                hw_get_chip_id(), is_mariko ? 1u : 0u, fuse_read_hw_type(), sd_ok ? 1u : 0u);
 
 	/* Emergency shortcut: holding VOL- at power-on boots directly into Hekate. */
 	if (sd_ok && btn_read_vol() == BTN_VOL_DOWN)
@@ -210,6 +214,8 @@ void ipl_main(void)
 
 	/* Initialize USB-C PD Alt-Mode driver for Switch Dock HDMI output (no-op on Switch Lite). */
 	bool dock_pd_ok      = dock_pd_init();
+	dock_log_printf("MAIN: touch_ok=%u vic_ok=%u dock_pd_ok=%u",
+	                touch_ok ? 1u : 0u, vic_ok ? 1u : 0u, dock_pd_ok ? 1u : 0u);
 	u32  last_dock_ms    = 0;
 	u32  next_dp_retry   = 0;
 	u32  dp_retry_count  = 0;
@@ -372,6 +378,9 @@ void ipl_main(void)
 			{
 				if (!dock_pd_is_dp_ready() || !dp_dock_check_hpd())
 				{
+					dock_log_printf("MAIN: Dock HDMI lost pd_ready=%u hpd=%u -> disabling",
+					                dock_pd_is_dp_ready() ? 1u : 0u,
+					                dp_dock_check_hpd() ? 1u : 0u);
 					dp_dock_disable();
 					dp_retry_count = 0;
 					next_dp_retry  = now + 1000u;
@@ -385,6 +394,8 @@ void ipl_main(void)
 			{
 				if (dp_retry_count < 12u && (s32)(now - next_dp_retry) >= 0)
 				{
+					dock_log_printf("MAIN: invoking dp_dock_enable(lanes=%u) attempt=%u",
+					                dock_pd_get_lanes(), dp_retry_count + 1u);
 					if (dp_dock_enable(dock_pd_get_lanes()))
 					{
 						dp_retry_count = 0;
@@ -399,6 +410,7 @@ void ipl_main(void)
 					{
 						dp_retry_count++;
 						next_dp_retry = now + 700u;
+						dock_log_printf("MAIN: dp_dock_enable failed (retry=%u/12)", dp_retry_count);
 					}
 				}
 			}
