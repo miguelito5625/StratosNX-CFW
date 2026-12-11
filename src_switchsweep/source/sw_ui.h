@@ -4,6 +4,8 @@
 #include <SDL2/SDL_ttf.h>
 #include "sw_types.h"
 
+#define SW_TEXT_CACHE_SIZE 96
+
 typedef enum {
     SW_MODAL_NONE = 0,
     SW_MODAL_CONFIRM,
@@ -12,12 +14,27 @@ typedef enum {
 } SwModalType;
 
 typedef struct {
+    TTF_Font    *font;
+    u32          color_key;
+    u64          text_hash;
+    char         text[192];
+    SDL_Texture *tex;
+    int          w;
+    int          h;
+    u32          last_frame;
+} SwTextCacheEntry;
+
+typedef struct {
     SDL_Window   *window;
     SDL_Renderer *renderer;
     TTF_Font     *font_xl;
     TTF_Font     *font_lg;
     TTF_Font     *font_md;
     TTF_Font     *font_sm;
+
+    /* LRU text texture cache (eliminates per-frame FreeType rasterization) */
+    SwTextCacheEntry text_cache[SW_TEXT_CACHE_SIZE];
+    u32              frame_counter;
 
     /* Cached SDL textures indexed by SwCatalog.apps[] index */
     SDL_Texture  *icons[SW_MAX_APPS];
@@ -29,6 +46,8 @@ typedef struct {
     int          scroll_idx;
     SwFilterTab  active_tab;
     SwSortMode   sort_mode;
+    bool         sd_has_scanned;
+    bool         usb_has_scanned;
     bool         has_scanned_once;
 
     /* Modal state */

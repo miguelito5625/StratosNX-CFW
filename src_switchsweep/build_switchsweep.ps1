@@ -57,7 +57,7 @@ Write-Host "[LD] src_switchsweep/build/switchsweep_nx.elf"
 if ($LASTEXITCODE -ne 0) { throw "Linking failed" }
 
 Write-Host "[NACP] src_switchsweep/build/switchsweep_nx.nacp"
-& nacptool --create "SwitchSweep NX" "StratosNX CFW Team" "1.0.0" src_switchsweep/build/switchsweep_nx.nacp
+& nacptool --create "SwitchSweep NX" "StratosNX CFW Team" "1.1.0" src_switchsweep/build/switchsweep_nx.nacp
 if ($LASTEXITCODE -ne 0) { throw "nacptool failed" }
 
 Write-Host "[NRO] src_switchsweep/build/SwitchSweep NX.nro"

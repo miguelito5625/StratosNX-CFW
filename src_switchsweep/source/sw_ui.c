@@ -51,11 +51,100 @@ static void draw_rect_outline(SDL_Renderer *r, int x, int y, int w, int h, SDL_C
     }
 }
 
-static void draw_text(SDL_Renderer *r, TTF_Font *font, const char *text, int x, int y, SDL_Color c, int max_w) {
+static u64 hash_str_fnv(const char *s) {
+    u64 h = 14695981039346656037ULL;
+    while (*s) {
+        h ^= (u8)(*s++);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static u32 pack_color_key(SDL_Color c) {
+    return ((u32)c.r << 24) | ((u32)c.g << 16) | ((u32)c.b << 8) | (u32)c.a;
+}
+
+static SwTextCacheEntry *get_cached_text(SwUiContext *ui, TTF_Font *font, const char *text, SDL_Color c) {
+    if (!ui || !font || !text || !text[0]) return NULL;
+    size_t len = strlen(text);
+    if (len >= sizeof(ui->text_cache[0].text)) return NULL;
+
+    u32 col_key = pack_color_key(c);
+    u64 h = hash_str_fnv(text);
+
+    int empty_idx = -1;
+    int lru_idx = 0;
+    u32 oldest_frame = 0xFFFFFFFFu;
+
+    for (int i = 0; i < SW_TEXT_CACHE_SIZE; i++) {
+        SwTextCacheEntry *e = &ui->text_cache[i];
+        if (e->tex) {
+            if (e->font == font && e->color_key == col_key && e->text_hash == h && strcmp(e->text, text) == 0) {
+                e->last_frame = ui->frame_counter;
+                return e;
+            }
+            if (e->last_frame < oldest_frame) {
+                oldest_frame = e->last_frame;
+                lru_idx = i;
+            }
+        } else if (empty_idx < 0) {
+            empty_idx = i;
+        }
+    }
+
+    int slot = (empty_idx >= 0) ? empty_idx : lru_idx;
+    SwTextCacheEntry *e = &ui->text_cache[slot];
+    if (e->tex) {
+        SDL_DestroyTexture(e->tex);
+        e->tex = NULL;
+    }
+
+    SDL_Surface *surf = TTF_RenderUTF8_Blended(font, text, c);
+    if (!surf) return NULL;
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(ui->renderer, surf);
+    if (!tex) {
+        SDL_FreeSurface(surf);
+        return NULL;
+    }
+
+    e->font       = font;
+    e->color_key  = col_key;
+    e->text_hash  = h;
+    memcpy(e->text, text, len + 1);
+    e->tex        = tex;
+    e->w          = surf->w;
+    e->h          = surf->h;
+    e->last_frame = ui->frame_counter;
+    SDL_FreeSurface(surf);
+    return e;
+}
+
+static void free_text_cache(SwUiContext *ui) {
+    for (int i = 0; i < SW_TEXT_CACHE_SIZE; i++) {
+        if (ui->text_cache[i].tex) {
+            SDL_DestroyTexture(ui->text_cache[i].tex);
+            ui->text_cache[i].tex = NULL;
+        }
+    }
+}
+
+static void draw_text(SwUiContext *ui, TTF_Font *font, const char *text, int x, int y, SDL_Color c, int max_w) {
     if (!font || !text || !text[0]) return;
+    SwTextCacheEntry *ce = get_cached_text(ui, font, text, c);
+    if (ce) {
+        SDL_Rect src = { 0, 0, ce->w, ce->h };
+        SDL_Rect dst = { x, y, ce->w, ce->h };
+        if (max_w > 0 && dst.w > max_w) {
+            src.w = max_w;
+            dst.w = max_w;
+        }
+        SDL_RenderCopy(ui->renderer, ce->tex, &src, &dst);
+        return;
+    }
+
     SDL_Surface *surf = TTF_RenderUTF8_Blended(font, text, c);
     if (!surf) return;
-    SDL_Texture *tex = SDL_CreateTextureFromSurface(r, surf);
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(ui->renderer, surf);
     if (tex) {
         SDL_Rect src = { 0, 0, surf->w, surf->h };
         SDL_Rect dst = { x, y, surf->w, surf->h };
@@ -63,52 +152,76 @@ static void draw_text(SDL_Renderer *r, TTF_Font *font, const char *text, int x, 
             src.w = max_w;
             dst.w = max_w;
         }
-        SDL_RenderCopy(r, tex, &src, &dst);
+        SDL_RenderCopy(ui->renderer, tex, &src, &dst);
         SDL_DestroyTexture(tex);
     }
     SDL_FreeSurface(surf);
 }
 
-static void draw_text_centered(SDL_Renderer *r, TTF_Font *font, const char *text, int cx, int y, SDL_Color c) {
+static void draw_text_centered(SwUiContext *ui, TTF_Font *font, const char *text, int cx, int y, SDL_Color c) {
     if (!font || !text || !text[0]) return;
+    SwTextCacheEntry *ce = get_cached_text(ui, font, text, c);
+    if (ce) {
+        SDL_Rect dst = { cx - ce->w / 2, y, ce->w, ce->h };
+        SDL_RenderCopy(ui->renderer, ce->tex, NULL, &dst);
+        return;
+    }
+
     SDL_Surface *surf = TTF_RenderUTF8_Blended(font, text, c);
     if (!surf) return;
-    SDL_Texture *tex = SDL_CreateTextureFromSurface(r, surf);
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(ui->renderer, surf);
     if (tex) {
         SDL_Rect dst = { cx - surf->w / 2, y, surf->w, surf->h };
-        SDL_RenderCopy(r, tex, NULL, &dst);
+        SDL_RenderCopy(ui->renderer, tex, NULL, &dst);
         SDL_DestroyTexture(tex);
     }
     SDL_FreeSurface(surf);
 }
 
-static void draw_text_right(SDL_Renderer *r, TTF_Font *font, const char *text, int right_x, int y, SDL_Color c) {
+static void draw_text_right(SwUiContext *ui, TTF_Font *font, const char *text, int right_x, int y, SDL_Color c) {
     if (!font || !text || !text[0]) return;
+    SwTextCacheEntry *ce = get_cached_text(ui, font, text, c);
+    if (ce) {
+        SDL_Rect dst = { right_x - ce->w, y, ce->w, ce->h };
+        SDL_RenderCopy(ui->renderer, ce->tex, NULL, &dst);
+        return;
+    }
+
     SDL_Surface *surf = TTF_RenderUTF8_Blended(font, text, c);
     if (!surf) return;
-    SDL_Texture *tex = SDL_CreateTextureFromSurface(r, surf);
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(ui->renderer, surf);
     if (tex) {
         SDL_Rect dst = { right_x - surf->w, y, surf->w, surf->h };
-        SDL_RenderCopy(r, tex, NULL, &dst);
+        SDL_RenderCopy(ui->renderer, tex, NULL, &dst);
         SDL_DestroyTexture(tex);
     }
     SDL_FreeSurface(surf);
 }
 
-static int measure_text_w(TTF_Font *font, const char *text) {
+static int measure_text_w(SwUiContext *ui, TTF_Font *font, const char *text) {
     if (!font || !text || !text[0]) return 0;
+    if (ui) {
+        u64 h = hash_str_fnv(text);
+        for (int i = 0; i < SW_TEXT_CACHE_SIZE; i++) {
+            const SwTextCacheEntry *e = &ui->text_cache[i];
+            if (e->tex && e->font == font && e->text_hash == h && strcmp(e->text, text) == 0) {
+                return e->w;
+            }
+        }
+    }
     int w = 0, h = 0;
     TTF_SizeUTF8(font, text, &w, &h);
     return w;
 }
 
-static int draw_pill(SDL_Renderer *r, TTF_Font *font, const char *text, int x, int y, int h, SDL_Color bg, SDL_Color border, SDL_Color fg) {
-    int tw = measure_text_w(font, text);
+static int draw_pill(SwUiContext *ui, TTF_Font *font, const char *text, int x, int y, int h,
+                     SDL_Color bg, SDL_Color border, SDL_Color fg) {
+    int tw = measure_text_w(ui, font, text);
     int w = tw + 20;
-    draw_rect_fill(r, x, y, w, h, bg);
-    draw_rect_outline(r, x, y, w, h, border, 1);
+    draw_rect_fill(ui->renderer, x, y, w, h, bg);
+    draw_rect_outline(ui->renderer, x, y, w, h, border, 1);
     int th = TTF_FontHeight(font);
-    draw_text(r, font, text, x + 10, y + (h - th) / 2, fg, 0);
+    draw_text(ui, font, text, x + 10, y + (h - th) / 2, fg, 0);
     return w;
 }
 
@@ -126,11 +239,22 @@ static void draw_orbital_spinner(SDL_Renderer *r, int cx, int cy, int radius, SD
     }
 }
 
-static void draw_indeterminate_bar(SDL_Renderer *r, int x, int y, int w, int h, SDL_Color accent) {
+static void draw_scan_progress_bar(SDL_Renderer *r, int x, int y, int w, int h,
+                                   SDL_Color accent, u32 scanned, u32 total) {
     draw_rect_fill(r, x, y, w, h, COL_CARD);
     draw_rect_outline(r, x, y, w, h, COL_BORDER, 1);
+
+    if (total > 0) {
+        double pct = (double)scanned / (double)total;
+        if (pct > 1.0) pct = 1.0;
+        int fill_w = (int)((double)(w - 4) * pct);
+        if (fill_w < 8 && scanned > 0) fill_w = 8;
+        if (fill_w > 0) draw_rect_fill(r, x + 2, y + 2, fill_w, h - 4, accent);
+        return;
+    }
+
     u32 ticks = SDL_GetTicks();
-    double t = (double)(ticks % 1600u) / 1600.0;
+    double t = (double)(ticks % 1400u) / 1400.0;
     double pos = 0.5 - 0.5 * cos(t * 2.0 * 3.1415926535);
     int seg_w = w / 3;
     int seg_x = x + 2 + (int)((double)(w - seg_w - 4) * pos);
@@ -193,6 +317,7 @@ static void free_icons(SwUiContext *ui) {
 }
 
 void sw_ui_exit(SwUiContext *ui) {
+    free_text_cache(ui);
     free_icons(ui);
     if (ui->font_xl) TTF_CloseFont(ui->font_xl);
     if (ui->font_lg) TTF_CloseFont(ui->font_lg);
@@ -279,23 +404,40 @@ void sw_ui_show_result(SwUiContext *ui, bool is_error, const char *title, const 
     ui->modal = SW_MODAL_RESULT;
 }
 
-static void render_header(SwUiContext *ui, const SwCatalog *cat, bool scanning) {
+typedef struct {
+    bool active;
+    bool sd_active;
+    bool usb_active;
+    u32  sd_scanned;
+    u32  sd_total;
+    u32  usb_scanned;
+    u32  usb_total;
+    char sd_stage[128];
+    char sd_item[128];
+    char usb_stage[128];
+    char usb_item[128];
+} SwScanSnap;
+
+static void render_header(SwUiContext *ui, const SwCatalog *cat, const SwScanSnap *snap) {
     SDL_Renderer *r = ui->renderer;
     draw_rect_fill(r, 0, 0, SW_WIN_W, 64, COL_BAR);
     draw_rect_fill(r, 0, 63, SW_WIN_W, 1, COL_BORDER);
 
     draw_rect_fill(r, 20, 14, 6, 36, COL_ROSE);
-    draw_text(r, ui->font_xl, SW_APP_NAME, 36, 12, COL_TEXT, 0);
-    draw_text(r, ui->font_sm, "v" SW_APP_VERSION "  •  Gestor y Eliminador de Apps /switch", 38, 42, COL_MUTED, 0);
+    draw_text(ui, ui->font_xl, SW_APP_NAME, 36, 12, COL_TEXT, 0);
+    draw_text(ui, ui->font_sm, "v" SW_APP_VERSION "  •  Gestor y Eliminador de Apps /switch", 38, 42, COL_MUTED, 0);
 
-    /* Right-side storage free-space pills */
     int rx = SW_WIN_W - 20;
 
     char usb_txt[128];
     SDL_Color u_bg, u_bd, u_fg;
-    if (scanning && !ui->has_scanned_once) {
-        snprintf(usb_txt, sizeof(usb_txt), "USB: Detectando...");
-        u_bg = COL_CARD; u_bd = COL_BORDER; u_fg = COL_MUTED;
+    if (snap->usb_active) {
+        if (snap->usb_total > 0) {
+            snprintf(usb_txt, sizeof(usb_txt), "USB: Escaneando %u/%u...", snap->usb_scanned, snap->usb_total);
+        } else {
+            snprintf(usb_txt, sizeof(usb_txt), "USB: Escaneando...");
+        }
+        u_bg = COL_EMERALD_DK; u_bd = COL_EMERALD; u_fg = COL_TEXT;
     } else if (cat->usb_available) {
         char uf[32];
         sw_format_bytes(cat->usb_free_bytes, uf, sizeof(uf));
@@ -311,33 +453,37 @@ static void render_header(SwUiContext *ui, const SwCatalog *cat, bool scanning) 
         snprintf(usb_txt, sizeof(usb_txt), "USB: No conectado");
         u_bg = COL_CARD; u_bd = COL_BORDER; u_fg = COL_MUTED;
     }
-    int uw = measure_text_w(ui->font_sm, usb_txt) + 20;
+    int uw = measure_text_w(ui, ui->font_sm, usb_txt) + 20;
     rx -= uw;
-    draw_pill(r, ui->font_sm, usb_txt, rx, 18, 28, u_bg, u_bd, u_fg);
+    draw_pill(ui, ui->font_sm, usb_txt, rx, 18, 28, u_bg, u_bd, u_fg);
 
     rx -= 12;
     char sd_txt[96];
-    if (scanning && !ui->has_scanned_once) {
-        snprintf(sd_txt, sizeof(sd_txt), "microSD: Escaneando...");
+    if (snap->sd_active) {
+        if (snap->sd_total > 0) {
+            snprintf(sd_txt, sizeof(sd_txt), "microSD: Escaneando %u/%u...", snap->sd_scanned, snap->sd_total);
+        } else {
+            snprintf(sd_txt, sizeof(sd_txt), "microSD: Escaneando...");
+        }
     } else {
         char sf[32];
         sw_format_bytes(cat->sd_free_bytes, sf, sizeof(sf));
         snprintf(sd_txt, sizeof(sd_txt), "microSD: %s libres", sf);
     }
-    int sw_w = measure_text_w(ui->font_sm, sd_txt) + 20;
+    int sw_w = measure_text_w(ui, ui->font_sm, sd_txt) + 20;
     rx -= sw_w;
-    draw_pill(r, ui->font_sm, sd_txt, rx, 18, 28, COL_CYAN_DARK, COL_CYAN, COL_TEXT);
+    draw_pill(ui, ui->font_sm, sd_txt, rx, 18, 28, COL_CYAN_DARK, COL_CYAN, COL_TEXT);
 }
 
-static void render_tabs_bar(SwUiContext *ui, const SwCatalog *cat) {
+static void render_tabs_bar(SwUiContext *ui, const SwCatalog *cat, const SwScanSnap *snap) {
     SDL_Renderer *r = ui->renderer;
     draw_rect_fill(r, 20, 76, SW_WIN_W - 40, 48, COL_PANEL);
     draw_rect_outline(r, 20, 76, SW_WIN_W - 40, 48, COL_BORDER, 1);
 
     char t_all[48], t_sd[48], t_usb[48];
     snprintf(t_all, sizeof(t_all), "Todas (%u)", cat->total_count);
-    snprintf(t_sd,  sizeof(t_sd),  "microSD (%u)", cat->sd_count);
-    snprintf(t_usb, sizeof(t_usb), "USB (%u)", cat->usb_count);
+    snprintf(t_sd,  sizeof(t_sd),  snap->sd_active && !ui->sd_has_scanned ? "microSD (...)" : "microSD (%u)", cat->sd_count);
+    snprintf(t_usb, sizeof(t_usb), snap->usb_active && !ui->usb_has_scanned ? "USB (...)" : "USB (%u)", cat->usb_count);
 
     const char *labels[3] = { t_all, t_sd, t_usb };
     SDL_Color active_bd[3] = { COL_ROSE, COL_CYAN, COL_EMERALD };
@@ -346,7 +492,7 @@ static void render_tabs_bar(SwUiContext *ui, const SwCatalog *cat) {
     int x = 34;
     for (int i = 0; i < 3; i++) {
         bool act = ((int)ui->active_tab == i);
-        int w = draw_pill(r, ui->font_md, labels[i], x, 84, 32,
+        int w = draw_pill(ui, ui->font_md, labels[i], x, 84, 32,
                           act ? active_bg[i] : COL_CARD,
                           act ? active_bd[i] : COL_BORDER,
                           act ? COL_TEXT : COL_MUTED);
@@ -356,31 +502,70 @@ static void render_tabs_bar(SwUiContext *ui, const SwCatalog *cat) {
     char sort_txt[64];
     snprintf(sort_txt, sizeof(sort_txt), "[-] Orden: %s",
              (ui->sort_mode == SW_SORT_NAME) ? "Nombre (A-Z)" : "Tamano (Mayor)");
-    int sw_w = measure_text_w(ui->font_sm, sort_txt) + 20;
-    draw_pill(r, ui->font_sm, sort_txt, SW_WIN_W - 34 - sw_w, 86, 28, COL_CARD, COL_BORDER, COL_TEXT);
+    int sw_w = measure_text_w(ui, ui->font_sm, sort_txt) + 20;
+    draw_pill(ui, ui->font_sm, sort_txt, SW_WIN_W - 34 - sw_w, 86, 28, COL_CARD, COL_BORDER, COL_TEXT);
+
+    /* Non-blocking slim progress indicator in tabs bar while one side is still updating */
+    if (snap->active && (ui->sd_has_scanned || ui->usb_has_scanned)) {
+        u32 sc = snap->sd_scanned + snap->usb_scanned;
+        u32 tot = snap->sd_total + snap->usb_total;
+        int bx = x + 10;
+        int bw = (SW_WIN_W - 34 - sw_w) - bx - 16;
+        if (bw >= 140) {
+            draw_scan_progress_bar(r, bx, 96, bw, 8, snap->usb_active ? COL_EMERALD : COL_CYAN, sc, tot);
+        }
+    }
 }
 
-static void render_list(SwUiContext *ui, const SwCatalog *cat, bool initial_scanning) {
+static void render_list(SwUiContext *ui, const SwCatalog *cat, const SwScanSnap *snap) {
     SDL_Renderer *r = ui->renderer;
     int px = 20, py = 136, pw = SW_WIN_W - 40, ph = 520;
     draw_rect_fill(r, px, py, pw, ph, COL_PANEL);
     draw_rect_outline(r, px, py, pw, ph, COL_BORDER, 1);
 
-    if (initial_scanning) {
-        draw_orbital_spinner(r, SW_WIN_W / 2, py + ph / 2 - 42, 26, COL_ROSE);
-        draw_text_centered(r, ui->font_lg, "Escaneando apps en microSD y USB...", SW_WIN_W / 2, py + ph / 2 + 8, COL_TEXT);
-        draw_indeterminate_bar(r, SW_WIN_W / 2 - 220, py + ph / 2 + 48, 440, 12, COL_ROSE);
+    /* Only show full-panel loading state when NOTHING has loaded yet for the active tab */
+    bool waiting_all = (snap->active && !ui->sd_has_scanned && !ui->usb_has_scanned);
+    bool waiting_tab = (ui->active_tab == SW_TAB_SD && snap->sd_active && !ui->sd_has_scanned) ||
+                       (ui->active_tab == SW_TAB_USB && snap->usb_active && !ui->usb_has_scanned);
+
+    if (waiting_all || waiting_tab) {
+        u32 sc = (ui->active_tab == SW_TAB_SD) ? snap->sd_scanned
+               : (ui->active_tab == SW_TAB_USB) ? snap->usb_scanned
+               : (snap->sd_scanned + snap->usb_scanned);
+        u32 tot = (ui->active_tab == SW_TAB_SD) ? snap->sd_total
+                : (ui->active_tab == SW_TAB_USB) ? snap->usb_total
+                : (snap->sd_total + snap->usb_total);
+
+        const char *stage = (ui->active_tab == SW_TAB_USB)
+            ? (snap->usb_stage[0] ? snap->usb_stage : "Escaneando apps en USB...")
+            : (snap->sd_stage[0] ? snap->sd_stage : "Escaneando apps en microSD y USB...");
+        const char *item = (ui->active_tab == SW_TAB_USB) ? snap->usb_item
+                         : (snap->sd_item[0] ? snap->sd_item : snap->usb_item);
+
+        draw_orbital_spinner(r, SW_WIN_W / 2, py + ph / 2 - 54, 24, COL_ROSE);
+        draw_text_centered(ui, ui->font_lg, stage, SW_WIN_W / 2, py + ph / 2 - 6, COL_TEXT);
+
+        char sub[192];
+        if (tot > 0 && item[0]) {
+            snprintf(sub, sizeof(sub), "%.100s   (%u / %u)", item, sc, tot);
+        } else if (tot > 0) {
+            snprintf(sub, sizeof(sub), "Analizadas %u de %u carpetas...", sc, tot);
+        } else {
+            snprintf(sub, sizeof(sub), "Escaneando microSD y USB en paralelo...");
+        }
+        draw_text_centered(ui, ui->font_sm, sub, SW_WIN_W / 2, py + ph / 2 + 26, COL_MUTED);
+        draw_scan_progress_bar(r, SW_WIN_W / 2 - 230, py + ph / 2 + 56, 460, 12, COL_ROSE, sc, tot);
         return;
     }
 
     if (ui->view_count == 0) {
         int cy = py + ph / 2 - 32;
         if (ui->active_tab == SW_TAB_USB && !cat->usb_available) {
-            draw_text_centered(r, ui->font_lg, "No hay unidad USB conectada", SW_WIN_W / 2, cy, COL_MUTED);
-            draw_text_centered(r, ui->font_sm, "Conecta un almacenamiento USB (exFAT / NTFS) para listar sus apps.", SW_WIN_W / 2, cy + 36, COL_DIM);
+            draw_text_centered(ui, ui->font_lg, "No hay unidad USB conectada", SW_WIN_W / 2, cy, COL_MUTED);
+            draw_text_centered(ui, ui->font_sm, "Conecta un almacenamiento USB (exFAT / NTFS) para listar sus apps.", SW_WIN_W / 2, cy + 36, COL_DIM);
         } else {
-            draw_text_centered(r, ui->font_lg, "No se encontraron apps .nro en esta vista", SW_WIN_W / 2, cy, COL_MUTED);
-            draw_text_centered(r, ui->font_sm, "Cambia de pestana con [L]/[R] o re-escanea con [X].", SW_WIN_W / 2, cy + 36, COL_DIM);
+            draw_text_centered(ui, ui->font_lg, "No se encontraron apps .nro en esta vista", SW_WIN_W / 2, cy, COL_MUTED);
+            draw_text_centered(ui, ui->font_sm, "Cambia de pestana con [L]/[R] o re-escanea con [X].", SW_WIN_W / 2, cy + 36, COL_DIM);
         }
         return;
     }
@@ -413,7 +598,6 @@ static void render_list(SwUiContext *ui, const SwCatalog *cat, bool initial_scan
             draw_rect_fill(r, rx, ry, 4, row_h, loc_col);
         }
 
-        /* Icon 50x50 */
         int ix = rx + 14;
         int iy = ry + 7;
         int idim = 50;
@@ -424,23 +608,21 @@ static void render_list(SwUiContext *ui, const SwCatalog *cat, bool initial_scan
         } else {
             draw_rect_fill(r, ix, iy, idim, idim, loc_bg);
             draw_rect_outline(r, ix, iy, idim, idim, loc_col, 1);
-            draw_text_centered(r, ui->font_sm, "NRO", ix + idim / 2, iy + 16, COL_TEXT);
+            draw_text_centered(ui, ui->font_sm, "NRO", ix + idim / 2, iy + 16, COL_TEXT);
         }
 
-        /* Title + optional system/self tag */
         int tx = ix + idim + 14;
-        int title_w = measure_text_w(ui->font_md, app->display_name);
+        int title_w = measure_text_w(ui, ui->font_md, app->display_name);
         int max_tw = 560;
         if (title_w > max_tw) title_w = max_tw;
-        draw_text(r, ui->font_md, app->display_name, tx, ry + 8, COL_TEXT, max_tw);
+        draw_text(ui, ui->font_md, app->display_name, tx, ry + 8, COL_TEXT, max_tw);
 
         if (app->is_self) {
-            draw_pill(r, ui->font_sm, "En ejecucion", tx + title_w + 12, ry + 7, 22, COL_CARD, COL_CYAN, COL_CYAN);
+            draw_pill(ui, ui->font_sm, "En ejecucion", tx + title_w + 12, ry + 7, 22, COL_CARD, COL_CYAN, COL_CYAN);
         } else if (app->is_system_warning) {
-            draw_pill(r, ui->font_sm, "Sistema / CFW", tx + title_w + 12, ry + 7, 22, COL_AMBER_BG, COL_AMBER, COL_AMBER);
+            draw_pill(ui, ui->font_sm, "Sistema / CFW", tx + title_w + 12, ry + 7, 22, COL_AMBER_BG, COL_AMBER, COL_AMBER);
         }
 
-        /* Subtitle */
         char sub[256];
         if (app->is_directory) {
             snprintf(sub, sizeof(sub), "/switch/%.150s  •  %u archivo%s  •  Carpeta%s%s",
@@ -451,9 +633,8 @@ static void render_list(SwUiContext *ui, const SwCatalog *cat, bool initial_scan
                      app->entry_name,
                      app->version[0] ? "  •  v" : "", app->version);
         }
-        draw_text(r, ui->font_sm, sub, tx, ry + 35, COL_MUTED, 700);
+        draw_text(ui, ui->font_sm, sub, tx, ry + 35, COL_MUTED, 700);
 
-        /* Prominent Storage Indicator Pill (microSD vs USB) */
         char loc_txt[48];
         if (app->location == SW_LOC_SD) {
             snprintf(loc_txt, sizeof(loc_txt), "microSD");
@@ -462,17 +643,15 @@ static void render_list(SwUiContext *ui, const SwCatalog *cat, bool initial_scan
         } else {
             snprintf(loc_txt, sizeof(loc_txt), "USB  [%s R/O]", app->fs_type_str);
         }
-        int pill_w = measure_text_w(ui->font_sm, loc_txt) + 20;
+        int pill_w = measure_text_w(ui, ui->font_sm, loc_txt) + 20;
         int pill_x = rx + rw - 145 - pill_w;
-        draw_pill(r, ui->font_sm, loc_txt, pill_x, ry + 18, 28, loc_bg, loc_col, COL_TEXT);
+        draw_pill(ui, ui->font_sm, loc_txt, pill_x, ry + 18, 28, loc_bg, loc_col, COL_TEXT);
 
-        /* Size right-aligned */
         char sz_s[32];
         sw_format_bytes(app->total_bytes, sz_s, sizeof(sz_s));
-        draw_text_right(r, ui->font_md, sz_s, rx + rw - 16, ry + 20, is_sel ? COL_TEXT : COL_MUTED);
+        draw_text_right(ui, ui->font_md, sz_s, rx + rw - 16, ry + 20, is_sel ? COL_TEXT : COL_MUTED);
     }
 
-    /* Scrollbar */
     if (ui->view_count > SW_VISIBLE_ROWS) {
         int sb_x = px + pw - 10;
         int sb_y = list_y;
@@ -486,44 +665,13 @@ static void render_list(SwUiContext *ui, const SwCatalog *cat, bool initial_scan
     }
 }
 
-static void render_scanning_banner(SwUiContext *ui, SwScanStatus *scan_status) {
-    SDL_Renderer *r = ui->renderer;
-    char stage[128], item[128];
-    u32 count = 0;
-
-    mutexLock(&scan_status->lock);
-    snprintf(stage, sizeof(stage), "%.127s", scan_status->stage_label);
-    snprintf(item, sizeof(item), "%.127s", scan_status->current_item);
-    count = scan_status->scanned_entries;
-    mutexUnlock(&scan_status->lock);
-
-    int bw = 560, bh = 136;
-    int bx = (SW_WIN_W - bw) / 2;
-    int by = (SW_WIN_H - bh) / 2;
-
-    draw_rect_fill(r, bx, by, bw, bh, (SDL_Color){ 12, 22, 40, 240 });
-    draw_rect_outline(r, bx, by, bw, bh, COL_ROSE, 2);
-
-    draw_orbital_spinner(r, bx + 48, by + 56, 18, COL_ROSE);
-    draw_text(r, ui->font_lg, stage[0] ? stage : "Escaneando almacenamientos...", bx + 88, by + 22, COL_TEXT, bw - 108);
-
-    char sub[192];
-    if (item[0]) {
-        snprintf(sub, sizeof(sub), "%.100s   (%u analizadas)", item, count);
-    } else {
-        snprintf(sub, sizeof(sub), "Buscando todas las apps en microSD y USB...");
-    }
-    draw_text(r, ui->font_sm, sub, bx + 88, by + 56, COL_MUTED, bw - 108);
-    draw_indeterminate_bar(r, bx + 24, by + 98, bw - 48, 12, COL_ROSE);
-}
-
 static void render_footer(SwUiContext *ui) {
     SDL_Renderer *r = ui->renderer;
     draw_rect_fill(r, 0, SW_WIN_H - 52, SW_WIN_W, 52, COL_BAR);
     draw_rect_fill(r, 0, SW_WIN_H - 52, SW_WIN_W, 1, COL_BORDER);
 
     const char *hints = "[A] Eliminar app    [L/R] Filtrar (Todas / microSD / USB)    [-] Ordenar    [X] Re-escanear    [+] Salir";
-    draw_text_centered(r, ui->font_sm, hints, SW_WIN_W / 2, SW_WIN_H - 35, COL_MUTED);
+    draw_text_centered(ui, ui->font_sm, hints, SW_WIN_W / 2, SW_WIN_H - 35, COL_MUTED);
 }
 
 static void render_confirm_modal(SwUiContext *ui, const SwCatalog *cat) {
@@ -542,7 +690,6 @@ static void render_confirm_modal(SwUiContext *ui, const SwCatalog *cat) {
     draw_rect_fill(r, mx, my, mw, mh, COL_PANEL);
     draw_rect_outline(r, mx, my, mw, mh, can_delete ? COL_ROSE : COL_AMBER, 2);
 
-    /* Header */
     draw_rect_fill(r, mx + 2, my + 2, mw - 4, 94, COL_BAR);
     draw_rect_fill(r, mx + 2, my + 96, mw - 4, 1, COL_BORDER);
 
@@ -552,22 +699,20 @@ static void render_confirm_modal(SwUiContext *ui, const SwCatalog *cat) {
         draw_rect_outline(r, mx + 22, my + 15, 64, 64, COL_BORDER, 1);
     } else {
         draw_rect_fill(r, mx + 22, my + 15, 64, 64, COL_ROSE_DARK);
-        draw_text_centered(r, ui->font_md, "NRO", mx + 54, my + 35, COL_TEXT);
+        draw_text_centered(ui, ui->font_md, "NRO", mx + 54, my + 35, COL_TEXT);
     }
 
-    draw_text(r, ui->font_lg, "Confirmar eliminacion", mx + 104, my + 14, COL_ROSE, mw - 124);
-    draw_text(r, ui->font_md, app->display_name, mx + 104, my + 48, COL_TEXT, mw - 270);
+    draw_text(ui, ui->font_lg, "Confirmar eliminacion", mx + 104, my + 14, COL_ROSE, mw - 124);
+    draw_text(ui, ui->font_md, app->display_name, mx + 104, my + 48, COL_TEXT, mw - 270);
 
-    /* Location pill in modal header */
     SDL_Color loc_col = (app->location == SW_LOC_SD) ? COL_CYAN : (app->writable ? COL_EMERALD : COL_AMBER);
     SDL_Color loc_bg  = (app->location == SW_LOC_SD) ? COL_CYAN_DARK : (app->writable ? COL_EMERALD_DK : COL_AMBER_BG);
     char loc_txt[48];
     if (app->location == SW_LOC_SD) snprintf(loc_txt, sizeof(loc_txt), "microSD");
     else snprintf(loc_txt, sizeof(loc_txt), "USB [%s]", app->fs_type_str);
-    int lw = measure_text_w(ui->font_sm, loc_txt) + 20;
-    draw_pill(r, ui->font_sm, loc_txt, mx + mw - 22 - lw, my + 34, 28, loc_bg, loc_col, COL_TEXT);
+    int lw = measure_text_w(ui, ui->font_sm, loc_txt) + 20;
+    draw_pill(ui, ui->font_sm, loc_txt, mx + mw - 22 - lw, my + 34, 28, loc_bg, loc_col, COL_TEXT);
 
-    /* Details */
     int cy = my + 114;
     char path_line[300], size_line[160], sz_s[32];
     sw_format_bytes(app->total_bytes, sz_s, sizeof(sz_s));
@@ -576,31 +721,29 @@ static void render_confirm_modal(SwUiContext *ui, const SwCatalog *cat) {
     snprintf(size_line, sizeof(size_line), "Se eliminaran %u archivo%s y se liberaran %s.",
              app->file_count, app->file_count == 1 ? "" : "s", sz_s);
 
-    draw_text(r, ui->font_md, path_line, mx + 26, cy, COL_TEXT, mw - 52);
-    draw_text(r, ui->font_md, size_line, mx + 26, cy + 32, COL_MUTED, mw - 52);
+    draw_text(ui, ui->font_md, path_line, mx + 26, cy, COL_TEXT, mw - 52);
+    draw_text(ui, ui->font_md, size_line, mx + 26, cy + 32, COL_MUTED, mw - 52);
 
-    /* Warning / Block box */
     int wy = cy + 78;
     if (app->is_self) {
         draw_rect_fill(r, mx + 26, wy, mw - 52, 58, COL_AMBER_BG);
         draw_rect_outline(r, mx + 26, wy, mw - 52, 58, COL_AMBER, 1);
-        draw_text(r, ui->font_md, "No se puede eliminar SwitchSweep NX mientras esta en ejecucion.", mx + 40, wy + 17, COL_AMBER, mw - 80);
+        draw_text(ui, ui->font_md, "No se puede eliminar SwitchSweep NX mientras esta en ejecucion.", mx + 40, wy + 17, COL_AMBER, mw - 80);
     } else if (!app->writable) {
         draw_rect_fill(r, mx + 26, wy, mw - 52, 58, COL_AMBER_BG);
         draw_rect_outline(r, mx + 26, wy, mw - 52, 58, COL_AMBER, 1);
-        draw_text(r, ui->font_md, "Unidad USB en solo lectura (NTFS): no se puede eliminar desde la consola.", mx + 40, wy + 17, COL_AMBER, mw - 80);
+        draw_text(ui, ui->font_md, "Unidad USB en solo lectura (NTFS): no se puede eliminar desde la consola.", mx + 40, wy + 17, COL_AMBER, mw - 80);
     } else if (app->is_system_warning) {
         draw_rect_fill(r, mx + 26, wy, mw - 52, 66, COL_AMBER_BG);
         draw_rect_outline(r, mx + 26, wy, mw - 52, 66, COL_AMBER, 2);
-        draw_text(r, ui->font_md, "ATENCION: Esta es una app importante del sistema / CFW.", mx + 40, wy + 10, COL_AMBER, mw - 80);
-        draw_text(r, ui->font_sm, "Eliminarla es permanente y puede afectar funciones del menu o CFW.", mx + 40, wy + 38, COL_TEXT, mw - 80);
+        draw_text(ui, ui->font_md, "ATENCION: Esta es una app importante del sistema / CFW.", mx + 40, wy + 10, COL_AMBER, mw - 80);
+        draw_text(ui, ui->font_sm, "Eliminarla es permanente y puede afectar funciones del menu o CFW.", mx + 40, wy + 38, COL_TEXT, mw - 80);
     } else {
         draw_rect_fill(r, mx + 26, wy, mw - 52, 58, COL_CARD);
         draw_rect_outline(r, mx + 26, wy, mw - 52, 58, COL_BORDER, 1);
-        draw_text(r, ui->font_sm, "Esta accion eliminara permanentemente la app seleccionada y no se puede deshacer.", mx + 40, wy + 19, COL_MUTED, mw - 80);
+        draw_text(ui, ui->font_sm, "Esta accion eliminara permanentemente la app seleccionada y no se puede deshacer.", mx + 40, wy + 19, COL_MUTED, mw - 80);
     }
 
-    /* Buttons: 0 = Cancelar (default!), 1 = Eliminar definitivamente */
     int by = my + mh - 74;
     const char *btns[2] = { "Cancelar", "Eliminar definitivamente" };
     int bw[2] = { 190, 290 };
@@ -620,7 +763,7 @@ static void render_confirm_modal(SwUiContext *ui, const SwCatalog *cat) {
         }
         draw_rect_fill(r, bx, by, bw[i], 48, bg);
         draw_rect_outline(r, bx, by, bw[i], 48, bd, sel_b ? 2 : 1);
-        draw_text_centered(r, ui->font_md, btns[i], bx + bw[i] / 2, by + 13, fg);
+        draw_text_centered(ui, ui->font_md, btns[i], bx + bw[i] / 2, by + 13, fg);
         bx += bw[i] + gap;
     }
 }
@@ -643,7 +786,7 @@ static void render_deleting_modal(SwUiContext *ui, SwDeleteState *del_state) {
 
     char title[300];
     snprintf(title, sizeof(title), "Eliminando: %.220s", snap.app_name);
-    draw_text(r, ui->font_lg, title, mx + 26, my + 24, COL_ROSE, mw - 52);
+    draw_text(ui, ui->font_lg, title, mx + 26, my + 24, COL_ROSE, mw - 52);
 
     double pct = (snap.total_files > 0) ? ((double)snap.files_deleted / (double)snap.total_files) : 0.0;
     if (pct > 1.0) pct = 1.0;
@@ -657,11 +800,11 @@ static void render_deleting_modal(SwUiContext *ui, SwDeleteState *del_state) {
     sw_format_bytes(snap.bytes_freed, freed_s, sizeof(freed_s));
     snprintf(stats, sizeof(stats), "Archivos eliminados: %u / %u   •   Liberado: %s",
              snap.files_deleted, snap.total_files, freed_s);
-    draw_text(r, ui->font_md, stats, mx + 26, my + 130, COL_TEXT, mw - 52);
+    draw_text(ui, ui->font_md, stats, mx + 26, my + 130, COL_TEXT, mw - 52);
 
     char cur[300];
     snprintf(cur, sizeof(cur), "Actual: %.220s", snap.current_file[0] ? snap.current_file : "...");
-    draw_text(r, ui->font_sm, cur, mx + 26, my + 170, COL_MUTED, mw - 52);
+    draw_text(ui, ui->font_sm, cur, mx + 26, my + 170, COL_MUTED, mw - 52);
 }
 
 static void render_result_modal(SwUiContext *ui) {
@@ -676,47 +819,56 @@ static void render_result_modal(SwUiContext *ui) {
     draw_rect_fill(r, mx, my, mw, mh, COL_PANEL);
     draw_rect_outline(r, mx, my, mw, mh, bd, 2);
 
-    draw_text(r, ui->font_lg, ui->result_title, mx + 28, my + 28, bd, mw - 56);
-    draw_text(r, ui->font_md, ui->result_body, mx + 28, my + 82, COL_TEXT, mw - 56);
+    draw_text(ui, ui->font_lg, ui->result_title, mx + 28, my + 28, bd, mw - 56);
+    draw_text(ui, ui->font_md, ui->result_body, mx + 28, my + 82, COL_TEXT, mw - 56);
 
     int bx = mx + (mw - 180) / 2;
     int by = my + mh - 68;
     draw_rect_fill(r, bx, by, 180, 44, ui->result_is_error ? COL_ROSE_DARK : COL_EMERALD_DK);
     draw_rect_outline(r, bx, by, 180, 44, bd, 2);
-    draw_text_centered(r, ui->font_md, "[A] Aceptar", bx + 90, by + 11, COL_TEXT);
+    draw_text_centered(ui, ui->font_md, "[A] Aceptar", bx + 90, by + 11, COL_TEXT);
 }
 
 void sw_ui_render(SwUiContext *ui,
                   const SwCatalog *cat,
                   SwScanStatus *scan_status,
                   SwDeleteState *del_state) {
+    ui->frame_counter++;
+
     SDL_Renderer *r = ui->renderer;
     set_color(r, COL_BG);
     SDL_RenderClear(r);
 
-    bool scanning = false;
+    SwScanSnap snap;
+    memset(&snap, 0, sizeof(snap));
     if (scan_status) {
         mutexLock(&scan_status->lock);
-        scanning = scan_status->active;
+        snap.active      = scan_status->active;
+        snap.sd_active   = scan_status->sd_active;
+        snap.usb_active  = scan_status->usb_active;
+        snap.sd_scanned  = scan_status->sd_scanned;
+        snap.sd_total    = scan_status->sd_total;
+        snap.usb_scanned = scan_status->usb_scanned;
+        snap.usb_total   = scan_status->usb_total;
+        snprintf(snap.sd_stage, sizeof(snap.sd_stage), "%.127s", scan_status->sd_stage);
+        snprintf(snap.sd_item, sizeof(snap.sd_item), "%.127s", scan_status->sd_item);
+        snprintf(snap.usb_stage, sizeof(snap.usb_stage), "%.127s", scan_status->usb_stage);
+        snprintf(snap.usb_item, sizeof(snap.usb_item), "%.127s", scan_status->usb_item);
         mutexUnlock(&scan_status->lock);
     }
 
-    render_header(ui, cat, scanning);
-    render_tabs_bar(ui, cat);
-    render_list(ui, cat, scanning && !ui->has_scanned_once);
+    render_header(ui, cat, &snap);
+    render_tabs_bar(ui, cat, &snap);
+    render_list(ui, cat, &snap);
     render_footer(ui);
 
-    if (scanning && ui->modal == SW_MODAL_NONE) {
-        render_scanning_banner(ui, scan_status);
-    }
-
     if (ui->toast_msg[0] && armGetSystemTick() < ui->toast_until_tick) {
-        int tw = measure_text_w(ui->font_md, ui->toast_msg) + 44;
+        int tw = measure_text_w(ui, ui->font_md, ui->toast_msg) + 44;
         int tx = (SW_WIN_W - tw) / 2;
         int ty = 74;
         draw_rect_fill(r, tx, ty, tw, 40, COL_BAR);
         draw_rect_outline(r, tx, ty, tw, 40, COL_ROSE, 2);
-        draw_text_centered(r, ui->font_md, ui->toast_msg, SW_WIN_W / 2, ty + 9, COL_TEXT);
+        draw_text_centered(ui, ui->font_md, ui->toast_msg, SW_WIN_W / 2, ty + 9, COL_TEXT);
     }
 
     if (ui->modal == SW_MODAL_CONFIRM) {

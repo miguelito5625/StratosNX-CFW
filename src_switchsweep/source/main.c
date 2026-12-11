@@ -10,44 +10,115 @@
 #define SW_VISIBLE_ROWS 7
 
 typedef struct {
-    SwScanStatus status;
-    Thread       thread;
-    bool         thread_created;
-    bool         is_hotplug;
-    SwCatalog   *staging;
+    SwScanStatus   status;
+    Thread         thread;
+    bool           thread_created;
+    bool           is_hotplug;
+    bool           scan_sd;
+    bool           scan_usb;
+    bool           force_fresh_meta;
+    SwSideCatalog *staging_sd;
+    SwSideCatalog *staging_usb;
 } SwAsyncScanner;
 
-static void scan_worker(void *arg) {
+static void usb_scan_worker(void *arg) {
     SwAsyncScanner *sc = (SwAsyncScanner *)arg;
+    sw_storage_scan_usb(sc->staging_usb, sc->force_fresh_meta, &sc->status);
 
     mutexLock(&sc->status.lock);
-    snprintf(sc->status.stage_label, sizeof(sc->status.stage_label), "Detectando almacenamientos...");
-    sc->status.current_item[0] = '\0';
-    sc->status.scanned_entries = 0;
-    mutexUnlock(&sc->status.lock);
-
-    sw_storage_sync_mounts();
-    sw_storage_scan_all(sc->staging, &sc->status);
-
-    mutexLock(&sc->status.lock);
-    sc->status.active = false;
-    sc->status.completed = true;
+    sc->status.usb_active = false;
+    sc->status.usb_ready  = true;
     mutexUnlock(&sc->status.lock);
 }
 
-static void start_async_scan(SwAsyncScanner *sc, bool is_hotplug) {
-    if (sc->thread_created) return;
-    sc->is_hotplug = is_hotplug;
+static void scan_coordinator(void *arg) {
+    SwAsyncScanner *sc = (SwAsyncScanner *)arg;
+
+    /* Heavy backend initialization runs asynchronously so frame 1 renders immediately */
+    if (!sw_storage_is_inited()) {
+        mutexLock(&sc->status.lock);
+        if (sc->scan_sd)  snprintf(sc->status.sd_stage,  sizeof(sc->status.sd_stage),  "Montando microSD...");
+        if (sc->scan_usb) snprintf(sc->status.usb_stage, sizeof(sc->status.usb_stage), "Detectando USB...");
+        mutexUnlock(&sc->status.lock);
+        sw_storage_init_backends();
+    } else if (sc->scan_usb) {
+        mutexLock(&sc->status.lock);
+        snprintf(sc->status.usb_stage, sizeof(sc->status.usb_stage), "Sincronizando volumenes USB...");
+        mutexUnlock(&sc->status.lock);
+        sw_storage_sync_mounts();
+    }
+
+    /* Run USB scan in parallel with microSD scan when both are requested */
+    Thread usb_thread;
+    bool usb_thread_started = false;
+    if (sc->scan_usb && sc->scan_sd) {
+        if (R_SUCCEEDED(threadCreate(&usb_thread, usb_scan_worker, sc, NULL, 0x40000, 0x2C, -2))) {
+            if (R_SUCCEEDED(threadStart(&usb_thread))) {
+                usb_thread_started = true;
+            } else {
+                threadClose(&usb_thread);
+            }
+        }
+    }
+
+    if (sc->scan_sd) {
+        sw_storage_scan_sd(sc->staging_sd, sc->force_fresh_meta, &sc->status);
+
+        mutexLock(&sc->status.lock);
+        sc->status.sd_active = false;
+        sc->status.sd_ready  = true;
+        mutexUnlock(&sc->status.lock);
+    }
+
+    if (sc->scan_usb) {
+        if (usb_thread_started) {
+            threadWaitForExit(&usb_thread);
+            threadClose(&usb_thread);
+        } else {
+            usb_scan_worker(sc);
+        }
+    }
+
+    sw_storage_flush_meta_cache();
 
     mutexLock(&sc->status.lock);
-    sc->status.active = true;
-    sc->status.completed = false;
-    sc->status.scanned_entries = 0;
-    snprintf(sc->status.stage_label, sizeof(sc->status.stage_label), "Detectando almacenamientos...");
-    sc->status.current_item[0] = '\0';
+    sc->status.active        = false;
+    sc->status.all_completed = true;
+    mutexUnlock(&sc->status.lock);
+}
+
+static void start_async_scan(SwAsyncScanner *sc, bool is_hotplug,
+                             bool do_sd, bool do_usb, bool force_fresh_meta) {
+    if (sc->thread_created) return;
+    if (!do_sd && !do_usb) return;
+
+    sc->is_hotplug       = is_hotplug;
+    sc->scan_sd          = do_sd;
+    sc->scan_usb         = do_usb;
+    sc->force_fresh_meta = force_fresh_meta;
+
+    mutexLock(&sc->status.lock);
+    sc->status.active        = true;
+    sc->status.all_completed = false;
+    if (do_sd) {
+        sc->status.sd_active  = true;
+        sc->status.sd_ready   = false;
+        sc->status.sd_scanned = 0;
+        sc->status.sd_total   = 0;
+        snprintf(sc->status.sd_stage, sizeof(sc->status.sd_stage), "Escaneando apps en microSD...");
+        sc->status.sd_item[0] = '\0';
+    }
+    if (do_usb) {
+        sc->status.usb_active  = true;
+        sc->status.usb_ready   = false;
+        sc->status.usb_scanned = 0;
+        sc->status.usb_total   = 0;
+        snprintf(sc->status.usb_stage, sizeof(sc->status.usb_stage), "Escaneando apps en USB...");
+        sc->status.usb_item[0] = '\0';
+    }
     mutexUnlock(&sc->status.lock);
 
-    Result rc = threadCreate(&sc->thread, scan_worker, sc, NULL, 0x40000, 0x2C, -2);
+    Result rc = threadCreate(&sc->thread, scan_coordinator, sc, NULL, 0x40000, 0x2C, -2);
     if (R_SUCCEEDED(rc)) {
         if (R_SUCCEEDED(threadStart(&sc->thread))) {
             sc->thread_created = true;
@@ -55,43 +126,70 @@ static void start_async_scan(SwAsyncScanner *sc, bool is_hotplug) {
         }
         threadClose(&sc->thread);
     }
-    scan_worker(sc);
+    scan_coordinator(sc);
 }
 
-static bool poll_async_scan_done(SwAsyncScanner *sc, SwUiContext *ui, SwCatalog *cat, bool *prev_usb) {
-    bool done = false;
+static void poll_async_scan_progress(SwAsyncScanner *sc, SwUiContext *ui,
+                                     SwSideCatalog *live_sd, SwSideCatalog *live_usb,
+                                     SwCatalog *cat, bool *prev_usb) {
+    bool sd_ready  = false;
+    bool usb_ready = false;
+    bool all_done  = false;
+
     mutexLock(&sc->status.lock);
-    if (sc->status.completed && !sc->status.active) {
-        done = true;
-        sc->status.completed = false;
+    if (sc->status.sd_ready) {
+        sd_ready = true;
+        sc->status.sd_ready = false;
+    }
+    if (sc->status.usb_ready) {
+        usb_ready = true;
+        sc->status.usb_ready = false;
+    }
+    if (sc->status.all_completed && !sc->status.active) {
+        all_done = true;
+        sc->status.all_completed = false;
     }
     mutexUnlock(&sc->status.lock);
-    if (!done) return false;
 
-    if (sc->thread_created) {
-        threadWaitForExit(&sc->thread);
-        threadClose(&sc->thread);
-        sc->thread_created = false;
-    }
+    if (sd_ready || usb_ready) {
+        if (sd_ready) {
+            memcpy(live_sd, sc->staging_sd, sizeof(SwSideCatalog));
+            ui->sd_has_scanned = true;
+        }
+        if (usb_ready) {
+            memcpy(live_usb, sc->staging_usb, sizeof(SwSideCatalog));
+            ui->usb_has_scanned = true;
+        }
 
-    memcpy(cat, sc->staging, sizeof(SwCatalog));
-    sw_ui_rebuild_icons(ui, cat);
-    sw_ui_rebuild_view(ui, cat);
+        sw_storage_merge_catalogs(cat, live_sd, live_usb);
+        sw_ui_rebuild_icons(ui, cat);
+        sw_ui_rebuild_view(ui, cat);
 
-    if (sc->is_hotplug) {
-        if (cat->usb_available && !(*prev_usb)) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "USB detectado [%s] (%u apps).", cat->usb_fs_str, cat->usb_count);
-            sw_ui_show_toast(ui, msg, 2800);
-        } else if (!cat->usb_available && (*prev_usb)) {
-            sw_ui_show_toast(ui, "Unidad USB desconectada.", 2500);
-            if (ui->modal == SW_MODAL_CONFIRM) ui->modal = SW_MODAL_NONE;
+        if (usb_ready) {
+            if (sc->is_hotplug) {
+                if (cat->usb_available && !(*prev_usb)) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "USB detectado [%s] (%u apps).", cat->usb_fs_str, cat->usb_count);
+                    sw_ui_show_toast(ui, msg, 2800);
+                } else if (!cat->usb_available && (*prev_usb)) {
+                    sw_ui_show_toast(ui, "Unidad USB desconectada.", 2500);
+                    if (ui->modal == SW_MODAL_CONFIRM) ui->modal = SW_MODAL_NONE;
+                }
+            }
+            *prev_usb = cat->usb_available;
         }
     }
 
-    *prev_usb = cat->usb_available;
-    ui->has_scanned_once = true;
-    return true;
+    if (all_done) {
+        if (sc->thread_created) {
+            threadWaitForExit(&sc->thread);
+            threadClose(&sc->thread);
+            sc->thread_created = false;
+        }
+        if (ui->sd_has_scanned && ui->usb_has_scanned) {
+            ui->has_scanned_once = true;
+        }
+    }
 }
 
 static bool is_scanning(SwAsyncScanner *sc) {
@@ -113,38 +211,39 @@ int main(int argc, char **argv) {
     padInitializeDefault(&pad);
     hidInitializeTouchScreen();
 
+    SwSideCatalog  *live_sd   = (SwSideCatalog *)calloc(1, sizeof(SwSideCatalog));
+    SwSideCatalog  *live_usb  = (SwSideCatalog *)calloc(1, sizeof(SwSideCatalog));
+    SwSideCatalog  *stage_sd  = (SwSideCatalog *)calloc(1, sizeof(SwSideCatalog));
+    SwSideCatalog  *stage_usb = (SwSideCatalog *)calloc(1, sizeof(SwSideCatalog));
     SwCatalog      *cat       = (SwCatalog *)calloc(1, sizeof(SwCatalog));
-    SwCatalog      *stage_cat = (SwCatalog *)calloc(1, sizeof(SwCatalog));
     SwDeleteState  *del_state = (SwDeleteState *)calloc(1, sizeof(SwDeleteState));
     SwUiContext    *ui        = (SwUiContext *)calloc(1, sizeof(SwUiContext));
     SwAsyncScanner *scanner   = (SwAsyncScanner *)calloc(1, sizeof(SwAsyncScanner));
 
-    if (!cat || !stage_cat || !del_state || !ui || !scanner) {
-        free(cat); free(stage_cat); free(del_state); free(ui); free(scanner);
+    if (!live_sd || !live_usb || !stage_sd || !stage_usb || !cat || !del_state || !ui || !scanner) {
+        free(live_sd); free(live_usb); free(stage_sd); free(stage_usb);
+        free(cat); free(del_state); free(ui); free(scanner);
         plExit();
         return 1;
     }
 
-    scanner->staging = stage_cat;
+    scanner->staging_sd  = stage_sd;
+    scanner->staging_usb = stage_usb;
     mutexInit(&scanner->status.lock);
 
-    /* Render UI immediately on frame 1 (zero black screen) */
+    /* Lightweight init + UI first so frame 1 renders immediately with zero blocking */
+    sw_storage_init_early();
     if (!sw_ui_init(ui)) {
-        free(cat); free(stage_cat); free(del_state); free(ui); free(scanner);
+        free(live_sd); free(live_usb); free(stage_sd); free(stage_usb);
+        free(cat); free(del_state); free(ui); free(scanner);
         plExit();
         return 1;
     }
 
-    mutexLock(&scanner->status.lock);
-    scanner->status.active = true;
-    snprintf(scanner->status.stage_label, sizeof(scanner->status.stage_label), "Iniciando servicios de almacenamiento...");
-    mutexUnlock(&scanner->status.lock);
-    sw_ui_render(ui, cat, &scanner->status, del_state);
-
     sw_delete_init(del_state);
-    sw_storage_init();
 
-    start_async_scan(scanner, false);
+    /* Start parallel SD + USB backend init & scan immediately while main loop runs at 60 FPS */
+    start_async_scan(scanner, false, true, true, false);
     bool prev_usb = false;
 
     u64 hold_start_tick = 0;
@@ -157,11 +256,12 @@ int main(int argc, char **argv) {
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
 
-        poll_async_scan_done(scanner, ui, cat, &prev_usb);
+        poll_async_scan_progress(scanner, ui, live_sd, live_usb, cat, &prev_usb);
         bool scan_busy = is_scanning(scanner);
 
+        /* USB hot-plug only re-scans USB without wasting time re-scanning microSD */
         if (!scan_busy && ui->modal != SW_MODAL_DELETING && sw_storage_poll_usb_changed()) {
-            start_async_scan(scanner, true);
+            start_async_scan(scanner, true, false, true, false);
             scan_busy = true;
         }
 
@@ -171,15 +271,18 @@ int main(int argc, char **argv) {
 
                 bool ok;
                 u64 freed;
+                SwLocation del_loc;
                 char name_c[SW_NAME_MAX], err_c[256];
                 mutexLock(&del_state->lock);
-                ok = del_state->success;
-                freed = del_state->bytes_freed;
+                ok      = del_state->success;
+                freed   = del_state->bytes_freed;
+                del_loc = del_state->location;
                 snprintf(name_c, sizeof(name_c), "%.255s", del_state->app_name);
                 snprintf(err_c, sizeof(err_c), "%.255s", del_state->error_msg);
                 mutexUnlock(&del_state->lock);
 
-                start_async_scan(scanner, false);
+                /* Only rescan the storage side where the app was deleted! */
+                start_async_scan(scanner, false, (del_loc == SW_LOC_SD), (del_loc == SW_LOC_USB), false);
 
                 if (ok) {
                     char sz_s[32], body[384];
@@ -221,8 +324,8 @@ int main(int argc, char **argv) {
                 break;
             }
 
-            if (!scan_busy) {
-                /* [L]/[R] switch filter tab: Todas / microSD / USB */
+            /* Allow immediate browsing, tab switching and sorting as soon as first side loads */
+            if (ui->sd_has_scanned || ui->usb_has_scanned) {
                 if (kDown & HidNpadButton_L) {
                     ui->active_tab = (SwFilterTab)(((int)ui->active_tab + 2) % 3);
                     ui->sel_idx = 0;
@@ -235,7 +338,6 @@ int main(int argc, char **argv) {
                     sw_ui_rebuild_view(ui, cat);
                 }
 
-                /* [-] toggle sort mode */
                 if (kDown & HidNpadButton_Minus) {
                     ui->sort_mode = (ui->sort_mode == SW_SORT_NAME) ? SW_SORT_SIZE : SW_SORT_NAME;
                     sw_ui_rebuild_view(ui, cat);
@@ -244,12 +346,6 @@ int main(int argc, char **argv) {
                                      1800);
                 }
 
-                /* [X] manual rescan */
-                if (kDown & HidNpadButton_X) {
-                    start_async_scan(scanner, false);
-                }
-
-                /* Up/Down with smooth hold repeat */
                 bool move_up = (kDown & HidNpadButton_AnyUp) != 0;
                 bool move_dn = (kDown & HidNpadButton_AnyDown) != 0;
                 bool held_dir = ((kHeld & HidNpadButton_AnyUp) || (kHeld & HidNpadButton_AnyDown));
@@ -274,15 +370,15 @@ int main(int argc, char **argv) {
                     sw_ui_clamp_selection(ui);
                 }
 
-                /* [A] Always ask confirmation before deleting (default button = Cancel!) */
                 if (kDown & HidNpadButton_A) {
-                    if (ui->view_count > 0 && ui->sel_idx >= 0 && ui->sel_idx < ui->view_count) {
+                    if (scan_busy) {
+                        sw_ui_show_toast(ui, "Espera un instante a que termine el escaneo...", 1800);
+                    } else if (ui->view_count > 0 && ui->sel_idx >= 0 && ui->sel_idx < ui->view_count) {
                         ui->confirm_btn = 0; /* Default to Cancel for safety */
                         ui->modal = SW_MODAL_CONFIRM;
                     }
                 }
 
-                /* Touch selection */
                 HidTouchScreenState touch = {0};
                 if (hidGetTouchScreenStates(&touch, 1) && touch.count > 0) {
                     if (!prev_touching) {
@@ -292,8 +388,12 @@ int main(int argc, char **argv) {
                             int vidx = ui->scroll_idx + vis;
                             if (vis >= 0 && vis < SW_VISIBLE_ROWS && vidx < ui->view_count) {
                                 if (ui->sel_idx == vidx) {
-                                    ui->confirm_btn = 0;
-                                    ui->modal = SW_MODAL_CONFIRM;
+                                    if (scan_busy) {
+                                        sw_ui_show_toast(ui, "Espera un instante a que termine el escaneo...", 1800);
+                                    } else {
+                                        ui->confirm_btn = 0;
+                                        ui->modal = SW_MODAL_CONFIRM;
+                                    }
                                 } else {
                                     ui->sel_idx = vidx;
                                 }
@@ -304,6 +404,10 @@ int main(int argc, char **argv) {
                 } else {
                     prev_touching = false;
                 }
+            }
+
+            if (!scan_busy && (kDown & HidNpadButton_X)) {
+                start_async_scan(scanner, false, true, true, true);
             }
         }
 
@@ -319,8 +423,11 @@ int main(int argc, char **argv) {
     sw_ui_exit(ui);
     sw_storage_exit();
 
+    free(live_sd);
+    free(live_usb);
+    free(stage_sd);
+    free(stage_usb);
     free(cat);
-    free(stage_cat);
     free(del_state);
     free(ui);
     free(scanner);
