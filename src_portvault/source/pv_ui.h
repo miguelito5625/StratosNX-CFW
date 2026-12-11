@@ -4,6 +4,8 @@
 #include <SDL2/SDL_ttf.h>
 #include "pv_types.h"
 
+#define PV_TEXT_CACHE_SIZE 96
+
 typedef enum {
     PV_MODAL_NONE = 0,
     PV_MODAL_CONFIRM,
@@ -12,12 +14,27 @@ typedef enum {
 } PvModalType;
 
 typedef struct {
+    TTF_Font    *font;
+    u32          color_key;
+    u64          text_hash;
+    char         text[192];
+    SDL_Texture *tex;
+    int          w;
+    int          h;
+    u32          last_frame;
+} PvTextCacheEntry;
+
+typedef struct {
     SDL_Window   *window;
     SDL_Renderer *renderer;
     TTF_Font     *font_xl;
     TTF_Font     *font_lg;
     TTF_Font     *font_md;
     TTF_Font     *font_sm;
+
+    /* LRU text texture cache to avoid FreeType rasterization every frame */
+    PvTextCacheEntry text_cache[PV_TEXT_CACHE_SIZE];
+    u32              frame_counter;
 
     /* Cached SDL textures for each pane's app icons */
     SDL_Texture  *sd_icons[PV_MAX_APPS];
@@ -29,6 +46,8 @@ typedef struct {
     int          scroll_idx[2];
     PvFilterMode filter_mode;
     u32          usb_idx;
+    bool         sd_has_scanned;
+    bool         usb_has_scanned;
     bool         has_scanned_once;
 
     /* Modal state */

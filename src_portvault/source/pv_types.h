@@ -6,7 +6,7 @@
 #include <switch.h>
 
 #define PV_APP_NAME        "PortVault NX"
-#define PV_APP_VERSION     "1.2.0"
+#define PV_APP_VERSION     "1.3.0"
 #define PV_APP_AUTHOR      "StratosNX CFW Team"
 
 #define PV_MAX_APPS        256
@@ -57,6 +57,7 @@ typedef struct {
     char full_path[PV_PATH_MAX];      /* e.g. "sdraw:/switch/sm64" or "usb0:/switch/clx" */
     char nro_path[PV_PATH_MAX];       /* Primary .nro path inside folder or self */
     bool is_directory;                /* true = folder in /switch/, false = standalone .nro */
+    u64  nro_file_size;               /* Primary .nro file size (for metadata cache validation) */
     u64  total_bytes;                 /* Total recursive size in bytes */
     u64  max_file_bytes;              /* Largest single file inside (for FAT32 check) */
     u32  file_count;                  /* Total number of files */
@@ -64,6 +65,43 @@ typedef struct {
     bool has_icon;                    /* True if icon_rgba is populated */
     u32  icon_rgba[PV_ICON_DIM * PV_ICON_DIM]; /* 64x64 RGBA8888 thumbnail */
 } PvAppEntry;
+
+/* Lightweight unfiltered entry kept in RAM for instant [-] filter switching */
+typedef struct {
+    char display_name[PV_NAME_MAX];
+    char author[128];
+    char version[32];
+    char entry_name[PV_NAME_MAX];
+    char full_path[PV_PATH_MAX];
+    char nro_path[PV_PATH_MAX];
+    bool is_directory;
+    bool is_protected;
+    bool meta_loaded;
+    u64  nro_file_size;
+    u64  total_bytes;
+    u64  max_file_bytes;
+    u32  file_count;
+} PvRawAppEntry;
+
+typedef struct {
+    bool available;
+    bool writable;
+    bool is_fat32;
+    bool is_stratos_mitm;
+    bool raw_sd_active;
+    bool has_fat32_rejected_usb;
+    char fat32_usb_name[64];
+    char mount_root[64];
+    char label[128];
+    char fs_type_str[16];
+    u64  total_bytes;
+    u64  free_bytes;
+    u32  base_protected_count;
+    u32  raw_app_count;
+    PvRawAppEntry apps[PV_MAX_APPS];
+    u32  top_name_count;
+    char top_names[PV_MAX_APPS][PV_NAME_MAX];
+} PvRawCatalog;
 
 typedef struct {
     bool available;
@@ -103,10 +141,19 @@ typedef struct {
 typedef struct {
     Mutex lock;
     bool active;
-    bool completed;
-    u32  scanned_entries;
-    char stage_label[128];    /* e.g. "Detectando almacenamientos..." / "Escaneando microSD..." */
-    char current_item[128];   /* Current folder/file being inspected */
+    bool sd_active;
+    bool usb_active;
+    bool sd_ready;
+    bool usb_ready;
+    bool all_completed;
+    u32  sd_scanned;
+    u32  sd_total;
+    u32  usb_scanned;
+    u32  usb_total;
+    char sd_stage[128];
+    char sd_item[128];
+    char usb_stage[128];
+    char usb_item[128];
 } PvScanStatus;
 
 typedef struct {

@@ -59,7 +59,7 @@ Write-Host "[LD] src_portvault/build/portvault_nx.elf"
 if ($LASTEXITCODE -ne 0) { throw "Linking failed" }
 
 Write-Host "[NACP] src_portvault/build/portvault_nx.nacp"
-& nacptool --create "PortVault NX" "StratosNX CFW Team" "1.2.0" src_portvault/build/portvault_nx.nacp
+& nacptool --create "PortVault NX" "StratosNX CFW Team" "1.3.0" src_portvault/build/portvault_nx.nacp
 if ($LASTEXITCODE -ne 0) { throw "nacptool failed" }
 
 Write-Host "[NRO] src_portvault/build/PortVault NX.nro"
