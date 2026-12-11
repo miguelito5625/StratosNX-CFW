@@ -41,4 +41,14 @@ void ui_render(const stratos_emummc_state_t *emummc,
 void ui_show_initial(const stratos_emummc_state_t *emummc,
                      int batt_pct, bool charging);
 
+/* Shared cyberpunk UI primitives for modal dialogs & wizards. */
+void ui_draw_backdrop(const stratos_emummc_state_t *emummc, int batt_pct, bool charging, u32 dim_alpha);
+void ui_fill_rect(int x0, int y0, int x1, int y1, u32 color);
+void ui_blend_rect(int x0, int y0, int x1, int y1, u32 color, u32 alpha);
+void ui_draw_rect_outline(int x0, int y0, int x1, int y1, int thick, u32 color, u32 alpha);
+void ui_draw_corner_brackets(const ui_rect_t *r, int len, int thick, u32 color, u32 alpha);
+void ui_draw_text(int x, int y, int scale, u32 color, const char *str);
+void ui_draw_text_centered(int x0, int x1, int y, int scale, u32 color, const char *str);
+void ui_present(void);
+
 #endif /* _STRATOS_UI_H_ */

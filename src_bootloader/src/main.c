@@ -13,6 +13,7 @@
 #include "dock_pd.h"
 #include "dp_dock.h"
 #include "emummc_cfg.h"
+#include "emummc_wizard.h"
 #include "ui.h"
 
 /* Bootloader metadata sections expected by link.ld */
@@ -44,28 +45,43 @@ static void _read_battery(int *out_pct, bool *out_charging)
 	*out_charging = (chg_status == 1 || chg_status == 2);
 }
 
-static void _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
-                           int batt_pct, bool charging,
+static bool _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
+                           bool touch_ok, int *batt_pct, bool *charging,
                            char *toast, u32 toast_max, u32 *toast_col, u32 *toast_until)
 {
 	char err[96];
 	memset(err, 0, sizeof(err));
+	bool ran_modal = false;
 
 	switch (item)
 	{
 	case UI_ITEM_EMUMMC:
-		if (!emummc->exists)
+		if (!sd_get_card_mounted())
 		{
-			strcpy(toast, "emuMMC/emummc.ini not found on SD");
-			*toast_col = 0xFFFFAA33;
+			strcpy(toast, "microSD no montada! Verifica la tarjeta SD.");
+			*toast_col = 0xFFFF3B30;
+			*toast_until = get_tmr_ms() + 2600;
+		}
+		else if (emummc->exists && emummc->enabled)
+		{
+			if (emummc_cfg_set_enabled(emummc, false))
+			{
+				strcpy(toast, "emuMMC OFF (Atmosphere iniciara en sysMMC)");
+				*toast_col = 0xFFFF524A;
+			}
+			else
+			{
+				strcpy(toast, "Error al guardar emuMMC/emummc.ini");
+				*toast_col = 0xFFFF3B30;
+			}
 			*toast_until = get_tmr_ms() + 2200;
 		}
 		else
 		{
-			bool next_en = !emummc->enabled;
-			if (emummc_cfg_set_enabled(emummc, next_en))
+			/* Re-verify emuMMC presence before enabling; launch creation wizard if absent. */
+			if (emummc_cfg_load(emummc) && emummc->exists)
 			{
-				if (next_en)
+				if (emummc_cfg_set_enabled(emummc, true))
 				{
 					strcpy(toast, "emuMMC ON");
 					if (emummc->path[0])
@@ -88,21 +104,31 @@ static void _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 				}
 				else
 				{
-					strcpy(toast, "emuMMC OFF (Atmosphere will boot sysMMC)");
-					*toast_col = 0xFFFF524A;
+					strcpy(toast, "Error al guardar emuMMC/emummc.ini");
+					*toast_col = 0xFFFF3B30;
 				}
+				*toast_until = get_tmr_ms() + 2200;
 			}
 			else
 			{
-				strcpy(toast, "Failed to save emuMMC/emummc.ini");
-				*toast_col = 0xFFFF3B30;
+				ran_modal = true;
+				if (emummc_wizard_run(emummc, touch_ok, batt_pct, charging))
+				{
+					strcpy(toast, "emuMMC creada y habilitada (ON)");
+					*toast_col = 0xFF34FF6B;
+					*toast_until = get_tmr_ms() + 3000;
+				}
+				else
+				{
+					toast[0] = '\0';
+					*toast_until = 0;
+				}
 			}
-			*toast_until = get_tmr_ms() + 2000;
 		}
 		break;
 
 	case UI_ITEM_ATMOSPHERE:
-		ui_render(emummc, batt_pct, charging, item, item,
+		ui_render(emummc, *batt_pct, *charging, item, item,
 		          (emummc->exists && emummc->enabled)
 		              ? "Launching Atmosphere (emuMMC)..."
 		              : "Launching Atmosphere (sysMMC)...",
@@ -118,7 +144,7 @@ static void _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 		break;
 
 	case UI_ITEM_OFW:
-		ui_render(emummc, batt_pct, charging, item, item,
+		ui_render(emummc, *batt_pct, *charging, item, item,
 		          "Launching Official Firmware...",
 		          0xFFFF3B30);
 		msleep(120);
@@ -132,7 +158,7 @@ static void _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 		break;
 
 	case UI_ITEM_HEKATE:
-		ui_render(emummc, batt_pct, charging, item, item,
+		ui_render(emummc, *batt_pct, *charging, item, item,
 		          "Launching Hekate...",
 		          0xFFE040FB);
 		msleep(120);
@@ -148,6 +174,8 @@ static void _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 	default:
 		break;
 	}
+
+	return ran_modal;
 }
 
 void ipl_main(void)
@@ -300,8 +328,13 @@ void ipl_main(void)
 					touch_down = UI_ITEM_NONE;
 					if (released != UI_ITEM_NONE)
 					{
-						_activate_item(released, &emummc, batt_pct, charging,
-						               toast, sizeof(toast), &toast_col, &toast_until);
+						if (_activate_item(released, &emummc, touch_ok, &batt_pct, &charging,
+						                   toast, sizeof(toast), &toast_col, &toast_until))
+						{
+							prev_btn = btn_read();
+							pwr_holding = false;
+							last_active_ms = get_tmr_ms();
+						}
 						dirty = true;
 					}
 				}
@@ -361,8 +394,14 @@ void ipl_main(void)
 			if (pwr_holding && (now - pwr_hold_t0 < 1200))
 			{
 				ui_item_t target = (focused == UI_ITEM_NONE) ? UI_ITEM_ATMOSPHERE : focused;
-				_activate_item(target, &emummc, batt_pct, charging,
-				               toast, sizeof(toast), &toast_col, &toast_until);
+				if (_activate_item(target, &emummc, touch_ok, &batt_pct, &charging,
+				                   toast, sizeof(toast), &toast_col, &toast_until))
+				{
+					prev_btn = btn_read();
+					touch_active = false;
+					touch_down = UI_ITEM_NONE;
+					last_active_ms = get_tmr_ms();
+				}
 				dirty = true;
 			}
 			pwr_holding = false;

@@ -418,17 +418,11 @@ static void _draw_fallback_bg(const stratos_emummc_state_t *emummc)
 	_fill_rect(1265, 14, 1272, 31, 0xFFCCFFDD);
 	_draw_text(1203, 50, 2, 0xFFCCFFDD, "v2.64");
 
-	/* emuMMC pill */
+	/* emuMMC pill (always ON when enabled, OFF when disabled or absent) */
 	_fill_rect(520, 146, 774, 218, 0xFF0A131E);
 	_draw_rect_outline(520, 146, 774, 218, 2, 0xFF446072, 230);
 	_draw_text(544, 174, 2, 0xFFD2F5DC, "emuMMC");
-	if (!emummc->exists)
-	{
-		_fill_rect(658, 158, 756, 206, 0xFF28303D);
-		_draw_rect_outline(658, 158, 756, 206, 2, 0xFF8CA0B8, 240);
-		_draw_text_centered(658, 756, 174, 2, 0xFFD0DCE8, "N/A");
-	}
-	else if (emummc->enabled)
+	if (emummc->exists && emummc->enabled)
 	{
 		_fill_rect(658, 158, 756, 206, 0xFF105824);
 		_draw_rect_outline(658, 158, 756, 206, 2, 0xFF42FF7A, 255);
@@ -540,9 +534,8 @@ static void _draw_item_highlight(ui_item_t item, bool pressed, const stratos_emu
 	u32 col = s_item_accent[item];
 	if (item == UI_ITEM_EMUMMC)
 	{
-		if (!emummc->exists)      col = 0xFF96AAC0;
-		else if (emummc->enabled) col = 0xFF34FF6B;
-		else                      col = 0xFFFF524A;
+		if (emummc->exists && emummc->enabled) col = 0xFF34FF6B;
+		else                                   col = 0xFFFF524A;
 	}
 
 	/* Soft translucent interior press flash */
@@ -632,14 +625,10 @@ void ui_render(const stratos_emummc_state_t *emummc,
 	{
 		memcpy(s_fb, s_bg_buf, UI_WIDTH * UI_HEIGHT * sizeof(u32));
 
-		/* Overlay exact emuMMC pill artwork matching live emummc.ini state */
-		const u32 *pill = NULL;
-		if (!emummc->exists)
+		/* Overlay exact emuMMC pill artwork: ON if active, OFF if disabled or not yet created. */
+		const u32 *pill = (emummc->exists && emummc->enabled) ? s_pill_on_buf : s_pill_off_buf;
+		if (!pill)
 			pill = s_pill_na_buf;
-		else if (emummc->enabled)
-			pill = s_pill_on_buf;
-		else
-			pill = s_pill_off_buf;
 
 		if (pill)
 			_blit_rect(pill, PILL_X, PILL_Y, PILL_W, PILL_H);
@@ -674,4 +663,62 @@ void ui_show_initial(const stratos_emummc_state_t *emummc,
 		display_init_window_a_pitch_vic();
 		s_display_active = true;
 	}
+}
+
+void ui_draw_backdrop(const stratos_emummc_state_t *emummc, int batt_pct, bool charging, u32 dim_alpha)
+{
+	if (s_bg_buf)
+	{
+		memcpy(s_fb, s_bg_buf, UI_WIDTH * UI_HEIGHT * sizeof(u32));
+		const u32 *pill = (emummc && emummc->exists && emummc->enabled) ? s_pill_on_buf : s_pill_off_buf;
+		if (pill)
+			_blit_rect(pill, PILL_X, PILL_Y, PILL_W, PILL_H);
+	}
+	else
+	{
+		stratos_emummc_state_t empty;
+		memset(&empty, 0, sizeof(empty));
+		_draw_fallback_bg(emummc ? emummc : &empty);
+	}
+
+	if (dim_alpha > 0)
+		_blend_rect(0, 0, UI_WIDTH, UI_HEIGHT, 0xFF040812, dim_alpha);
+
+	/* Keep top-right battery indicator bright and live over dimmed backdrop. */
+	_draw_live_battery(batt_pct, charging);
+}
+
+void ui_fill_rect(int x0, int y0, int x1, int y1, u32 color)
+{
+	_fill_rect(x0, y0, x1, y1, color);
+}
+
+void ui_blend_rect(int x0, int y0, int x1, int y1, u32 color, u32 alpha)
+{
+	_blend_rect(x0, y0, x1, y1, color, alpha);
+}
+
+void ui_draw_rect_outline(int x0, int y0, int x1, int y1, int thick, u32 color, u32 alpha)
+{
+	_draw_rect_outline(x0, y0, x1, y1, thick, color, alpha);
+}
+
+void ui_draw_corner_brackets(const ui_rect_t *r, int len, int thick, u32 color, u32 alpha)
+{
+	_draw_corner_brackets(r, len, thick, color, alpha);
+}
+
+void ui_draw_text(int x, int y, int scale, u32 color, const char *str)
+{
+	_draw_text(x, y, scale, color, str);
+}
+
+void ui_draw_text_centered(int x0, int x1, int y, int scale, u32 color, const char *str)
+{
+	_draw_text_centered(x0, x1, y, scale, color, str);
+}
+
+void ui_present(void)
+{
+	_present();
 }

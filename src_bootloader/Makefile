@@ -15,15 +15,15 @@ BDKDIR        := bdk
 VPATH := $(SOURCEDIR) $(BDKDIR) $(dir $(wildcard $(BDKDIR)/*/)) $(dir $(wildcard $(BDKDIR)/*/*/)) $(BDKDIR)/libs/fatfs
 
 # Startup & StratosNX bootloader sources
-OBJS := start exception_handlers reloc_stub main ui emummc_cfg boot_actions gfx dock_log dock_pd dp_dock
+OBJS := start exception_handlers reloc_stub main ui emummc_cfg emummc_create emummc_wizard boot_actions gfx dock_log dock_pd dp_dock
 
 # Hekate v6.5.5 BDK hardware drivers (Erista + Mariko V2 + OLED)
 OBJS += heap bpmp ccplex clock di vic i2c irq timer \
         mc sdram minerva smmu \
-        gpio pinmux pmc se fuse kfuse \
-        sdmmc sdmmc_driver sd emmc \
+        gpio pinmux pmc se tsec fuse kfuse \
+        sdmmc sdmmc_driver sd emmc nx_emmc_bis \
         bq24193 max17050 max7762x max77620-rtc regulator_5v \
-        hw_init touch btn util \
+        hw_init touch btn util sprintf \
         diskio ff ffunicode ffsystem
 
 OBJS := $(addprefix $(BUILDDIR)/, $(addsuffix .o, $(OBJS)))
@@ -39,7 +39,7 @@ CUSTOMDEFINES := -DIPL_LOAD_ADDR=$(IPL_LOAD_ADDR) \
 
 WARNINGS := -Wall -Wsign-compare -Wno-array-bounds -Wno-stringop-overread -Wno-stringop-overflow
 ARCH     := -march=armv4t -mtune=arm7tdmi -mthumb -mthumb-interwork $(WARNINGS)
-CFLAGS   := $(ARCH) -O2 -nostdlib -ffunction-sections -fdata-sections -fomit-frame-pointer -fno-inline -std=gnu11 -I./$(BDKDIR) -I./$(SOURCEDIR) $(CUSTOMDEFINES)
+CFLAGS   := $(ARCH) -Os -nostdlib -ffunction-sections -fdata-sections -fomit-frame-pointer -fno-inline -std=gnu11 -I./$(BDKDIR) -I./$(SOURCEDIR) $(CUSTOMDEFINES)
 ASFLAGS  := -march=armv4t -mtune=arm7tdmi -mthumb-interwork -I./$(BDKDIR) -I./$(SOURCEDIR) $(CUSTOMDEFINES)
 LDFLAGS  := $(ARCH) -nostartfiles -Wl,--nmagic,--gc-sections,--no-warn-rwx-segments -Xlinker --defsym=IPL_LOAD_ADDR=$(IPL_LOAD_ADDR)
 
