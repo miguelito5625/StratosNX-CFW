@@ -203,17 +203,19 @@ static bool pv_copy_single_file(PvTransferState *st, const char *src, const char
 
     FILE *fin = fopen(src, "rb");
     if (!fin) {
+        int err_no = errno;
         char err[256];
-        snprintf(err, sizeof(err), "No se pudo abrir origen: %.200s", base);
+        snprintf(err, sizeof(err), "No se pudo abrir origen: %.180s (err=%d)", base, err_no);
         pv_set_error(st, err);
         return false;
     }
 
     FILE *fout = fopen(dst, "wb");
     if (!fout) {
+        int err_no = errno;
         fclose(fin);
         char err[256];
-        snprintf(err, sizeof(err), "No se pudo crear destino: %.200s", base);
+        snprintf(err, sizeof(err), "No se pudo crear destino: %.180s (err=%d)", base, err_no);
         pv_set_error(st, err);
         return false;
     }
@@ -234,8 +236,9 @@ static bool pv_copy_single_file(PvTransferState *st, const char *src, const char
         if (r > 0) {
             size_t w = fwrite(buf, 1, r, fout);
             if (w != r) {
+                int err_no = errno;
                 char err[256];
-                snprintf(err, sizeof(err), "Error de escritura en %.180s (disco lleno o desconectado).", base);
+                snprintf(err, sizeof(err), "Error de escritura en %.160s (err=%d).", base, err_no);
                 pv_set_error(st, err);
                 ok = false;
                 break;
@@ -284,7 +287,12 @@ static bool pv_copy_dir_recursive(PvTransferState *st, const char *src_dir, cons
         return false;
     }
     if (!pv_ensure_dir(dst_dir)) {
-        pv_set_error(st, "No se pudo crear carpeta en el destino.");
+        int err_no = errno;
+        const char *base = strrchr(dst_dir, '/');
+        base = base ? (base + 1) : dst_dir;
+        char err[256];
+        snprintf(err, sizeof(err), "No se pudo crear carpeta destino: %.160s (err=%d)", base, err_no);
+        pv_set_error(st, err);
         return false;
     }
 

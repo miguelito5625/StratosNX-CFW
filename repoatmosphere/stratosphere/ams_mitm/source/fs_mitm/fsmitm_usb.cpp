@@ -3671,6 +3671,7 @@ namespace ams::mitm::fs::vgc::usb {
         struct ExFatEntryDetail {
             DirItem item;
             u64     entry_disk_offset;
+            u64     entry_log_off;
             u8      sec_count;
             u32     parent_cluster;
             u64     parent_size;
@@ -3801,6 +3802,7 @@ namespace ams::mitm::fs::vgc::usb {
                                 out_detail->item.first_cluster = cur_cluster;
                                 out_detail->item.no_fat_chain  = cur_no_fat;
                                 out_detail->entry_disk_offset  = LogicalOffsetToDiskOffset(d_ext, entry_log_off);
+                                out_detail->entry_log_off      = entry_log_off;
                                 out_detail->sec_count          = sec_total;
                                 out_detail->parent_cluster     = dir_cluster;
                                 out_detail->parent_size        = dir_size;
@@ -3878,7 +3880,7 @@ namespace ams::mitm::fs::vgc::usb {
 
         bool ExFatUpdateEntryMetaLocked(const UsbVolume &vol, u64 entry_disk_offset, u8 sec_count,
                                         u32 first_cluster, u64 data_size, bool no_fat_chain) {
-            if (entry_disk_offset == UINT64_MAX || sec_count < 2 || sec_count > 19) return false;
+            if (entry_disk_offset == UINT64_MAX || sec_count < 2 || sec_count > 32) return false;
             const size_t total_bytes = static_cast<size_t>(1 + sec_count) * 32u;
             std::vector<u8> raw(total_bytes);
             if (!DiskReadBytesLocked(vol.dev_index, vol.lun, vol.generation, vol.block_size, vol.block_count,
@@ -3972,12 +3974,18 @@ namespace ams::mitm::fs::vgc::usb {
             const u64 slots_per_cluster = vol.exfat.cluster_size / 32ULL;
             std::vector<u8> cbuf(4096);
             u64 found_disk_off = UINT64_MAX;
+            struct TrailingZeroPad {
+                u64 disk_off;
+                u64 byte_len;
+            };
+            std::vector<TrailingZeroPad> zero_pads;
 
             for (size_t ci = 0; ci < d_clus.size() && found_disk_off == UINT64_MAX; ci++) {
                 const u64 c_disk = ExFatClusterDiskOffset(vol, d_clus[ci]);
                 size_t run = 0;
                 u64 run_start_off = 0;
-                for (u64 off = 0; off < vol.exfat.cluster_size; off += cbuf.size()) {
+                bool hit_eod_in_cluster = false;
+                for (u64 off = 0; off < vol.exfat.cluster_size && !hit_eod_in_cluster; off += cbuf.size()) {
                     const size_t chunk = static_cast<size_t>(std::min<u64>(cbuf.size(), vol.exfat.cluster_size - off));
                     if (!DiskReadBytesLocked(vol.dev_index, vol.lun, vol.generation, vol.block_size, vol.block_count,
                                              c_disk + off, cbuf.data(), chunk)) {
@@ -3986,14 +3994,22 @@ namespace ams::mitm::fs::vgc::usb {
                     for (size_t p = 0; p + 32 <= chunk; p += 32) {
                         const u8 type = cbuf[p];
                         if (type == 0x00) {
-                            /* Desde aqui hasta el final del cluster esta libre */
-                            if (run == 0) run_start_off = off + p;
+                            /* Desde aqui hasta el final del cluster esta libre (End-of-Directory) */
+                            const u64 zero_off = off + p;
+                            if (run == 0) run_start_off = zero_off;
                             const u64 rem_slots = slots_per_cluster - (run_start_off / 32ULL);
                             if (rem_slots >= needed_slots) {
                                 found_disk_off = c_disk + run_start_off;
-                                break;
+                            } else {
+                                /* No cabe sin cruzar limite de cluster: anotar cola 0x00 para rellenar con 0x05
+                                 * antes de continuar en un cluster posterior y evitar truncar el directorio en 0x00. */
+                                zero_pads.push_back(TrailingZeroPad{
+                                    c_disk + zero_off,
+                                    vol.exfat.cluster_size - zero_off
+                                });
                             }
                             run = 0;
+                            hit_eod_in_cluster = true;
                             break;
                         } else if ((type & 0x80u) == 0) {
                             if (run == 0) run_start_off = off + p;
@@ -4020,10 +4036,18 @@ namespace ams::mitm::fs::vgc::usb {
                 }
                 std::vector<u32> new_c;
                 if (!ExFatAllocClustersLocked(vol, 1, d_clus.back(), new_c) || new_c.empty()) return false;
-                if (!ExFatZeroClusterLocked(vol, new_c[0])) return false;
+                if (!ExFatZeroClusterLocked(vol, new_c[0])) {
+                    ExFatWriteFatEntryLocked(vol, d_clus.back(), 0xFFFFFFFFu);
+                    ExFatFreeClusterChainLocked(vol, new_c[0], vol.exfat.cluster_size, false);
+                    return false;
+                }
                 if (parent_entry_disk != UINT64_MAX && parent_sec_count >= 2) {
-                    ExFatUpdateEntryMetaLocked(vol, parent_entry_disk, parent_sec_count,
-                                               parent_cluster, dir_total_bytes + vol.exfat.cluster_size, false);
+                    if (!ExFatUpdateEntryMetaLocked(vol, parent_entry_disk, parent_sec_count,
+                                                    parent_cluster, dir_total_bytes + vol.exfat.cluster_size, false)) {
+                        ExFatWriteFatEntryLocked(vol, d_clus.back(), 0xFFFFFFFFu);
+                        ExFatFreeClusterChainLocked(vol, new_c[0], vol.exfat.cluster_size, false);
+                        return false;
+                    }
                 }
                 found_disk_off = ExFatClusterDiskOffset(vol, new_c[0]);
             }
@@ -4032,18 +4056,61 @@ namespace ams::mitm::fs::vgc::usb {
                                       found_disk_off, set_buf.data(), total_bytes)) {
                 return false;
             }
+
+            /* Reemplazar cualquier marcador 0x00 (End-of-Directory) que haya quedado en clusters
+             * anteriores por entradas borradas validas (0x05) para que lectores exFAT continuen
+             * hacia el nuevo cluster sin detenerse prematuramente. */
+            for (const auto &pad : zero_pads) {
+                u64 rem = pad.byte_len;
+                u64 cur = pad.disk_off;
+                while (rem > 0) {
+                    const size_t chunk = static_cast<size_t>(std::min<u64>(rem, cbuf.size()));
+                    std::memset(cbuf.data(), 0, chunk);
+                    for (size_t k = 0; k + 32 <= chunk; k += 32) {
+                        cbuf[k] = 0x05u; /* File Directory Entry borrada (InUse=0, TypeCode=5) */
+                    }
+                    if (!DiskWriteBytesLocked(vol.dev_index, vol.lun, vol.generation, vol.block_size, vol.block_count,
+                                              cur, cbuf.data(), chunk)) {
+                        return false;
+                    }
+                    cur += chunk;
+                    rem -= chunk;
+                }
+            }
+
             if (out_entry_disk) *out_entry_disk = found_disk_off;
             if (out_sec_count)  *out_sec_count  = sec_count;
             return true;
         }
 
         bool ExFatDeleteEntryByDetailLocked(UsbVolume &vol, const ExFatEntryDetail &det, bool free_clusters) {
-            if (det.entry_disk_offset == UINT64_MAX || det.sec_count < 2 || det.sec_count > 19) return false;
+            if (det.entry_disk_offset == UINT64_MAX || det.sec_count < 2 || det.sec_count > 32) return false;
             if (free_clusters && det.item.first_cluster >= 2) {
                 ExFatFreeClusterChainLocked(vol, det.item.first_cluster, det.item.size, det.item.no_fat_chain);
             }
             const size_t total_bytes = static_cast<size_t>(1 + det.sec_count) * 32u;
             std::vector<u8> raw(total_bytes);
+
+            const bool crosses_cluster = (vol.exfat.cluster_size > 0) &&
+                ((det.entry_log_off % vol.exfat.cluster_size) + total_bytes > vol.exfat.cluster_size);
+            if (crosses_cluster && det.parent_cluster >= 2) {
+                std::vector<u32> d_clus;
+                std::vector<FileExtent> d_ext;
+                u64 dir_total = 0;
+                if (!ExFatGetDirChainLocked(vol, det.parent_cluster, det.parent_size, det.parent_no_fat, d_clus, d_ext, dir_total)) {
+                    return false;
+                }
+                size_t got = 0;
+                if (!ReadFromExtentsLocked(vol, d_ext, dir_total, det.entry_log_off, raw.data(), total_bytes, std::addressof(got)) ||
+                    got != total_bytes) {
+                    return false;
+                }
+                for (size_t i = 0; i < total_bytes; i += 32) {
+                    raw[i] &= 0x7Fu; /* Limpiar bit 7 (InUse = 0) segun especificacion exFAT */
+                }
+                return WriteToExtentsLocked(vol, d_ext, det.entry_log_off, raw.data(), total_bytes);
+            }
+
             if (!DiskReadBytesLocked(vol.dev_index, vol.lun, vol.generation, vol.block_size, vol.block_count,
                                      det.entry_disk_offset, raw.data(), total_bytes)) {
                 return false;
@@ -4425,6 +4492,7 @@ namespace ams::mitm::fs::vgc::usb {
 
                     if (!ExFatCreateEntrySetLocked(*vol, p_clu, p_sz, p_nf, p_disk, p_sec, leaf, false, first_clu, static_cast<u64>(size), false, nullptr, nullptr)) {
                         if (first_clu >= 2) ExFatFreeClusterChainLocked(*vol, first_clu, static_cast<u64>(size), false);
+                        VgcLog("[mitm][USB][RW][ERR] DoCreateFile fallo al crear entrada: 'usb%d:%s'", m_vol_idx, path.GetString());
                         return ams::fs::ResultTargetNotFound();
                     }
                     InvalidateOpenFileCacheForVolLocked(m_vol_idx);
