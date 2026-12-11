@@ -9,6 +9,8 @@
 #include <bdk.h>
 
 #include "boot_actions.h"
+#include "dock_pd.h"
+#include "dp_dock.h"
 #include "emummc_cfg.h"
 #include "ui.h"
 
@@ -206,6 +208,12 @@ void ipl_main(void)
 	ui_show_initial(&emummc, batt_pct, charging);
 	display_backlight_brightness(100, 1000);
 
+	/* Initialize USB-C PD Alt-Mode driver for Switch Dock HDMI output (no-op on Switch Lite). */
+	bool dock_pd_ok      = dock_pd_init();
+	u32  last_dock_ms    = 0;
+	u32  next_dp_retry   = 0;
+	u32  dp_retry_count  = 0;
+
 	/* Interactive state */
 	ui_item_t focused      = UI_ITEM_NONE;
 	ui_item_t touch_down   = UI_ITEM_NONE;
@@ -352,6 +360,53 @@ void ipl_main(void)
 				dirty = true;
 			}
 			pwr_holding = false;
+		}
+
+		/* Poll USB-C PD & manage Dock HDMI output (non-blocking, supports hot-plug). */
+		if (dock_pd_ok && (now - last_dock_ms >= 30u))
+		{
+			last_dock_ms = now;
+			dock_pd_poll();
+
+			if (dp_dock_is_active())
+			{
+				if (!dock_pd_is_dp_ready() || !dp_dock_check_hpd())
+				{
+					dp_dock_disable();
+					dp_retry_count = 0;
+					next_dp_retry  = now + 1000u;
+					strcpy(toast, "Dock HDMI Disconnected");
+					toast_col   = 0xFFFFAA33;
+					toast_until = now + 2000u;
+					dirty = true;
+				}
+			}
+			else if (dock_pd_is_dp_ready())
+			{
+				if (dp_retry_count < 12u && (s32)(now - next_dp_retry) >= 0)
+				{
+					if (dp_dock_enable(dock_pd_get_lanes()))
+					{
+						dp_retry_count = 0;
+						if (focused == UI_ITEM_NONE)
+							focused = UI_ITEM_ATMOSPHERE;
+						strcpy(toast, "Dock HDMI 720p Active");
+						toast_col   = 0xFF38EEFF;
+						toast_until = now + 3000u;
+						dirty = true;
+					}
+					else
+					{
+						dp_retry_count++;
+						next_dp_retry = now + 700u;
+					}
+				}
+			}
+			else
+			{
+				dp_retry_count = 0;
+				next_dp_retry  = 0;
+			}
 		}
 
 		/* Refresh live battery telemetry every 3 seconds */

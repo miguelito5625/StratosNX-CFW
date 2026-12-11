@@ -15,14 +15,14 @@ BDKDIR        := bdk
 VPATH := $(SOURCEDIR) $(BDKDIR) $(dir $(wildcard $(BDKDIR)/*/)) $(dir $(wildcard $(BDKDIR)/*/*/)) $(BDKDIR)/libs/fatfs
 
 # Startup & StratosNX bootloader sources
-OBJS := start exception_handlers reloc_stub main ui emummc_cfg boot_actions gfx
+OBJS := start exception_handlers reloc_stub main ui emummc_cfg boot_actions gfx dock_pd dp_dock
 
 # Hekate v6.5.5 BDK hardware drivers (Erista + Mariko V2 + OLED)
 OBJS += heap bpmp ccplex clock di vic i2c irq timer \
         mc sdram minerva smmu \
         gpio pinmux pmc se fuse kfuse \
         sdmmc sdmmc_driver sd emmc \
-        bq24193 max17050 max7762x max77620-rtc \
+        bq24193 max17050 max7762x max77620-rtc regulator_5v \
         hw_init touch btn util \
         diskio ff ffunicode ffsystem
 

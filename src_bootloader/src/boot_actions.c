@@ -15,6 +15,8 @@
 #include <utils/util.h>
 
 #include "boot_actions.h"
+#include "dock_pd.h"
+#include "dp_dock.h"
 
 #define EXT_PAYLOAD_DRAM_ADDR 0xC0000000u
 #define RCM_PAYLOAD_IRAM_ADDR 0x40010000u
@@ -42,6 +44,10 @@ void boot_actions_set_hw_flags(bool vic_ready, bool touch_ready)
 
 static void _teardown_extra_hw(void)
 {
+	/* Cleanly shut down Dock HDMI (SOR1/DISPLAY_B/LDO8) and BM92T36 Alt-Mode first. */
+	dp_dock_disable();
+	dock_pd_shutdown();
+
 	if (s_vic_ready)
 	{
 		vic_end();
