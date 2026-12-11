@@ -1601,6 +1601,7 @@ static bool _sor1_attach_head1(void)
 	_sor1_w(NV_SOR_SUPER_STATE1, SOR_SS1_HEAD_AWAKE | SOR_SS1_ORMODE_NORMAL | SOR_SS1_ATTACHED_YES);
 	_sor1_super_update();
 	bool awake_ok = _sor1_poll(NV_SOR_TEST, SOR_TEST_HEAD_OPMODE_MASK, SOR_TEST_HEAD_OPMODE_AWAKE, 250u);
+	(void)awake_ok;
 
 	/* Keep ASSEMBLY in sync with ACTIVE so any future state update preserves SOR1_ENABLE & Win A */
 	DISPLAY_B(DC_CMD_STATE_ACCESS)      = saved_access;

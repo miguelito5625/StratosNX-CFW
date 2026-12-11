@@ -11,7 +11,7 @@
 
 #include <utils/types.h>
 
-#define DOCK_DEBUG_LOG_ENABLE 1
+#define DOCK_DEBUG_LOG_ENABLE 0
 
 #if DOCK_DEBUG_LOG_ENABLE
 

@@ -824,6 +824,7 @@ bool dock_pd_init(void)
 	int err_fr = _bm92t_read_u16(REG_FW_REVISION, &fw_rev);
 	int err_mi = _bm92t_read_u16(REG_MAN_ID, &man_id);
 	int err_di = _bm92t_read_u16(REG_DEV_ID, &dev_id);
+	(void)err_ft; (void)err_mi; (void)err_di;
 
 	dock_log_printf("PD: probe hw=%u pref_lanes=%u err=[%d,%d,%d,%d] fw_type=0x%04X fw_rev=0x%04X man=0x%04X dev=0x%04X",
 	                hw_type, s_pd.preferred_lanes, err_ft, err_fr, err_mi, err_di,
