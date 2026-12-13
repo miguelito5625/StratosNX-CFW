@@ -332,7 +332,7 @@ void bt_nx_hid_poll(bt_nx_hid_t *hid)
 		if (!s->connected || s->init_stage == NX_HID_INIT_READY)
 			continue;
 
-		if ((now - s->last_cmd_ms) >= 250u)
+		if ((int32_t)(now - s->last_cmd_ms) >= 250)
 		{
 			if (s->init_retries >= 5u)
 			{

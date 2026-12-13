@@ -753,7 +753,7 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 			bt_l2cap_chan_t *ch = hid_chs[c];
 			if (ch->state == L2CAP_CH_WAIT_CONN_RSP &&
 			    ch->conn_retry_cnt < 3u &&
-			    (now - ch->conn_sent_ms) >= 800u)
+			    (int32_t)(now - ch->conn_sent_ms) >= 800)
 			{
 				ch->conn_retry_cnt++;
 				_l2_log(l2, "L2_CREQ_RETRY", ch->psm, ch->conn_retry_cnt);
@@ -761,14 +761,14 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 			}
 			else if (ch->state == L2CAP_CH_CONFIG && !ch->local_cfg_done && ch->remote_cid != 0)
 			{
-				uint32_t elapsed = now - ch->cfg_sent_ms;
-				if (ch->cfg_retry_cnt == 0 && elapsed >= 400u)
+				int32_t elapsed = (int32_t)(now - ch->cfg_sent_ms);
+				if (ch->cfg_retry_cnt == 0 && elapsed >= 400)
 				{
 					ch->cfg_retry_cnt = 1u;
 					_l2_log(l2, "L2_CFG_RETRY", ch->psm, (uint8_t)ch->local_cid);
 					_send_cfg_req_empty(l2, lk, ch);
 				}
-				else if (ch->cfg_retry_cnt == 1u && ch->remote_cfg_done && elapsed >= 600u)
+				else if (ch->cfg_retry_cnt == 1u && ch->remote_cfg_done && elapsed >= 600)
 				{
 					ch->cfg_retry_cnt  = 2u;
 					ch->local_cfg_done = true;
@@ -786,15 +786,15 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 		 * once SDP closes (or after 650ms with no SDP), open HID Control -> HID Interrupt!
 		 */
 		bool sdp_busy = (lk->sdp_ch.state != L2CAP_CH_CLOSED) &&
-		                ((now - lk->encrypted_ts_ms) < 1500u);
+		                ((int32_t)(now - lk->encrypted_ts_ms) < 1500);
 		uint32_t kick_ref   = lk->sdp_closed_ts_ms ? lk->sdp_closed_ts_ms : lk->encrypted_ts_ms;
-		uint32_t kick_delay = lk->sdp_closed_ts_ms ? 350u : 650u;
+		int32_t  kick_delay = lk->sdp_closed_ts_ms ? 350 : 650;
 
 		if (!sdp_busy &&
 		    !lk->host_kick_sent &&
 		    lk->ctrl_ch.state == L2CAP_CH_CLOSED &&
 		    !lk->ctrl_ch.conn_pending &&
-		    (now - kick_ref) >= kick_delay)
+		    (int32_t)(now - kick_ref) >= kick_delay)
 		{
 			lk->host_kick_sent = true;
 			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_CTRL, (uint8_t)i);
@@ -804,7 +804,7 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 		         lk->ctrl_ch.state == L2CAP_CH_OPEN &&
 		         lk->intr_ch.state == L2CAP_CH_CLOSED &&
 		         !lk->intr_ch.conn_pending &&
-		         (now - lk->encrypted_ts_ms) >= 1500u)
+		         (int32_t)(now - lk->encrypted_ts_ms) >= 1500)
 		{
 			lk->intr_kick_sent = true;
 			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_INTR, (uint8_t)i);

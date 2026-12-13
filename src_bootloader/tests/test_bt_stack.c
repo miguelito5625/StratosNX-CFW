@@ -871,6 +871,13 @@ static void sim_sleep_ms(void *ctx, uint32_t ms)
 	((sim_bcm_t *)ctx)->now_ms += ms;
 }
 
+/* Simulate real Switch FAT32 bt_boot_log_line() ~5ms latency to catch clock-ordering bugs! */
+static void sim_log_advance_ms(void *ctx, const char *msg)
+{
+	(void)msg;
+	((sim_bcm_t *)ctx)->now_ms += 5u;
+}
+
 static const bt_transport_ops_t s_sim_ops = {
 	.power_on     = sim_power_on,
 	.power_off    = sim_power_off,
@@ -881,7 +888,7 @@ static const bt_transport_ops_t s_sim_ops = {
 	.rx_flush     = sim_rx_flush,
 	.get_ms       = sim_get_ms,
 	.sleep_ms     = sim_sleep_ms,
-	.log          = NULL,
+	.log          = sim_log_advance_ms,
 };
 
 /* Helpers to inject synthetic Switch 0x30 Full Input Report and 0x3F Basic Report */

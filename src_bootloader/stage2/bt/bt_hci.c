@@ -938,7 +938,6 @@ void bt_hci_poll(bt_hci_t *hci)
 
 	uint8_t chunk[256];
 	uint32_t rounds = 0;
-	uint32_t now = hci->ops->get_ms(hci->ops_ctx);
 	bool got_bytes = false;
 	while (rounds < 16u)
 	{
@@ -951,11 +950,14 @@ void bt_hci_poll(bt_hci_t *hci)
 		rounds++;
 	}
 
+	/* Read clock AFTER RX dispatch (callbacks/logging advance clock and update state_ts_ms!) */
+	uint32_t now = hci->ops->get_ms(hci->ops_ctx);
+
 	if (got_bytes)
 	{
 		hci->rx_last_byte_ms = now;
 	}
-	else if (hci->rx_state != RX_ST_TYPE && (now - hci->rx_last_byte_ms) >= 250u)
+	else if (hci->rx_state != RX_ST_TYPE && (int32_t)(now - hci->rx_last_byte_ms) >= 250)
 	{
 		/* Guard against an incomplete H4 frame ever permanently wedging the parser */
 		_hci_log_hex_evt(hci, "HCI_RX_RESYNC", NULL, hci->rx_pay_need, hci->rx_state);
@@ -968,7 +970,7 @@ void bt_hci_poll(bt_hci_t *hci)
 		bt_acl_conn_t *c = &hci->conns[i];
 		if (c->in_use &&
 		    (c->state == BT_ACL_CONNECTED || c->state == BT_ACL_AUTHENTICATED) &&
-		    (now - c->state_ts_ms) >= HCI_HANDSHAKE_TMO_MS)
+		    (int32_t)(now - c->state_ts_ms) >= (int32_t)HCI_HANDSHAKE_TMO_MS)
 		{
 			_hci_log_hex_evt(hci, "HCI_LINK_TMO", c->addr, c->handle, (uint8_t)c->state);
 			bt_hci_disconnect(hci, c->handle, 0x13u);
