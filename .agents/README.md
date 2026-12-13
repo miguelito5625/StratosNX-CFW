@@ -4,7 +4,7 @@ Esta carpeta contiene el contexto persistente y las reglas operativas del proyec
 
 ## Contenido
 - [`rules/contexto_proyecto.md`](./rules/contexto_proyecto.md): Regla `always_on` que Antigravity carga automáticamente en cada sesión dentro de este workspace. Define:
-  - La plataforma objetivo (`Nintendo Switch Mariko V2`, `HOS 23.0.1`, `Atmosphère 1.12.2`).
+  - La plataforma objetivo (`Nintendo Switch Mariko V2`, `HOS 23.0.1` / soporte hasta `23.6.0`, `Atmosphère 1.12.3`).
   - Las rutas de código fuente, compilación y despliegue (`SD_card_root/` y `D:\`).
   - Las reglas técnicas críticas para no reintroducir errores ya resueltos.
 - [`rules/control_versiones_git.md`](./rules/control_versiones_git.md): Regla `always_on` para hacer commit tras cada modificación y ejecutar `git push` normal tanto a GitHub (`origin`: `https://github.com/miguelito5625/StratosNX-CFW.git`) como a GitLab (`gitlab`: `https://gitlab.com/plusware-group/stratosnx-cfw.git`), notificando al finalizar.

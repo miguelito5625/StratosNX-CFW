@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Empaqueta package3 limpio partiendo del package3 oficial de Atmosphere 1.12.2-master-4e3f37038,
-reemplazando unicamente los KIPs compilados (NCM, sm, ams_mitm) y recalculando TODOS los
+Empaqueta package3 limpio partiendo del package3 oficial de Atmosphere 1.12.3-master-48d32d177,
+reemplazando unicamente los KIPs compilados (Loader, NCM, sm, ams_mitm) y recalculando TODOS los
 encabezados FSS0 (0x40..), kip_meta (0x400..) y hashes SHA-256 con verificacion estricta.
 """
 import hashlib
@@ -9,9 +9,14 @@ import os
 import struct
 import sys
 
-OFFICIAL_P3 = r"C:\Users\exbinario\Downloads\atmosphere-1.12.2-master-4e3f37038+hbl-2.4.5+hbmenu-3.6.1\atmosphere\package3"
-AMS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "repoatmosphere"))
-OUT_P3_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "SD_card_root", "atmosphere", "package3"))
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+OFFICIAL_P3_CANDIDATES = [
+    os.path.join(TOOLS_DIR, "official_base", "atmosphere-1.12.3-master-48d32d177", "package3"),
+    r"C:\Users\exbinario\Downloads\atmosphere-1.12.3-master-48d32d177+hbl-2.4.5+hbmenu-3.6.1\atmosphere\package3",
+]
+OFFICIAL_P3 = next((p for p in OFFICIAL_P3_CANDIDATES if os.path.isfile(p)), OFFICIAL_P3_CANDIDATES[0])
+AMS_ROOT = os.path.abspath(os.path.join(TOOLS_DIR, "..", "repoatmosphere"))
+OUT_P3_REPO = os.path.abspath(os.path.join(TOOLS_DIR, "..", "SD_card_root", "atmosphere", "package3"))
 
 
 def resolve_sd_package3_path() -> str | None:

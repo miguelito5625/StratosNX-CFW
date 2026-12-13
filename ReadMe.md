@@ -15,7 +15,7 @@
 - **Ranura virtual animada y Ambient Glow:** Inserción visual del cartucho con iluminación dinámica según la carátula, caché local de portadas (`VGCB`) en microSD y retorno rápido al menú HOME sin bloqueos de E/S USB.
 - **Soporte USB directo (XCI y Homebrew/Ports):** Lectura de archivos `.xci` desde la carpeta `games/` y ejecución directa de aplicaciones homebrew/NRO ubicadas en una carpeta `switch/` en la raíz de cualquier almacenamiento USB, ideal para ejecutar ports pesados desde USB sin llenar la microSD.
 - **Información en tiempo real:** Barra superior con espacio libre/usado en microSD y USB, estado de red y batería, reloj/fecha, selector de usuario estilo Switch HOME y badges de `Update`, `DLC` y tamaño.
-- **Base de versiones y compatibilidad:** Avisos de actualización mediante `versions_db.tsv`, soporte para cabeceras NACP comprimidas (HOS 20+) y compatibilidad probada en **Horizon OS 23.0.1** con **Atmosphère 1.12.2**.
+- **Base de versiones y compatibilidad:** Avisos de actualización mediante `versions_db.tsv`, soporte para cabeceras NACP comprimidas (HOS 20+) y compatibilidad probada en **Horizon OS 23.0.1** con **Atmosphère 1.12.3** (soporte base hasta **HOS 23.6.0**).
 
 ---
 
@@ -38,7 +38,7 @@
 ## Compatibilidad
 
 > [!NOTE]
-> Actualmente, el desarrollo y las pruebas de **StratosNX CFW** se han realizado exclusivamente en **Horizon OS (firmware) 23.0.1** junto con **Atmosphère 1.12.2**. Aunque algunos componentes podrían funcionar en otras versiones del sistema, no se garantiza la estabilidad ni el comportamiento esperado fuera de este entorno probado.
+> Actualmente, el desarrollo y las pruebas de **StratosNX CFW** se han realizado principalmente en **Horizon OS (firmware) 23.0.1** y el paquete incorpora **Atmosphère 1.12.3** (con soporte básico hasta **Horizon OS 23.6.0**). Aunque algunos componentes podrían funcionar en otras versiones del sistema, no se garantiza la estabilidad ni el comportamiento esperado fuera de este entorno probado.
 
 ---
 
