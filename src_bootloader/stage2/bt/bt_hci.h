@@ -124,7 +124,10 @@ typedef struct _bt_hci_t
 	/* Active ACL connection slots */
 	bt_acl_conn_t             conns[BT_HCI_MAX_CONNS];
 
-	/* Diagnostics */
+	/* Diagnostics & sync command tracking */
+	uint16_t                  last_cc_op;
+	uint8_t                   last_cc_status;
+	uint32_t                  last_cc_seq;
 	uint32_t                  evt_count;
 	uint32_t                  acl_rx_count;
 	uint32_t                  acl_tx_count;

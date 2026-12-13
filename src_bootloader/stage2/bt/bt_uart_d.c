@@ -29,7 +29,6 @@
 #include <soc/t210.h>
 #include <soc/timer.h>
 #include <soc/uart.h>
-#include <utils/sprintf.h>
 #include <utils/types.h>
 
 #include "dock_log.h"
@@ -270,8 +269,7 @@ static bool _uart_d_power_on(void *ctx)
 	st->rx_tail = st->rx_head;
 	st->powered = true;
 
-	char lbuf[192];
-	s_printf(lbuf,
+	bt_boot_log_printf(
 	         "BT_HW: on pwrdet=0x%08X->0x%08X clk32=0x%02X->0x%02X ame=0x%02X->0x%02X g4=0x%02X irq=%u cts=%u(%ums) msr=0x%02X lsr=0x%02X",
 	         pwr_det_before, pwr_det_after,
 	         (u32)orig_clk32, (u32)i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K),
@@ -279,8 +277,6 @@ static bool _uart_d_power_on(void *ctx)
 	         (u32)orig_gpio4, st->irq_registered ? 1u : 0u,
 	         st->cts_detected ? 1u : 0u, cts_ms,
 	         (u32)(u->UART_MSR & 0xFFu), (u32)(u->UART_LSR & 0xFFu));
-	bt_boot_log_line(lbuf);
-	dock_log_printf("%s", lbuf);
 	return true;
 }
 
@@ -321,11 +317,8 @@ static void _uart_d_power_off(void *ctx)
 
 	st->powered = false;
 
-	char lbuf[128];
-	s_printf(lbuf, "BT_HW: off irqs=%u rx_tot=%u ovr=%u",
-	         st->irq_count, st->rx_total, st->rx_overruns);
-	bt_boot_log_line(lbuf);
-	dock_log_printf("%s", lbuf);
+	bt_boot_log_printf("BT_HW: off irqs=%u rx_tot=%u ovr=%u",
+	                   st->irq_count, st->rx_total, st->rx_overruns);
 }
 
 static bool _uart_d_set_baud(void *ctx, uint32_t baud)

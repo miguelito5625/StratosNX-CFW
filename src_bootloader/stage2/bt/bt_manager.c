@@ -98,6 +98,12 @@ uint32_t bt_manager_poll(bt_manager_t *mgr)
 		mgr->last_conn_count = conn_cnt;
 		mgr->state           = (conn_cnt > 0) ? BT_MGR_CONNECTED : BT_MGR_READY;
 		mgr->status_changed  = true;
+		if (mgr->ops && mgr->ops->log)
+		{
+			char hud[32];
+			bt_manager_get_hud_label(mgr, hud, sizeof(hud));
+			mgr->ops->log(mgr->ops_ctx, hud);
+		}
 	}
 
 	return bt_nx_hid_get_nav_mask(&mgr->hid);
@@ -181,20 +187,140 @@ void bt_manager_get_hud_label(const bt_manager_t *mgr, char *out, size_t out_sz)
 /* =========================================================================
  * Stage 2 Nintendo Switch Platform Glue (loads files from microSD + UART_D)
  * ========================================================================= */
+#include <stdarg.h>
 #include <stdlib.h>
 #include <libs/fatfs/ff.h>
 #include <soc/timer.h>
 #include <storage/sd.h>
-#include <utils/sprintf.h>
 #include "dock_log.h"
 #include "bt_uart_d.h"
 
 #define BT_BOOT_LOG_PATH      "StratosNX/bt/bt_boot.log"
-#define BT_BOOT_LOG_MAX_LINES 96u
+#define BT_BOOT_LOG_MAX_LINES 160u
 
 static bt_manager_t s_bt_mgr;
 static bool s_bt_log_enabled = false;
 static u32  s_bt_log_lines   = 0;
+
+/*
+ * 100% bounds-checked mini formatter (BDK's s_printf does NOT support %u and
+ * does not clamp buffer length, which caused stack corruption / Data Abort!).
+ */
+static void _bf_putc(char *out, u32 max, u32 *pos, char c)
+{
+	if (*pos + 1u < max)
+		out[(*pos)++] = c;
+}
+
+static void _bf_puts(char *out, u32 max, u32 *pos, const char *s)
+{
+	if (!s) s = "(null)";
+	while (*s)
+		_bf_putc(out, max, pos, *s++);
+}
+
+static void _bf_putu(char *out, u32 max, u32 *pos, u32 val, u32 base, bool upper, int width, char pad)
+{
+	char tmp[16];
+	int n = 0;
+	const char *dig = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+	if (val == 0u)
+		tmp[n++] = '0';
+	else
+	{
+		while (val && n < (int)sizeof(tmp))
+		{
+			tmp[n++] = dig[val % base];
+			val /= base;
+		}
+	}
+	while (n < width)
+	{
+		_bf_putc(out, max, pos, pad);
+		width--;
+	}
+	while (n > 0)
+		_bf_putc(out, max, pos, tmp[--n]);
+}
+
+static u32 _bf_vsnprintf(char *out, u32 max, const char *fmt, va_list ap)
+{
+	u32 pos = 0;
+	if (!out || max == 0)
+		return 0;
+
+	while (*fmt && pos + 1u < max)
+	{
+		if (*fmt != '%')
+		{
+			_bf_putc(out, max, &pos, *fmt++);
+			continue;
+		}
+		fmt++;
+		if (*fmt == '%')
+		{
+			_bf_putc(out, max, &pos, '%');
+			fmt++;
+			continue;
+		}
+		char pad = ' ';
+		if (*fmt == '0')
+		{
+			pad = '0';
+			fmt++;
+		}
+		int width = 0;
+		while (*fmt >= '0' && *fmt <= '9')
+		{
+			width = width * 10 + (*fmt - '0');
+			fmt++;
+		}
+		if (*fmt == 'l')
+			fmt++;
+
+		switch (*fmt)
+		{
+		case 'u':
+			_bf_putu(out, max, &pos, va_arg(ap, u32), 10u, false, width, pad);
+			break;
+		case 'd':
+		{
+			s32 v = va_arg(ap, s32);
+			if (v < 0)
+			{
+				_bf_putc(out, max, &pos, '-');
+				_bf_putu(out, max, &pos, (u32)(-(v + 1)) + 1u, 10u, false, width > 0 ? width - 1 : 0, pad);
+			}
+			else
+			{
+				_bf_putu(out, max, &pos, (u32)v, 10u, false, width, pad);
+			}
+			break;
+		}
+		case 'x':
+			_bf_putu(out, max, &pos, va_arg(ap, u32), 16u, false, width, pad);
+			break;
+		case 'X':
+			_bf_putu(out, max, &pos, va_arg(ap, u32), 16u, true, width, pad);
+			break;
+		case 's':
+			_bf_puts(out, max, &pos, va_arg(ap, const char *));
+			break;
+		case 'c':
+			_bf_putc(out, max, &pos, (char)va_arg(ap, int));
+			break;
+		default:
+			_bf_putc(out, max, &pos, '%');
+			if (*fmt)
+				_bf_putc(out, max, &pos, *fmt);
+			break;
+		}
+		if (*fmt)
+			fmt++;
+	}
+	out[pos] = '\0';
+	return pos;
+}
 
 static void _bt_boot_log_init(bool sd_ok)
 {
@@ -217,22 +343,48 @@ static void _bt_boot_log_init(bool sd_ok)
 	}
 }
 
+void bt_boot_log_end(void)
+{
+	s_bt_log_enabled = false;
+}
+
 void bt_boot_log_line(const char *msg)
 {
 	if (!s_bt_log_enabled || !msg || s_bt_log_lines >= BT_BOOT_LOG_MAX_LINES)
 		return;
 
 	FIL fp;
-	if (f_open(&fp, BT_BOOT_LOG_PATH, FA_OPEN_APPEND | FA_WRITE) == FR_OK)
+	if (f_open(&fp, BT_BOOT_LOG_PATH, FA_OPEN_ALWAYS | FA_WRITE) == FR_OK)
 	{
-		char line[240];
-		s_printf(line, "[%06u ms] %s\r\n", get_tmr_ms(), msg);
+		f_lseek(&fp, f_size(&fp));
+		char line[256];
+		u32 pos = 0;
+		_bf_putc(line, sizeof(line), &pos, '[');
+		_bf_putu(line, sizeof(line), &pos, get_tmr_ms(), 10u, false, 6, '0');
+		_bf_puts(line, sizeof(line), &pos, " ms] ");
+		_bf_puts(line, sizeof(line), &pos, msg);
+		_bf_puts(line, sizeof(line), &pos, "\r\n");
+		line[pos] = '\0';
+
 		UINT bw = 0;
-		f_write(&fp, line, (UINT)strlen(line), &bw);
+		f_write(&fp, line, (UINT)pos, &bw);
 		f_sync(&fp);
 		f_close(&fp);
 		s_bt_log_lines++;
 	}
+}
+
+void bt_boot_log_printf(const char *fmt, ...)
+{
+	if (!s_bt_log_enabled || !fmt || s_bt_log_lines >= BT_BOOT_LOG_MAX_LINES)
+		return;
+
+	char buf[220];
+	va_list ap;
+	va_start(ap, fmt);
+	_bf_vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	bt_boot_log_line(buf);
 }
 
 bool stratos_bt_init(bool sd_ok)
@@ -250,15 +402,12 @@ bool stratos_bt_init(bool sd_ok)
 	u8 *hi_buf  = (u8 *)sd_file_read(BT_SD_HOST_INFO_PATH, &hi_sz);
 	u8 *hcd_buf = (u8 *)sd_file_read(BT_SD_HCD_PATH, &hcd_sz);
 
-	char lbuf[160];
-	s_printf(lbuf, "BT_INIT: db=%u B host_info=%u B hcd=%u B", db_sz, hi_sz, hcd_sz);
-	bt_boot_log_line(lbuf);
-	dock_log_printf("%s", lbuf);
+	bt_boot_log_printf("BT_INIT: db=%u B host_info=%u B hcd=%u B", db_sz, hi_sz, hcd_sz);
 
 	/*
-	 * Note on boot speed: we intentionally do NOT run BIS/TSEC decryption at boot
-	 * because StratosBTPrep.nro caches the console's BD_ADDR in StratosNX/bt/host_info.bin
-	 * via Horizon OS set:cal. This keeps boot time fast and avoids pausing Erista Dock HDMI!
+	 * Use continuous Page Scan (enable_active_paging=false) so the single-radio
+	 * BCM4356 dedicates 100% of air time to listening for waking Joy-Con,
+	 * Pro Controller, and third-party Switch controllers (e.g. GameSir Nova Lite).
 	 */
 	bool ok = bt_manager_init_from_buffers(&s_bt_mgr,
 	                                       bt_uart_d_get_ops(), bt_uart_d_get_ctx(),
@@ -267,22 +416,23 @@ bool stratos_bt_init(bool sd_ok)
 	                                       NULL,
 	                                       hcd_buf, (size_t)hcd_sz,
 	                                       BT_BCM_OPERATIONAL_BAUD,
-	                                       true);
+	                                       false);
 
 	if (db_buf)  free(db_buf);
 	if (hi_buf)  free(hi_buf);
 	if (hcd_buf) free(hcd_buf);
 
-	s_printf(lbuf,
-	         "BT_INIT: ok=%u state=%u paired=%u switch=%u patchram=%u baud=%u mfg=0x%04X bd_set=%u",
+	bt_boot_log_printf(
+	         "BT_INIT: ok=%u state=%u paired=%u switch=%u patchram=%u baud=%u mfg=0x%04X bd_set=%u bd=%02X:%02X:%02X:%02X:%02X:%02X",
 	         ok ? 1u : 0u, (u32)s_bt_mgr.state,
 	         (u32)s_bt_mgr.db.count, (u32)s_bt_mgr.db.switch_count,
 	         s_bt_mgr.bcm.patchram_loaded ? 1u : 0u,
 	         (u32)s_bt_mgr.bcm.active_baud,
 	         (u32)s_bt_mgr.bcm.manufacturer,
-	         s_bt_mgr.bcm.bd_addr_set ? 1u : 0u);
-	bt_boot_log_line(lbuf);
-	dock_log_printf("%s", lbuf);
+	         s_bt_mgr.bcm.bd_addr_set ? 1u : 0u,
+	         (u32)s_bt_mgr.bcm.active_bd_addr[0], (u32)s_bt_mgr.bcm.active_bd_addr[1],
+	         (u32)s_bt_mgr.bcm.active_bd_addr[2], (u32)s_bt_mgr.bcm.active_bd_addr[3],
+	         (u32)s_bt_mgr.bcm.active_bd_addr[4], (u32)s_bt_mgr.bcm.active_bd_addr[5]);
 	return ok;
 }
 
@@ -294,6 +444,7 @@ uint32_t stratos_bt_poll(void)
 void stratos_bt_shutdown(void)
 {
 	bt_manager_shutdown(&s_bt_mgr);
+	bt_boot_log_end();
 }
 
 bt_mgr_state_t stratos_bt_get_state(void)

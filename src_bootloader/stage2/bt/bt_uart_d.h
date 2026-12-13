@@ -27,7 +27,9 @@ u32  bt_uart_d_get_irq_count(void);
 u32  bt_uart_d_get_rx_total(void);
 bool bt_uart_d_is_powered(void);
 
-/* Stage 2 dedicated BT boot diagnostic logger (sdmc:/StratosNX/bt/bt_boot.log). */
+/* Stage 2 dedicated bounds-checked BT boot diagnostic logger (sdmc:/StratosNX/bt/bt_boot.log). */
 void bt_boot_log_line(const char *msg);
+void bt_boot_log_printf(const char *fmt, ...);
+void bt_boot_log_end(void);
 
 #endif /* _STRATOS_BT_UART_D_H_ */

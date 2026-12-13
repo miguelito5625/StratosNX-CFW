@@ -180,6 +180,10 @@ static bool _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 
 static void __attribute__((noinline)) _stage2_run(void)
 {
+	/* Re-ensure BPMP MMU & HOST1X clock (safe recovery if ever re-entered via excp_reset). */
+	bpmp_mmu_enable();
+	clock_enable_host1x();
+
 	/* Initialize DRAM heap (256 MiB at 0x82000000; Stage 1 never overlaps this). */
 	heap_init((void *)IPL_HEAP_START);
 

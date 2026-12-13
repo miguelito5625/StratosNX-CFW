@@ -24,6 +24,43 @@ static uint16_t _le16(const uint8_t *p)
 	return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
+static char _hexn(uint8_t v)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	return hex[v & 0x0Fu];
+}
+
+static void _hci_log_hex_evt(bt_hci_t *hci, const char *tag, const uint8_t *addr6,
+                             uint16_t val1, uint8_t val2)
+{
+	if (!hci || !hci->ops || !hci->ops->log)
+		return;
+	char buf[96];
+	size_t p = 0;
+	while (tag && *tag && p < 40u)
+		buf[p++] = *tag++;
+	if (addr6)
+	{
+		buf[p++] = ' ';
+		for (int i = 0; i < 6; i++)
+		{
+			if (i > 0) buf[p++] = ':';
+			buf[p++] = _hexn((uint8_t)(addr6[i] >> 4));
+			buf[p++] = _hexn(addr6[i]);
+		}
+	}
+	buf[p++] = ' '; buf[p++] = 'v'; buf[p++] = '1'; buf[p++] = '=';
+	buf[p++] = _hexn((uint8_t)(val1 >> 12));
+	buf[p++] = _hexn((uint8_t)(val1 >> 8));
+	buf[p++] = _hexn((uint8_t)(val1 >> 4));
+	buf[p++] = _hexn((uint8_t)val1);
+	buf[p++] = ' '; buf[p++] = 'v'; buf[p++] = '2'; buf[p++] = '=';
+	buf[p++] = _hexn((uint8_t)(val2 >> 4));
+	buf[p++] = _hexn(val2);
+	buf[p]   = '\0';
+	hci->ops->log(hci->ops_ctx, buf);
+}
+
 bool bt_hci_send_cmd(bt_hci_t *hci, uint16_t opcode, const uint8_t *params, uint8_t plen)
 {
 	if (!hci || !hci->ops || !hci->ops->send)
@@ -145,6 +182,7 @@ static void _handle_evt_conn_request(bt_hci_t *hci, const uint8_t *p, uint8_t pl
 
 	if (dev && bt_hci_connected_count(hci) < BT_HCI_MAX_CONNS)
 	{
+		_hci_log_hex_evt(hci, "HCI_CONN_REQ_ACC", canon, (uint16_t)dev->ctrl_type, link_type);
 		/* Cancel any in-flight active page to avoid controller contention */
 		if (hci->paging_in_flight && !bt_addr_eq(hci->paging_addr, canon))
 		{
@@ -156,11 +194,12 @@ static void _handle_evt_conn_request(bt_hci_t *hci, const uint8_t *p, uint8_t pl
 
 		uint8_t acc[7];
 		memcpy(acc, p, 6); /* Same LSB-first BD_ADDR */
-		acc[6] = 0x00u;    /* Role = 0x00 (Become Master / Central, standard for Switch host) */
+		acc[6] = 0x01u;    /* Role = 0x01 (Remain Slave; avoids LMP role-switch failures across Joy-Con/Pro/3rd-party) */
 		bt_hci_send_cmd(hci, HCI_OP_ACCEPT_CONN_REQ, acc, 7);
 	}
 	else
 	{
+		_hci_log_hex_evt(hci, "HCI_CONN_REQ_REJ", canon, 0, link_type);
 		uint8_t rej[7];
 		memcpy(rej, p, 6);
 		rej[6] = 0x0Fu; /* Connection Rejected due to Unacceptable BD_ADDR */
@@ -187,6 +226,8 @@ static void _handle_evt_conn_complete(bt_hci_t *hci, const uint8_t *p, uint8_t p
 		was_host_page = true;
 		hci->next_page_ms = hci->ops->get_ms(hci->ops_ctx) + HCI_PAGE_INTERVAL_MS;
 	}
+
+	_hci_log_hex_evt(hci, "HCI_CONN_CMP", canon, handle, status);
 
 	if (status != 0x00u || link_type != 0x01u)
 		return;
@@ -243,6 +284,7 @@ static void _handle_evt_link_key_request(bt_hci_t *hci, const uint8_t *p, uint8_
 	bt_paired_device_t *dev = bt_db_find_by_hci_addr(hci->db, p);
 	if (dev && dev->valid)
 	{
+		_hci_log_hex_evt(hci, "HCI_LKEY_REQ_OK", dev->addr, dev->use_reversed_key ? 1u : 0u, 1u);
 		uint8_t reply[22];
 		memcpy(reply, p, 6); /* Same LSB-first BD_ADDR */
 		if (dev->use_reversed_key)
@@ -254,6 +296,9 @@ static void _handle_evt_link_key_request(bt_hci_t *hci, const uint8_t *p, uint8_
 	}
 	else
 	{
+		uint8_t canon[6];
+		bt_addr_from_hci(p, canon);
+		_hci_log_hex_evt(hci, "HCI_LKEY_REQ_MISS", canon, 0, 0);
 		bt_hci_send_cmd(hci, HCI_OP_LINK_KEY_REQ_NEG_REPLY, p, 6);
 	}
 }
@@ -269,6 +314,8 @@ static void _handle_evt_auth_complete(bt_hci_t *hci, const uint8_t *p, uint8_t p
 	bt_acl_conn_t *c = bt_hci_find_conn(hci, handle, &idx);
 	if (!c)
 		return;
+
+	_hci_log_hex_evt(hci, "HCI_AUTH_CMP", c->addr, handle, status);
 
 	if (status == 0x00u)
 	{
@@ -315,6 +362,8 @@ static void _handle_evt_encryption_change(bt_hci_t *hci, const uint8_t *p, uint8
 	if (!c)
 		return;
 
+	_hci_log_hex_evt(hci, "HCI_ENC_CHG", c->addr, handle, (uint8_t)((status << 4) | (enc_en & 0x0Fu)));
+
 	if (status == 0x00u && enc_en != 0x00u)
 	{
 		bool was_enc = (c->state == BT_ACL_ENCRYPTED);
@@ -344,6 +393,8 @@ static void _handle_evt_disconn_complete(bt_hci_t *hci, const uint8_t *p, uint8_
 	bt_acl_conn_t *c = bt_hci_find_conn(hci, handle, &idx);
 	if (!c)
 		return;
+
+	_hci_log_hex_evt(hci, "HCI_DISCONN", c->addr, handle, reason);
 
 	if (hci->cb.on_acl_disconnected)
 		hci->cb.on_acl_disconnected(hci->cb_user, idx, handle, reason);
@@ -414,6 +465,14 @@ static void _dispatch_hci_event(bt_hci_t *hci, uint8_t evt_code, const uint8_t *
 		break;
 
 	case HCI_EVT_CMD_COMPLETE:
+		if (plen >= 4u)
+		{
+			hci->last_cc_op     = _le16(p + 1);
+			hci->last_cc_status = p[3];
+			hci->last_cc_seq++;
+		}
+		break;
+
 	case HCI_EVT_NUM_COMPLETED_PKTS:
 	case HCI_EVT_LINK_KEY_NOTIFY:
 	default:
@@ -615,6 +674,37 @@ static void _poll_active_paging(bt_hci_t *hci)
 	hci->next_page_ms = now + HCI_PAGE_INTERVAL_MS;
 }
 
+static bool _hci_cmd_sync(bt_hci_t *hci, uint16_t opcode, const uint8_t *params, uint8_t plen,
+                          uint32_t timeout_ms, uint8_t *out_status)
+{
+	uint32_t seq_before = hci->last_cc_seq;
+	if (!bt_hci_send_cmd(hci, opcode, params, plen))
+		return false;
+
+	uint32_t t0 = hci->ops->get_ms(hci->ops_ctx);
+	while ((hci->ops->get_ms(hci->ops_ctx) - t0) < timeout_ms)
+	{
+		uint8_t chunk[128];
+		size_t n = hci->ops->recv(hci->ops_ctx, chunk, sizeof(chunk));
+		if (n > 0)
+		{
+			for (size_t i = 0; i < n; i++)
+				_feed_rx_byte(hci, chunk[i]);
+			if (hci->last_cc_seq != seq_before && hci->last_cc_op == opcode)
+			{
+				if (out_status)
+					*out_status = hci->last_cc_status;
+				return (hci->last_cc_status == 0x00u);
+			}
+		}
+		else
+		{
+			hci->ops->sleep_ms(hci->ops_ctx, 1);
+		}
+	}
+	return false;
+}
+
 bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
                   bt_db_t *db, const bt_hci_callbacks_t *cb, void *cb_user,
                   bool enable_active_paging)
@@ -634,50 +724,50 @@ bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
 	for (uint32_t i = 0; i < BT_HCI_MAX_CONNS; i++)
 		hci->conns[i].handle = BT_HCI_HANDLE_INVALID;
 
+	/*
+	 * Send every BR/EDR setup command synchronously (1 command in flight at a time,
+	 * respecting BCM4356 Num_HCI_Command_Packets == 1 so Write_Scan_Enable is NEVER dropped!).
+	 */
+	uint8_t st = 0xFFu;
+	uint16_t ok_mask = 0;
+
 	/* 1. Event Mask: enable all standard BR/EDR + Security + SSP events */
 	static const uint8_t evt_mask[8] = { 0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D };
-	bt_hci_send_cmd(hci, HCI_OP_SET_EVENT_MASK, evt_mask, 8);
+	if (_hci_cmd_sync(hci, HCI_OP_SET_EVENT_MASK, evt_mask, 8, 250, &st)) ok_mask |= (1u << 0);
 
 	/* 2. Local Name: "Nintendo Switch" (expected by Nintendo controllers on reconnect) */
 	uint8_t local_name[248];
 	memset(local_name, 0, sizeof(local_name));
 	memcpy(local_name, "Nintendo Switch", 15);
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_LOCAL_NAME, local_name, 248);
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_LOCAL_NAME, local_name, 248, 250, &st)) ok_mask |= (1u << 1);
 
 	/* 3. Class of Device: Switch Host (0x6C0100 little-endian: 00 01 6C) */
 	static const uint8_t cod[3] = { 0x00u, 0x01u, 0x6Cu };
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_CLASS_OF_DEV, cod, 3);
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_CLASS_OF_DEV, cod, 3, 250, &st)) ok_mask |= (1u << 2);
 
 	/* 4. SSP enabled (for Link Key compatibility), Auth triggered per-link */
 	uint8_t ssp_en = 0x01u;
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_SSP_MODE, &ssp_en, 1);
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_SSP_MODE, &ssp_en, 1, 250, &st)) ok_mask |= (1u << 3);
 	uint8_t auth_en = 0x00u;
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_AUTH_ENABLE, &auth_en, 1);
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_AUTH_ENABLE, &auth_en, 1, 250, &st)) ok_mask |= (1u << 4);
 
 	/* 5. Fast Interlaced Page Scan (interval=0x0080 / 80ms, window=0x0024 / 22.5ms) */
 	static const uint8_t scan_act[4] = { 0x80u, 0x00u, 0x24u, 0x00u };
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_PAGE_SCAN_ACT, scan_act, 4);
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_PAGE_SCAN_ACT, scan_act, 4, 250, &st)) ok_mask |= (1u << 5);
 	uint8_t scan_type = 0x01u; /* Interlaced */
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_PAGE_SCAN_TYPE, &scan_type, 1);
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_PAGE_SCAN_TYPE, &scan_type, 1, 250, &st)) ok_mask |= (1u << 6);
 
 	/* 6. Scan Enable = 0x02 (PAGE SCAN ONLY - NOT discoverable, only accepts paired devices!) */
 	uint8_t scan_en = 0x02u;
-	bt_hci_send_cmd(hci, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1);
+	uint8_t scan_st = 0xFFu;
+	bool scan_ok = _hci_cmd_sync(hci, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1, 250, &scan_st);
+	if (scan_ok) ok_mask |= (1u << 7);
+
+	_hci_log_hex_evt(hci, "HCI_START_DONE", NULL, ok_mask, scan_st);
 
 	hci->ready        = true;
 	hci->next_page_ms = ops->get_ms(ops_ctx) + 600u;
-
-	/* Drain initial Command_Complete acknowledgments (bounded 60ms) */
-	uint32_t t0 = ops->get_ms(ops_ctx);
-	while ((ops->get_ms(ops_ctx) - t0) < 60u)
-	{
-		bt_hci_poll(hci);
-		if (hci->evt_count >= 7u)
-			break;
-		ops->sleep_ms(ops_ctx, 2);
-	}
-
-	return true;
+	return scan_ok;
 }
 
 void bt_hci_poll(bt_hci_t *hci)

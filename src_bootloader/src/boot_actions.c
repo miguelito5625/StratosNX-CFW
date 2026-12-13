@@ -215,18 +215,18 @@ static bool _chainload_payload(const char *path, const boot_cfg_t *patch_cfg,
 		}
 	}
 
-	/* Stage position-independent ARM relocator stub at top of IRAM */
-	u32 stub_sz = (u32)(stratos_reloc_stub_end - stratos_reloc_stub_start);
-	memcpy((void *)RELOC_STUB_IRAM_ADDR, stratos_reloc_stub_start, stub_sz);
-
-	/* Graceful visual fade-out + complete peripheral shutdown */
+	/* Graceful visual fade-out + complete peripheral shutdown BEFORE writing IRAM stub */
 	display_backlight_brightness(0, 1000);
 	_teardown_extra_hw();
 	sd_end();
+	irq_disable_cpu_irq_exceptions();
 	hw_deinit(false);
 
+	/* Stage position-independent ARM relocator stub in uncached IRAM after MMU & IRQs are off */
+	u32 stub_sz = (u32)(stratos_reloc_stub_end - stratos_reloc_stub_start);
+	memcpy((void *)RELOC_STUB_IRAM_ADDR, stratos_reloc_stub_start, stub_sz);
+
 	/* Relocate from DRAM to 0x40010000 and jump! Does not return. */
-	irq_disable_cpu_irq_exceptions();
 	stratos_reloc_fn_t jump = (stratos_reloc_fn_t)RELOC_STUB_IRAM_ADDR;
 	jump(EXT_PAYLOAD_DRAM_ADDR, RCM_PAYLOAD_IRAM_ADDR, aligned_size, RCM_PAYLOAD_IRAM_ADDR);
 
