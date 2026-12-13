@@ -1,6 +1,6 @@
 # Guía Técnica Completa: Ejecución de Archivos `.xci` sin Instalación en Nintendo Switch con Atmosphère
 
-> **Entorno validado en hardware real:** Nintendo Switch Mariko V2 (`EmuMMC RAW`), **Horizon OS `23.0.1`**, **Atmosphère `1.12.2-master-4e3f37038`** (`sys-patch` activo para parches de firma).  
+> **Entorno validado en hardware real:** Nintendo Switch Mariko V2 (`EmuMMC RAW`), **Horizon OS `23.0.1`** (base actualizada con soporte hasta `23.6.0`), **Atmosphère `1.12.3-master-48d32d177`** (`sys-patch` activo para parches de firma).  
 > **Estado verificado:** Montaje en Menú Home (Fase A), arranque de `ExeFS` vía `Loader`, lectura de `RomFS` en tiempo real desde `.xci` e intercambio en caliente (*hot-swap*) sin reiniciar **100 % validados en consola real** (cero *crash/fatal reports*), más extensión de soporte USB Mass Storage (**NTFS/exFAT** con *hot-plug* y rechazo explícito de FAT32) e interfaz gráfica `v3.1` con carátulas reales.
 
 ---
@@ -63,7 +63,7 @@ flowchart TD
 
 ## 3. Modificaciones Finales Detalladas (Archivo por Archivo)
 
-En el fork de Atmosphère (`1.12.2-master-4e3f37038`) se modificaron únicamente **4 KIPs** (`sm.kip`, `ncm.kip`, `loader.kip` y `ams_mitm.kip`, totalizando 16 archivos modificados y 4 archivos nuevos en `fs_mitm`), acompañados del sysmódulo `4200000000000562` y la app `xci_loader.nro`.
+En el fork de Atmosphère (`1.12.3-master-48d32d177`) se modificaron únicamente **4 KIPs** (`sm.kip`, `ncm.kip`, `loader.kip` y `ams_mitm.kip`, totalizando 16 archivos modificados y 4 archivos nuevos en `fs_mitm`), acompañados del sysmódulo `4200000000000562` y la app `xci_loader.nro`.
 
 ### 3.1. `sm.kip` — Autorización MITM en runtime sin *deadlock*
 
@@ -235,7 +235,7 @@ $env:PATH = "C:\devkitPro\devkitA64\bin;C:\devkitPro\tools\bin;C:\devkitPro\msys
    *(El `make` de cada KIP compila automáticamente `libstratosphere.a` cuando detecta cambios en la librería.)*
 
 2. **Empaquetar `package3` limpio (`tools/repack_package3_vgc.py`):**
-   - Parte siempre del **`package3` oficial de Atmosphère `1.12.2-master-4e3f37038`** (`8,388,608 B`, bloque KIP en `0x100000..0x400000`).
+   - Parte siempre del **`package3` oficial de Atmosphère `1.12.3-master-48d32d177`** (`8,388,608 B`, bloque KIP en `0x100000..0x400000`, guardado en `tools/official_base/atmosphere-1.12.3-master-48d32d177/package3`).
    - Reemplaza únicamente `Loader`, `NCM`, `sm` y `ams_mitm`, conservando intactos `emummc`, `ProcessManager`, `boot` y `spl`.
    - Recalcula los 8 headers `FSS0` (`0x40 + (7 + i) * 0x20`) y las 8 entradas `kip_meta` (`0x400 + i * 0x30`: Program ID, offset relativo, tamaño y SHA-256) y valida los 8 hashes SHA-256 incrustados.
    - **Paso crítico de limpieza:** elimina cualquier archivo `.kip` suelto en `atmosphere/kips/{ams_mitm,ncm,sm,loader}.kip`, ya que `fusee.bin` prioriza los KIPs sueltos de `atmosphere/kips/` por encima de `package3`.
@@ -252,7 +252,7 @@ $env:PATH = "C:\devkitPro\devkitA64\bin;C:\devkitPro\tools\bin;C:\devkitPro\msys
 
 ```text
 sdmc:/
-├── bootloader/payloads/fusee.bin                         # fusee.bin oficial Atmosphère 1.12.2 (112,160 B)
+├── bootloader/payloads/fusee.bin                         # fusee.bin oficial Atmosphère 1.12.3 (112,288 B)
 ├── atmosphere/
 │   ├── package3                                          # package3 con sm, ncm, loader y ams_mitm VGC+USB
 │   ├── kips/                                             # VACÍO de KIPs antiguos (¡no dejar overrides!)
@@ -314,7 +314,7 @@ Secuencia real verificada en `sdmc:/atmosphere/logs/vgc_debug.log` sobre Nintend
 
 ## 7. Referencia de Archivos del Proyecto
 
-- **Fork de Atmosphère (`1.12.2`):**
+- **Fork de Atmosphère (`1.12.3`):**
   - `stratosphere/sm/source/impl/sm_service_manager.cpp`
   - `stratosphere/loader/source/ldr_process_creation.cpp`
   - `libraries/libstratosphere/include/stratosphere/fs/fs_game_card.hpp` y `source/fs/fs_game_card.cpp`
