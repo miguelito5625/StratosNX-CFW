@@ -113,6 +113,8 @@ static void _send_cfg_req_mtu(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan
 	p[4] = 0x01u; /* Option: MTU */
 	p[5] = 0x02u; /* Length: 2 */
 	_put_le16(p + 6, mtu);
+	if (l2->hci && l2->hci->ops)
+		ch->cfg_sent_ms = l2->hci->ops->get_ms(l2->hci->ops_ctx);
 	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_REQ, _next_id(lk), p, 8);
 }
 
@@ -134,11 +136,124 @@ static void _send_cfg_req_empty(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_ch
 	uint8_t p[4];
 	_put_le16(p + 0, ch->remote_cid);
 	_put_le16(p + 2, 0x0000u);
+	if (l2->hci && l2->hci->ops)
+		ch->cfg_sent_ms = l2->hci->ops->get_ms(l2->hci->ops_ctx);
 	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_REQ, _next_id(lk), p, 4);
+}
+
+/*
+ * Minimal SDP (PSM 0x0001) responder for third-party multi-mode Switch controllers
+ * (such as GameSir Nova Lite) that query the Switch host's PnP Device ID (0x1200)
+ * immediately after encryption before bringing up HID channels.
+ */
+static const uint8_t s_sdp_pnp_attr_list[53] = {
+	0x35u, 0x33u,                                       /* DES Sequence (51 bytes) */
+	0x09u, 0x00u, 0x00u, 0x0Au, 0x00u, 0x01u, 0x00u, 0x01u, /* 0x0000 ServiceRecordHandle */
+	0x09u, 0x00u, 0x01u, 0x35u, 0x03u, 0x19u, 0x12u, 0x00u, /* 0x0001 ServiceClassIDList = [0x1200 PnP] */
+	0x09u, 0x02u, 0x00u, 0x09u, 0x01u, 0x03u,           /* 0x0200 SpecificationID = 1.3 */
+	0x09u, 0x02u, 0x01u, 0x09u, 0x05u, 0x7Eu,           /* 0x0201 VendorID = 0x057E (Nintendo) */
+	0x09u, 0x02u, 0x02u, 0x09u, 0x20u, 0x00u,           /* 0x0202 ProductID = 0x2000 (Switch Host) */
+	0x09u, 0x02u, 0x03u, 0x09u, 0x01u, 0x00u,           /* 0x0203 Version = 0x0100 */
+	0x09u, 0x02u, 0x04u, 0x28u, 0x01u,                  /* 0x0204 PrimaryRecord = true */
+	0x09u, 0x02u, 0x05u, 0x09u, 0x00u, 0x02u,           /* 0x0205 VendorIDSource = USB-IF */
+};
+
+static uint16_t _sdp_find_uuid16(const uint8_t *buf, uint16_t len)
+{
+	/* Scan SDP data element buffer for 16-bit UUID (type 0x19 + 2B big-endian) */
+	for (uint16_t i = 0; i + 3u <= len; i++)
+	{
+		if (buf[i] == 0x19u)
+			return (uint16_t)(((uint16_t)buf[i + 1u] << 8) | buf[i + 2u]);
+	}
+	return 0u;
+}
+
+static void _handle_sdp_pdu(bt_l2cap_t *l2, bt_l2cap_link_t *lk, const uint8_t *buf, uint16_t len)
+{
+	if (!lk->sdp_ch.remote_cid || len < 5u)
+		return;
+
+	uint8_t pdu_id = buf[0];
+	uint8_t tid_hi = buf[1];
+	uint8_t tid_lo = buf[2];
+	uint16_t uuid  = _sdp_find_uuid16(buf + 5u, (uint16_t)(len - 5u));
+	bool match_pnp = (uuid == 0x1200u || uuid == 0x1002u || uuid == 0x0100u || uuid == 0u);
+
+	_l2_log(l2, "SDP_RX_PDU", uuid, pdu_id);
+
+	if (pdu_id == 0x02u) /* SDP_ServiceSearchRequest */
+	{
+		if (match_pnp)
+		{
+			uint8_t rsp[14] = {
+				0x03u, tid_hi, tid_lo, 0x00u, 0x09u,
+				0x00u, 0x01u, 0x00u, 0x01u,
+				0x00u, 0x01u, 0x00u, 0x01u,
+				0x00u
+			};
+			_send_l2cap_pdu(l2, lk->acl_handle, lk->sdp_ch.remote_cid, rsp, sizeof(rsp));
+		}
+		else
+		{
+			uint8_t rsp[10] = {
+				0x03u, tid_hi, tid_lo, 0x00u, 0x05u,
+				0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+			};
+			_send_l2cap_pdu(l2, lk->acl_handle, lk->sdp_ch.remote_cid, rsp, sizeof(rsp));
+		}
+	}
+	else if (pdu_id == 0x04u) /* SDP_ServiceAttributeRequest */
+	{
+		uint8_t rsp[5u + 2u + sizeof(s_sdp_pnp_attr_list) + 1u];
+		uint16_t attr_cnt  = (uint16_t)sizeof(s_sdp_pnp_attr_list);
+		uint16_t param_len = (uint16_t)(2u + attr_cnt + 1u);
+		rsp[0] = 0x05u;
+		rsp[1] = tid_hi;
+		rsp[2] = tid_lo;
+		rsp[3] = (uint8_t)(param_len >> 8);
+		rsp[4] = (uint8_t)(param_len & 0xFFu);
+		rsp[5] = (uint8_t)(attr_cnt >> 8);
+		rsp[6] = (uint8_t)(attr_cnt & 0xFFu);
+		memcpy(rsp + 7u, s_sdp_pnp_attr_list, attr_cnt);
+		rsp[7u + attr_cnt] = 0x00u; /* ContinuationState = 0 */
+		_send_l2cap_pdu(l2, lk->acl_handle, lk->sdp_ch.remote_cid, rsp, (uint16_t)sizeof(rsp));
+	}
+	else if (pdu_id == 0x06u) /* SDP_ServiceSearchAttributeRequest */
+	{
+		if (match_pnp)
+		{
+			uint8_t rsp[5u + 2u + 2u + sizeof(s_sdp_pnp_attr_list) + 1u];
+			uint16_t attr_cnt  = (uint16_t)(2u + sizeof(s_sdp_pnp_attr_list));
+			uint16_t param_len = (uint16_t)(2u + attr_cnt + 1u);
+			rsp[0] = 0x07u;
+			rsp[1] = tid_hi;
+			rsp[2] = tid_lo;
+			rsp[3] = (uint8_t)(param_len >> 8);
+			rsp[4] = (uint8_t)(param_len & 0xFFu);
+			rsp[5] = (uint8_t)(attr_cnt >> 8);
+			rsp[6] = (uint8_t)(attr_cnt & 0xFFu);
+			rsp[7] = 0x35u;
+			rsp[8] = (uint8_t)sizeof(s_sdp_pnp_attr_list);
+			memcpy(rsp + 9u, s_sdp_pnp_attr_list, sizeof(s_sdp_pnp_attr_list));
+			rsp[9u + sizeof(s_sdp_pnp_attr_list)] = 0x00u;
+			_send_l2cap_pdu(l2, lk->acl_handle, lk->sdp_ch.remote_cid, rsp, (uint16_t)sizeof(rsp));
+		}
+		else
+		{
+			uint8_t rsp[10] = {
+				0x07u, tid_hi, tid_lo, 0x00u, 0x05u,
+				0x00u, 0x02u, 0x35u, 0x00u, 0x00u
+			};
+			_send_l2cap_pdu(l2, lk->acl_handle, lk->sdp_ch.remote_cid, rsp, sizeof(rsp));
+		}
+	}
 }
 
 static void _check_hid_ready(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk)
 {
+	if (lk->sdp_ch.local_cfg_done && lk->sdp_ch.remote_cfg_done)
+		lk->sdp_ch.state = L2CAP_CH_OPEN;
 	if (lk->ctrl_ch.local_cfg_done && lk->ctrl_ch.remote_cfg_done)
 		lk->ctrl_ch.state = L2CAP_CH_OPEN;
 	if (lk->intr_ch.local_cfg_done && lk->intr_ch.remote_cfg_done)
@@ -173,6 +288,8 @@ static bt_l2cap_chan_t *_find_ch_by_local_cid(bt_l2cap_link_t *lk, uint16_t lcid
 		return &lk->ctrl_ch;
 	if (lk->intr_ch.local_cid == lcid)
 		return &lk->intr_ch;
+	if (lk->sdp_ch.local_cid == lcid)
+		return &lk->sdp_ch;
 	return NULL;
 }
 
@@ -198,8 +315,10 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 				uint16_t scid = _le16(p + 2);
 				_l2_log(l2, "L2_RX_CREQ", psm, (uint8_t)scid);
 				bt_l2cap_chan_t *ch = NULL;
+				bool is_sdp = false;
 				if (psm == L2CAP_PSM_HID_CTRL) ch = &lk->ctrl_ch;
 				else if (psm == L2CAP_PSM_HID_INTR) ch = &lk->intr_ch;
+				else if (psm == L2CAP_PSM_SDP) { ch = &lk->sdp_ch; is_sdp = true; }
 
 				uint8_t rsp[8];
 				if (ch)
@@ -208,8 +327,9 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 					ch->local_cfg_done  = false;
 					ch->remote_cfg_done = false;
 					ch->cfg_retried     = false;
+					ch->cfg_retry_cnt   = 0;
 
-					if (!lk->encrypted)
+					if (!is_sdp && !lk->encrypted)
 					{
 						/*
 						 * Controller requested HID channel before link encryption completed:
@@ -264,8 +384,10 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 				{
 					if (result == 0x0000u)
 					{
-						ch->remote_cid = dcid;
-						ch->state      = L2CAP_CH_CONFIG;
+						ch->remote_cid    = dcid;
+						ch->state         = L2CAP_CH_CONFIG;
+						ch->cfg_retried   = false;
+						ch->cfg_retry_cnt = 0;
 						_send_cfg_req(l2, lk, ch);
 					}
 					else if (result != 0x0001u) /* 0x0001 = Pending */
@@ -377,12 +499,18 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 					ch->remote_cid      = 0;
 					ch->local_cfg_done  = false;
 					ch->remote_cfg_done = false;
-				}
-				if (lk->hid_ready_notified)
-				{
-					lk->hid_ready_notified = false;
-					if (l2->hid_cb.on_hid_disconnected)
-						l2->hid_cb.on_hid_disconnected(l2->hid_user, conn_idx);
+					ch->cfg_retry_cnt   = 0;
+					if (ch == &lk->sdp_ch)
+					{
+						if (l2->hci && l2->hci->ops)
+							lk->sdp_closed_ts_ms = l2->hci->ops->get_ms(l2->hci->ops_ctx);
+					}
+					else if (lk->hid_ready_notified)
+					{
+						lk->hid_ready_notified = false;
+						if (l2->hid_cb.on_hid_disconnected)
+							l2->hid_cb.on_hid_disconnected(l2->hid_user, conn_idx);
+					}
 				}
 			}
 			break;
@@ -455,11 +583,13 @@ static void _init_link_slot(bt_l2cap_link_t *lk, int conn_idx, uint16_t handle,
 	lk->ctrl_type      = ctrl_type;
 	lk->next_sig_id    = 1u;
 
-	/* Assign deterministic unique local CIDs per connection slot (0x0040..0x0047) */
+	/* Assign deterministic unique local CIDs per connection slot (0x0040..0x0053) */
 	lk->ctrl_ch.psm       = L2CAP_PSM_HID_CTRL;
 	lk->ctrl_ch.local_cid = (uint16_t)(0x0040u + (uint16_t)(conn_idx * 2));
 	lk->intr_ch.psm       = L2CAP_PSM_HID_INTR;
 	lk->intr_ch.local_cid = (uint16_t)(0x0041u + (uint16_t)(conn_idx * 2));
+	lk->sdp_ch.psm        = L2CAP_PSM_SDP;
+	lk->sdp_ch.local_cid  = (uint16_t)(0x0050u + (uint16_t)conn_idx);
 }
 
 static void _complete_pending_conn(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
@@ -564,6 +694,10 @@ static void _on_acl_data(void *user, int conn_idx, uint16_t handle,
 	{
 		_handle_signaling(l2, conn_idx, lk, payload, plen);
 	}
+	else if (cid == lk->sdp_ch.local_cid)
+	{
+		_handle_sdp_pdu(l2, lk, payload, plen);
+	}
 	else if (lk->encrypted && cid == lk->intr_ch.local_cid)
 	{
 		if (l2->hid_cb.on_hid_data)
@@ -608,13 +742,49 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 			continue;
 
 		/*
-		 * If controller initiated ACL+Encryption but didn't initiate L2CAP within 650ms,
-		 * proactively open HID Control (0x0011) -> HID Interrupt (0x0013) from the host!
+		 * Recover from third-party controllers (e.g. GameSir Nova Lite) that drop/ignore
+		 * an MTU CFG_REQ on HID Interrupt or skip sending CFG_RSP after finishing their side.
 		 */
-		if (!lk->host_kick_sent &&
+		bt_l2cap_chan_t *hid_chs[2] = { &lk->ctrl_ch, &lk->intr_ch };
+		for (int c = 0; c < 2; c++)
+		{
+			bt_l2cap_chan_t *ch = hid_chs[c];
+			if (ch->state == L2CAP_CH_CONFIG && !ch->local_cfg_done && ch->remote_cid != 0)
+			{
+				uint32_t elapsed = now - ch->cfg_sent_ms;
+				if (ch->cfg_retry_cnt == 0 && elapsed >= 400u)
+				{
+					ch->cfg_retry_cnt = 1u;
+					_l2_log(l2, "L2_CFG_RETRY", ch->psm, (uint8_t)ch->local_cid);
+					_send_cfg_req_empty(l2, lk, ch);
+				}
+				else if (ch->cfg_retry_cnt == 1u && ch->remote_cfg_done && elapsed >= 600u)
+				{
+					ch->cfg_retry_cnt  = 2u;
+					ch->local_cfg_done = true;
+					_l2_log(l2, "L2_CFG_FORCE", ch->psm, (uint8_t)ch->local_cid);
+					_check_hid_ready(l2, (int)i, lk);
+				}
+			}
+		}
+
+		if (lk->hid_ready_notified)
+			continue;
+
+		/*
+		 * Wait for any active SDP query (PSM 0x0001) to finish before kicking HID Control;
+		 * once SDP closes (or after 650ms with no SDP), open HID Control -> HID Interrupt!
+		 */
+		bool sdp_busy = (lk->sdp_ch.state != L2CAP_CH_CLOSED) &&
+		                ((now - lk->encrypted_ts_ms) < 1500u);
+		uint32_t kick_ref   = lk->sdp_closed_ts_ms ? lk->sdp_closed_ts_ms : lk->encrypted_ts_ms;
+		uint32_t kick_delay = lk->sdp_closed_ts_ms ? 350u : 650u;
+
+		if (!sdp_busy &&
+		    !lk->host_kick_sent &&
 		    lk->ctrl_ch.state == L2CAP_CH_CLOSED &&
 		    !lk->ctrl_ch.conn_pending &&
-		    (now - lk->encrypted_ts_ms) >= 650u)
+		    (now - kick_ref) >= kick_delay)
 		{
 			lk->host_kick_sent = true;
 			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_CTRL, (uint8_t)i);

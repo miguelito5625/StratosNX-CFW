@@ -83,8 +83,12 @@ typedef struct _sim_ctrl_t
 	bool     intr_open;
 	uint16_t remote_ctrl_cid;
 	uint16_t remote_intr_cid;
+	uint16_t remote_sdp_cid;
 	uint16_t host_ctrl_cid;
 	uint16_t host_intr_cid;
+	uint16_t host_sdp_cid;
+	bool     sdp_open;
+	bool     drop_intr_cfg_rsp;
 	uint8_t  l2cap_sig_id;
 
 	uint32_t hid_subcmd_03_count;
@@ -114,6 +118,8 @@ typedef struct _sim_bcm_t
 	uint32_t rem_feat_cmds;
 	uint32_t rem_ver_cmds;
 	uint32_t l2_info_reqs;
+	uint32_t sdp_rsp_count;
+	bool     sdp_saw_nintendo_vid;
 
 	uint32_t pin_neg_replies;
 	uint32_t io_cap_neg_replies;
@@ -627,6 +633,8 @@ static void sim_handle_hci_acl(sim_bcm_t *sim, uint16_t handle, const uint8_t *a
 					dev->host_ctrl_cid = host_cid;
 				else if (rem_cid == dev->remote_intr_cid)
 					dev->host_intr_cid = host_cid;
+				else if (rem_cid == dev->remote_sdp_cid)
+					dev->host_sdp_cid = host_cid;
 
 				uint8_t cfg[8];
 				_put_le16(cfg + 0, host_cid);
@@ -640,14 +648,29 @@ static void sim_handle_hci_acl(sim_bcm_t *sim, uint16_t handle, const uint8_t *a
 			if (sl >= 4)
 			{
 				uint16_t rem_cid = _le16(sd + 0);
-				uint16_t host_cid = (rem_cid == dev->remote_ctrl_cid) ? dev->host_ctrl_cid : dev->host_intr_cid;
+				uint16_t host_cid = 0;
+				if (rem_cid == dev->remote_ctrl_cid)      host_cid = dev->host_ctrl_cid;
+				else if (rem_cid == dev->remote_intr_cid) host_cid = dev->host_intr_cid;
+				else if (rem_cid == dev->remote_sdp_cid)  host_cid = dev->host_sdp_cid;
+
+				if (rem_cid == dev->remote_intr_cid && dev->drop_intr_cfg_rsp)
+				{
+					/* Simulate GameSir quirk: silently drop CFG_RSP on HID Interrupt! */
+					dev->intr_open = true;
+					break;
+				}
+
 				uint8_t rsp[6];
 				_put_le16(rsp + 0, host_cid);
 				_put_le16(rsp + 2, 0x0000u);
 				_put_le16(rsp + 4, 0x0000u); /* Success */
 				sim_emit_l2cap_sig(sim, handle, 0x05u /* CFG_RSP */, id, rsp, 6, 0);
 
-				if (rem_cid == dev->remote_ctrl_cid)
+				if (rem_cid == dev->remote_sdp_cid)
+				{
+					dev->sdp_open = true;
+				}
+				else if (rem_cid == dev->remote_ctrl_cid)
 				{
 					dev->ctrl_open = true;
 					/* For passive controller-initiated connect, immediately open HID Intr next! */
@@ -676,6 +699,18 @@ static void sim_handle_hci_acl(sim_bcm_t *sim, uint16_t handle, const uint8_t *a
 				sim_emit_l2cap_sig(sim, handle, 0x0Bu /* INFO_RSP */, id, rsp, 8, 0);
 			}
 			break;
+		}
+	}
+	else if (dst_cid == dev->remote_sdp_cid && l2_len >= 7 && dev->remote_sdp_cid != 0)
+	{
+		if (pay[0] == 0x07u || pay[0] == 0x05u || pay[0] == 0x03u)
+		{
+			sim->sdp_rsp_count++;
+			for (uint16_t i = 0; i + 2u <= l2_len; i++)
+			{
+				if (pay[i] == 0x05u && pay[i + 1u] == 0x7Eu)
+					sim->sdp_saw_nintendo_vid = true;
+			}
 		}
 	}
 	else if (dst_cid == dev->remote_intr_cid && l2_len >= 12)
@@ -1649,6 +1684,76 @@ static bool test_clean_shutdown_for_hos_handoff(void)
 	return true;
 }
 
+/* =========================================================================
+ * TEST 11: Third-Party Controller (GameSir Nova Lite) SDP + Missing CFG_RSP
+ * ========================================================================= */
+static bool test_third_party_sdp_and_cfg_rsp_recovery(void)
+{
+	sim_bcm_t sim;
+	memset(&sim, 0, sizeof(sim));
+	sim_configure_default_devs(&sim);
+	sim.devs[2].remote_sdp_cid    = 0x0040u;
+	sim.devs[2].drop_intr_cfg_rsp = true; /* Reproduce exact GameSir Nova Lite intr_ch stall! */
+
+	uint8_t db_raw[4096], hi_raw[64], hcd[128];
+	uint8_t host_bd[6] = { 0xD8, 0x6B, 0xF7, 0x10, 0x20, 0x30 };
+	size_t db_len  = build_test_ams_db(db_raw, sizeof(db_raw));
+	size_t hi_len  = build_test_host_info(hi_raw, sizeof(hi_raw), host_bd);
+	size_t hcd_len = build_test_hcd(hcd, sizeof(hcd));
+
+	bt_manager_t mgr;
+	CHECK(bt_manager_init_from_buffers(&mgr, &s_sim_ops, &sim,
+	                                   db_raw, db_len, hi_raw, hi_len, NULL,
+	                                   hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
+	      "manager init failed");
+
+	/* 1. Controller wakes & encrypts */
+	uint8_t req[10];
+	bt_addr_to_hci(sim.devs[2].canon_addr, req);
+	req[6] = 0x08u; req[7] = 0x25u; req[8] = 0x00u; req[9] = 0x01u;
+	sim_emit_evt(&sim, HCI_EVT_CONN_REQUEST, req, 10);
+	sim_pump(&mgr, &sim, 6, 10);
+	CHECK(sim.devs[2].encrypted, "encryption failed");
+
+	/* 2. Controller opens SDP (PSM 0x0001) and sends ServiceSearchAttributeRequest for PnP (0x1200) */
+	uint8_t sdp_creq[4];
+	_put_le16(sdp_creq + 0, L2CAP_PSM_SDP);
+	_put_le16(sdp_creq + 2, sim.devs[2].remote_sdp_cid);
+	sim_emit_l2cap_sig(&sim, sim.devs[2].handle, 0x02u, ++sim.devs[2].l2cap_sig_id, sdp_creq, 4, 0);
+	sim_pump(&mgr, &sim, 6, 20);
+	CHECK(sim.devs[2].sdp_open, "Host rejected or failed SDP (PSM 0x0001) open!");
+
+	/* Send SDP_ServiceSearchAttributeRequest (0x06) querying UUID 0x1200 (PnP) */
+	uint8_t sdp_req[18] = {
+		0x06u, 0x00u, 0x01u, 0x00u, 0x0Du,
+		0x35u, 0x03u, 0x19u, 0x12u, 0x00u, /* ServiceSearchPattern: [UUID 0x1200] */
+		0x00u, 0xFFu,                      /* MaxAttributeByteCount */
+		0x35u, 0x05u, 0x0Au, 0x00u, 0x00u, 0xFFu /* AttributeIDList */
+	};
+	sim_emit_acl_l2cap(&sim, sim.devs[2].handle, sim.devs[2].host_sdp_cid, sdp_req, sizeof(sdp_req), 0);
+	sim_pump(&mgr, &sim, 4, 20);
+	CHECK(sim.sdp_rsp_count == 1u && sim.sdp_saw_nintendo_vid,
+	      "SDP PnP response missing or lacked Nintendo VID 0x057E (cnt=%u)", sim.sdp_rsp_count);
+
+	/* 3. Controller closes SDP cleanly -> Host waits 350ms then kicks HID 0x0011 -> 0x0013! */
+	uint8_t sdp_dreq[4];
+	_put_le16(sdp_dreq + 0, sim.devs[2].host_sdp_cid);
+	_put_le16(sdp_dreq + 2, sim.devs[2].remote_sdp_cid);
+	sim_emit_l2cap_sig(&sim, sim.devs[2].handle, 0x06u /* DISCONN_REQ */, ++sim.devs[2].l2cap_sig_id, sdp_dreq, 4, 0);
+
+	/* Pump 2000ms: host kicks 0x0011, opens 0x0013, recovers from missing intr CFG_RSP -> CONNECTED! */
+	sim_pump(&mgr, &sim, 40, 50);
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_CONNECTED,
+	      "GameSir SDP + missing intr CFG_RSP recovery did not reach BT_MGR_CONNECTED!");
+
+	sim_send_nx_report_30(&sim, &sim.devs[2], NX_BTN_A | NX_BTN_RIGHT, 2048, 2048, 2048, 2048, 0);
+	CHECK(bt_manager_poll(&mgr) == (BT_NAV_CONFIRM | BT_NAV_RIGHT),
+	      "Post-recovery HID report failed!");
+
+	bt_manager_shutdown(&mgr);
+	return true;
+}
+
 int main(void)
 {
 	printf("=== StratosNX Stage 2 Bluetooth Stack - Automated Host Simulation Suite ===\n");
@@ -1664,6 +1769,7 @@ int main(void)
 	RUN_TEST(test_boot_menu_navigation_and_hold_repeat);
 	RUN_TEST(test_disconnect_and_reconnect_recovery);
 	RUN_TEST(test_clean_shutdown_for_hos_handoff);
+	RUN_TEST(test_third_party_sdp_and_cfg_rsp_recovery);
 
 	printf("\n=== SUMMARY: %d/%d tests passed (%d assertions verified) ===\n",
 	       s_tests_run - s_tests_failed, s_tests_run, s_checks_passed);

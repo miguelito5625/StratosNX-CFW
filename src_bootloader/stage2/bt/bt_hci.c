@@ -402,7 +402,8 @@ static void _handle_evt_auth_complete(bt_hci_t *hci, const uint8_t *p, uint8_t p
 			c->paired_dev->use_reversed_key = !c->paired_dev->use_reversed_key;
 			c->paired_dev->tried_reversed   = true;
 		}
-		bt_hci_disconnect(hci, handle, 0x05u);
+		if (c->state != BT_ACL_DISCONNECTING)
+			bt_hci_disconnect(hci, handle, 0x05u);
 	}
 }
 
@@ -450,7 +451,7 @@ static void _handle_evt_encryption_change(bt_hci_t *hci, const uint8_t *p, uint8
 				hci->cb.on_acl_encrypted(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
 		}
 	}
-	else
+	else if (c->state != BT_ACL_DISCONNECTING)
 	{
 		bt_hci_disconnect(hci, handle, 0x13u);
 	}

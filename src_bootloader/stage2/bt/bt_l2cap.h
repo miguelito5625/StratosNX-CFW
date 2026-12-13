@@ -16,6 +16,7 @@
 #include "bt_hci.h"
 
 #define L2CAP_CID_SIGNALING    0x0001u
+#define L2CAP_PSM_SDP          0x0001u
 #define L2CAP_PSM_HID_CTRL     0x0011u
 #define L2CAP_PSM_HID_INTR     0x0013u
 
@@ -38,6 +39,8 @@ typedef struct _bt_l2cap_chan_t
 	bool                conn_pending;
 	uint8_t             pending_conn_id;
 	bool                cfg_retried;
+	uint8_t             cfg_retry_cnt;
+	uint32_t            cfg_sent_ms;
 } bt_l2cap_chan_t;
 
 typedef struct _bt_l2cap_link_t
@@ -53,7 +56,9 @@ typedef struct _bt_l2cap_link_t
 	uint8_t          addr[6];
 	bt_ctrl_type_t   ctrl_type;
 	uint32_t         encrypted_ts_ms;
+	uint32_t         sdp_closed_ts_ms;
 	uint8_t          next_sig_id;
+	bt_l2cap_chan_t  sdp_ch;  /* PSM 0x0001 (minimal PnP/SDP responder for 3rd-party controllers) */
 	bt_l2cap_chan_t  ctrl_ch; /* PSM 0x0011 */
 	bt_l2cap_chan_t  intr_ch; /* PSM 0x0013 */
 } bt_l2cap_link_t;
