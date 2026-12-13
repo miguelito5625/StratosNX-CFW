@@ -1,9 +1,11 @@
 /*
  * StratosNX-CFW Bootloader - Interactive Touch + Button emuMMC Creation Wizard
+ * Redesigned cyberpunk HUD UI matching StratosNX-CFW reference design.
  */
 #include <string.h>
 
 #include <input/touch.h>
+#include <mem/heap.h>
 #include <power/bq24193.h>
 #include <power/max17050.h>
 #include <soc/timer.h>
@@ -15,18 +17,44 @@
 #include "emummc_wizard.h"
 #include "ui.h"
 
-/* Cyberpunk palette matching StratosNX bootmenu */
-#define COL_BG_PANEL   0xFF07101C
-#define COL_BG_BOX     0xFF0C1828
-#define COL_CYAN       0xFF38EEFF
-#define COL_MAGENTA    0xFFE040FB
-#define COL_GREEN      0xFF34FF6B
-#define COL_AMBER      0xFFFFB833
-#define COL_RED        0xFFFF4A42
-#define COL_TEXT_HI    0xFFF2FAFF
-#define COL_TEXT_MID   0xFFA8C2D8
-#define COL_TEXT_DIM   0xFF687E96
-#define COL_BORDER_DIM 0xFF28425C
+/* Cyberpunk neon palette matching StratosNX-CFW Boot Menu & reference artwork */
+#define COL_BG_INSET    0xFF07111C
+#define COL_BG_ROW      0xFF0B1928
+#define COL_BG_ROW_DIM  0xFF09121C
+#define COL_CYAN        0xFF3CE8FF
+#define COL_CYAN_BAR    0xFF20B4FF
+#define COL_MINT        0xFF48FF9B
+#define COL_MAGENTA     0xFFE040FB
+#define COL_GREEN       0xFF38FF7C
+#define COL_AMBER       0xFFFFBE3B
+#define COL_RED         0xFFFF4D58
+#define COL_TEXT_GLOW   0xFFE8FBFF
+#define COL_TEXT_HI     0xFFECF7FF
+#define COL_TEXT_MID    0xFFA4BDD2
+#define COL_TEXT_DIM    0xFF7893AA
+#define COL_LOG_TEXT    0xFFC2D7E8
+#define COL_LOG_OK_TXT  0xFFCCE8DB
+#define COL_BORDER_BOX  0xFF305C7A
+#define COL_BORDER_DIM  0xFF223C54
+
+/* Log tag categories for inset console box */
+typedef enum _log_kind_t
+{
+	LOG_HDR = 0, /* ">>> ..." */
+	LOG_INFO,    /* "[INFO] ..." */
+	LOG_OK,      /* "[OK] ..." */
+	LOG_WARN,    /* "[WARN] ..." */
+	LOG_ERR      /* "[ERR] ..." */
+} log_kind_t;
+
+typedef struct _wiz_log_line_t
+{
+	log_kind_t kind;
+	char       text[78];
+} wiz_log_line_t;
+
+#define WIZ_LOG_MAX      28
+#define WIZ_LOG_VISIBLE  12
 
 static void _read_batt(int *out_pct, bool *out_chg)
 {
@@ -59,36 +87,43 @@ static bool _pt_in_rect(int x, int y, const ui_rect_t *r)
 	return (x >= r->x0 && x <= r->x1 && y >= r->y0 && y <= r->y1);
 }
 
-static void _draw_panel(int x0, int y0, int x1, int y1, u32 border_col)
+/* Draw a single color-coded terminal line inside an inset console box */
+static void _draw_console_line(int x, int y, log_kind_t kind, const char *text)
 {
-	ui_rect_t r = { x0, y0, x1, y1 };
-	ui_blend_rect(x0, y0, x1, y1, COL_BG_PANEL, 238);
-	ui_draw_rect_outline(x0 - 2, y0 - 2, x1 + 2, y1 + 2, 2, border_col, 95);
-	ui_draw_rect_outline(x0, y0, x1, y1, 2, border_col, 230);
-	ui_draw_corner_brackets(&r, 24, 3, 0xFFFFFFFF, 210);
-}
-
-static void _draw_button(const ui_rect_t *r, const char *label, u32 accent,
-                         bool focused, bool pressed, bool disabled)
-{
-	u32 fill_col = disabled ? 0xFF101822 : 0xFF0C1A2A;
-	u32 brd_col  = disabled ? COL_BORDER_DIM : accent;
-	u32 txt_col  = disabled ? COL_TEXT_DIM : COL_TEXT_HI;
-
-	ui_fill_rect(r->x0, r->y0, r->x1, r->y1, fill_col);
-	if (!disabled && (focused || pressed))
-		ui_blend_rect(r->x0 + 2, r->y0 + 2, r->x1 - 2, r->y1 - 2, accent, pressed ? 85 : 42);
-
-	ui_draw_rect_outline(r->x0, r->y0, r->x1, r->y1, 2, brd_col,
-	                     disabled ? 120 : (focused || pressed ? 250 : 175));
-	if (!disabled && (focused || pressed))
+	if (kind == LOG_HDR)
 	{
-		ui_draw_rect_outline(r->x0 - 2, r->y0 - 2, r->x1 + 2, r->y1 + 2, 2, accent, 120);
-		ui_draw_corner_brackets(r, 14, 3, 0xFFFFFFFF, 230);
+		ui_draw_font(x, y, UI_FONT_MONO, COL_TEXT_GLOW, text);
+		return;
 	}
 
-	int text_y = r->y0 + ((r->y1 - r->y0) - 16) / 2;
-	ui_draw_text_centered(r->x0, r->x1, text_y, 2, txt_col, label);
+	const char *tag = "[INFO]";
+	u32 tag_col = COL_CYAN;
+	u32 txt_col = COL_LOG_TEXT;
+
+	switch (kind)
+	{
+	case LOG_OK:
+		tag = "[OK]";
+		tag_col = COL_MINT;
+		txt_col = COL_LOG_OK_TXT;
+		break;
+	case LOG_WARN:
+		tag = "[WARN]";
+		tag_col = COL_AMBER;
+		txt_col = 0xFFEEDBB8;
+		break;
+	case LOG_ERR:
+		tag = "[ERR]";
+		tag_col = COL_RED;
+		txt_col = 0xFFF6C6C8;
+		break;
+	default:
+		break;
+	}
+
+	ui_draw_font(x, y, UI_FONT_MONO, tag_col, tag);
+	int tag_w = ui_measure_font(UI_FONT_MONO, tag);
+	ui_draw_font(x + tag_w + 6, y, UI_FONT_MONO, txt_col, text);
 }
 
 /* Wait briefly until touch & buttons are released so prior presses do not bleed across screens. */
@@ -266,44 +301,47 @@ static void _render_confirm_create(int focused, int pressed, int batt_pct, bool 
 {
 	confirm_create_ctx_t *c = (confirm_create_ctx_t *)vctx;
 
-	ui_draw_backdrop(c->emummc, batt_pct, charging, 215);
-	_draw_panel(140, 92, 1140, 636, COL_CYAN);
+	ui_draw_backdrop(c->emummc, batt_pct, charging, 132u);
+	ui_draw_cyber_modal(260, 136, 1020, 624, 24, COL_CYAN);
 
-	ui_draw_text_centered(140, 1140, 118, 3, COL_AMBER, "EMUMMC NO DETECTADA");
-	ui_fill_rect(210, 156, 1070, 158, COL_BORDER_DIM);
+	/* Header + bracketed status subtitle */
+	ui_draw_font_glow_centered(260, 1020, 160, UI_FONT_TITLE, COL_TEXT_GLOW, COL_CYAN, "CREAR emuMMC");
+	ui_draw_font_centered(260, 1020, 196, UI_FONT_BODY, COL_AMBER, "[ emuMMC NO DETECTADA ]");
 
-	ui_draw_text_centered(160, 1120, 180, 2, COL_TEXT_HI,
-	                      "No se encontro una emuMMC configurada en la microSD.");
-	ui_draw_text_centered(160, 1120, 210, 2, COL_TEXT_HI,
-	                      "Deseas crear una emuMMC ahora y dejarla habilitada?");
+	/* Lead message */
+	ui_draw_font_centered(290, 990, 232, UI_FONT_SUB, COL_TEXT_HI,
+	                      "No se encontró una emuMMC configurada en la microSD.");
+	ui_draw_font_centered(290, 990, 258, UI_FONT_BODY, COL_TEXT_MID,
+	                      "¿Deseas crear una emuMMC RAW ahora y dejarla habilitada automáticamente?");
 
-	/* Prerequisite highlight box */
-	ui_fill_rect(188, 256, 1092, 434, COL_BG_BOX);
-	ui_draw_rect_outline(188, 256, 1092, 434, 2, COL_AMBER, 200);
-	ui_draw_text_centered(188, 1092, 274, 2, COL_AMBER, "REQUISITO PREVIO ANTES DE CREAR:");
-	ui_draw_text_centered(188, 1092, 308, 2, COL_TEXT_HI,
-	                      "Debes tener en tu microSD una particion SIN FORMATO");
-	ui_draw_text_centered(188, 1092, 336, 2, COL_TEXT_HI,
-	                      "o espacio SIN ASIGNAR de al menos 10 GB (distinta a");
-	ui_draw_text_centered(188, 1092, 364, 2, COL_TEXT_HI,
-	                      "la particion donde estan los archivos de StratosNX).");
+	/* Dark inset requirement terminal box */
+	ui_draw_cyber_box(304, 294, 976, 462, 8, COL_BG_INSET, 234u, COL_BORDER_BOX, 225u);
+	ui_blend_rect(306, 304, 310, 452, COL_AMBER, 215u);
 
+	int lx = 324;
+	int ly = 312;
+	_draw_console_line(lx, ly, LOG_HDR,  ">>> REQUISITOS PREVIOS ANTES DE COMENZAR");
+	ly += 28;
+	_draw_console_line(lx, ly, LOG_INFO, "Necesitas una partición SIN FORMATO o espacio SIN ASIGNAR");
+	ly += 22;
+	_draw_console_line(lx, ly, LOG_INFO, "de al menos 10 GB (distinta a la partición de StratosNX).");
+	ly += 28;
+	_draw_console_line(lx, ly, LOG_OK,   "Formato RAW 100% compatible con Hekate (FULL o Redim.).");
+	ly += 28;
 	if (batt_pct < 15 && !charging)
 	{
-		ui_draw_text_centered(188, 1092, 400, 2, COL_RED,
-		                      "AVISO: Bateria baja (<15%). Conecta el cargador.");
+		_draw_console_line(lx, ly, LOG_ERR, "Batería baja (<15%). Conecta el cargador antes de iniciar.");
 	}
 	else
 	{
-		ui_draw_text_centered(188, 1092, 400, 2, COL_CYAN,
-		                      "Compatible con el formato RAW oficial de Hekate.");
+		_draw_console_line(lx, ly, LOG_OK,  "Tu sysMMC interna y los archivos de StratosNX NO se borran.");
 	}
 
-	_draw_button(&c->btns[0], "CREAR EMUMMC", COL_GREEN, focused == 0, pressed == 0, false);
-	_draw_button(&c->btns[1], "CANCELAR",     COL_RED,   focused == 1, pressed == 1, false);
+	ui_draw_cyber_button(&c->btns[0], "CREAR emuMMC", COL_MINT, focused == 0, pressed == 0, false);
+	ui_draw_cyber_button(&c->btns[1], "CANCELAR",     COL_RED,  focused == 1, pressed == 1, false);
 
-	ui_draw_text_centered(140, 1140, 588, 2, COL_TEXT_DIM,
-	                      "Tactil o VOL+/VOL- para mover  |  POWER para aceptar");
+	ui_draw_font_centered(260, 1020, 586, UI_FONT_BODY, COL_TEXT_DIM,
+	                      "Táctil o VOL+ / VOL- para mover   •   POWER para aceptar");
 	ui_present();
 }
 
@@ -312,8 +350,8 @@ static bool _screen_confirm_create(const stratos_emummc_state_t *emummc,
 {
 	confirm_create_ctx_t ctx;
 	ctx.emummc  = emummc;
-	ctx.btns[0] = (ui_rect_t){ 230, 474,  610, 548 };
-	ctx.btns[1] = (ui_rect_t){ 670, 474, 1050, 548 };
+	ctx.btns[0] = (ui_rect_t){ 324, 502, 622, 562 };
+	ctx.btns[1] = (ui_rect_t){ 658, 502, 956, 562 };
 
 	static const bool en[2] = { true, true };
 	int sel = _run_modal_loop(ctx.btns, en, 2, 0, touch_ok, batt_pct, charging,
@@ -340,34 +378,40 @@ static void _render_select_partition(int focused, int pressed, int batt_pct, boo
 	select_part_ctx_t *c = (select_part_ctx_t *)vctx;
 	const emummc_scan_result_t *scan = c->scan;
 
-	ui_draw_backdrop(c->emummc, batt_pct, charging, 222);
-	_draw_panel(60, 62, 1220, 678, COL_CYAN);
+	ui_draw_backdrop(c->emummc, batt_pct, charging, 138u);
+	ui_draw_cyber_modal(124, 104, 1156, 658, 24, COL_CYAN);
 
-	ui_draw_text_centered(60, 1220, 82, 3, COL_CYAN, "SELECCIONAR PARTICION PARA EMUMMC");
+	/* Glowing header + telemetry subtitle */
+	ui_draw_font_glow_centered(124, 1156, 124, UI_FONT_TITLE, COL_TEXT_GLOW, COL_CYAN,
+	                           "SELECCIONAR PARTICIÓN");
 
-	char sub[96];
+	char sub[112];
 	char emmc_gb[20], sd_gb[20];
 	_format_gb_from_sct(scan->emmc_total_sct, emmc_gb);
 	_format_gb_from_sct(scan->sd_total_sct, sd_gb);
-	s_printf(sub, "eMMC: %s  |  microSD: %s  |  Minimo requerido: 10 GB", emmc_gb, sd_gb);
-	ui_draw_text_centered(60, 1220, 120, 2, COL_TEXT_MID, sub);
-	ui_fill_rect(96, 148, 1184, 150, COL_BORDER_DIM);
+	s_printf(sub, "[ eMMC: %s  |  microSD: %s  |  MÍNIMO REQUERIDO: 10 GB ]", emmc_gb, sd_gb);
+	ui_draw_font_centered(124, 1156, 160, UI_FONT_BODY, COL_TEXT_MID, sub);
 
 	if (scan->is_pure_gpt)
 	{
-		ui_fill_rect(120, 200, 1160, 440, COL_BG_BOX);
-		ui_draw_rect_outline(120, 200, 1160, 440, 2, COL_RED, 220);
-		ui_draw_text_centered(120, 1160, 232, 2, COL_RED,
-		                      "TABLA DE PARTICIONES GPT PURA DETECTADA");
-		ui_draw_text_centered(120, 1160, 276, 2, COL_TEXT_HI,
-		                      "La microSD utiliza tabla GPT pura (sin particiones MBR).");
-		ui_draw_text_centered(120, 1160, 310, 2, COL_TEXT_HI,
-		                      "Para emuMMC RAW compatible con Hekate, convierte la SD a");
-		ui_draw_text_centered(120, 1160, 344, 2, COL_TEXT_HI,
-		                      "MBR y deja al menos 10 GB Sin asignar o Sin formato.");
+		ui_draw_cyber_box(164, 210, 1116, 448, 8, COL_BG_INSET, 236u, COL_RED, 220u);
+		ui_blend_rect(166, 220, 170, 438, COL_RED, 220u);
+
+		ui_draw_font_glow_centered(164, 1116, 238, UI_FONT_SUB, 0xFFFFD0D4, COL_RED,
+		                           "TABLA DE PARTICIONES GPT PURA DETECTADA");
+		_draw_console_line(208, 290, LOG_ERR,  "La microSD utiliza tabla GPT pura (sin particiones MBR).");
+		_draw_console_line(208, 322, LOG_INFO, "Para crear una emuMMC RAW compatible con Hekate:");
+		_draw_console_line(208, 352, LOG_INFO, "1) Convierte la tabla de particiones de la microSD a MBR.");
+		_draw_console_line(208, 382, LOG_INFO, "2) Deja al menos 10 GB Sin asignar o Sin formato (RAW).");
 	}
 	else
 	{
+		/* Column labels */
+		ui_draw_font(184, 186, UI_FONT_MONO, COL_TEXT_DIM, "PARTICIÓN");
+		ui_draw_font(334, 186, UI_FONT_MONO, COL_TEXT_DIM, "TAMAÑO");
+		ui_draw_font(472, 186, UI_FONT_MONO, COL_TEXT_DIM, "ORIGEN");
+		ui_draw_font(626, 186, UI_FONT_MONO, COL_TEXT_DIM, "ESTADO / COMPATIBILIDAD");
+
 		for (u32 i = 0; i < scan->count; i++)
 		{
 			const emummc_part_candidate_t *item = &scan->items[i];
@@ -379,8 +423,8 @@ static void _render_select_partition(int focused, int pressed, int batt_pct, boo
 			u32 st_col = COL_TEXT_DIM;
 			if (item->kind == EMUMMC_CAND_VALID_FULL)
 			{
-				accent = COL_GREEN;
-				st_col = COL_GREEN;
+				accent = COL_MINT;
+				st_col = COL_MINT;
 			}
 			else if (item->kind == EMUMMC_CAND_VALID_RESIZED)
 			{
@@ -389,85 +433,100 @@ static void _render_select_partition(int focused, int pressed, int batt_pct, boo
 			}
 			else if (item->kind == EMUMMC_CAND_PROTECTED)
 			{
-				accent = 0xFF3A526A;
+				accent = 0xFF356480;
 				st_col = COL_CYAN;
 			}
 			else if (item->kind == EMUMMC_CAND_FORMATTED || item->kind == EMUMMC_CAND_TOO_SMALL)
 			{
-				accent = 0xFF4A2A30;
+				accent = 0xFF70323C;
 				st_col = COL_RED;
 			}
 
-			ui_fill_rect(r->x0, r->y0, r->x1, r->y1, item->selectable ? 0xFF0C1B2B : 0xFF0A111A);
+			ui_blend_chamfer_rect(r->x0, r->y0, r->x1, r->y1, 7,
+			                      item->selectable ? COL_BG_ROW : COL_BG_ROW_DIM, 232u);
+
+			/* Left status accent indicator strip */
+			ui_blend_rect(r->x0 + 2, r->y0 + 7, r->x0 + 6, r->y1 - 7, accent,
+			              item->selectable ? 245u : 155u);
+
 			if (item->selectable && (is_foc || is_prs))
-				ui_blend_rect(r->x0 + 2, r->y0 + 2, r->x1 - 2, r->y1 - 2, accent, is_prs ? 80 : 38);
+			{
+				ui_blend_chamfer_rect(r->x0 + 2, r->y0 + 2, r->x1 - 2, r->y1 - 2, 6,
+				                      accent, is_prs ? 78u : 36u);
+				ui_draw_chamfer_outline(r->x0 - 2, r->y0 - 2, r->x1 + 2, r->y1 + 2, 9, accent, 80u);
+				ui_draw_chamfer_outline(r->x0 - 1, r->y0 - 1, r->x1 + 1, r->y1 + 1, 8, accent, 155u);
+			}
 
-			ui_draw_rect_outline(r->x0, r->y0, r->x1, r->y1, 2, accent,
-			                     item->selectable ? (is_foc ? 255 : 185) : 110);
-			if (item->selectable && (is_foc || is_prs))
-				ui_draw_corner_brackets(r, 12, 3, 0xFFFFFFFF, 230);
+			ui_draw_chamfer_outline(r->x0, r->y0, r->x1, r->y1, 7, accent,
+			                        item->selectable ? (is_foc ? 255u : 195u) : 115u);
 
-			int ty = r->y0 + ((r->y1 - r->y0) - 16) / 2;
+			int ty_sub  = r->y0 + (r->y1 - r->y0 - ui_font_line_height(UI_FONT_SUB)) / 2;
+			int ty_body = r->y0 + (r->y1 - r->y0 - ui_font_line_height(UI_FONT_BODY)) / 2;
+			int ty_mono = r->y0 + (r->y1 - r->y0 - ui_font_line_height(UI_FONT_MONO)) / 2 + 2;
 
-			/* Column 1: Partition badge */
-			ui_draw_text(r->x0 + 18, ty, 2, item->selectable ? COL_TEXT_HI : COL_TEXT_DIM, item->title);
+			/* Column 1: Partition title */
+			ui_draw_font(r->x0 + 20, ty_sub, UI_FONT_SUB,
+			             item->selectable ? COL_TEXT_HI : COL_TEXT_DIM, item->title);
 
 			/* Column 2: Size in GB */
 			char sz_str[20];
 			_format_gb_from_sct(item->size_sct, sz_str);
-			ui_draw_text(r->x0 + 190, ty, 2, item->selectable ? COL_TEXT_HI : COL_TEXT_MID, sz_str);
+			ui_draw_font(r->x0 + 170, ty_sub, UI_FONT_SUB,
+			             item->selectable ? COL_TEXT_HI : COL_TEXT_MID, sz_str);
 
-			/* Column 3: Type / offset tag */
+			/* Column 3: Origin / Type */
 			char meta[24];
 			if (item->is_unallocated)
 				s_printf(meta, "MBR libre");
 			else
-				s_printf(meta, "Tipo:0x%02X", (int)item->part_type);
-			ui_draw_text(r->x0 + 344, ty, 2, COL_TEXT_DIM, meta);
+				s_printf(meta, "Tipo 0x%02X", (int)item->part_type);
+			ui_draw_font(r->x0 + 308, ty_mono, UI_FONT_MONO, COL_TEXT_DIM, meta);
 
 			/* Column 4: Status description */
-			ui_draw_text(r->x0 + 520, ty, 2, st_col, item->status);
+			ui_draw_font(r->x0 + 462, ty_body, UI_FONT_BODY, st_col, item->status);
 		}
 
+		/* Info / guidance inset strip */
 		if (scan->selectable_count == 0)
 		{
-			ui_fill_rect(96, 466, 1184, 560, COL_BG_BOX);
-			ui_draw_rect_outline(96, 466, 1184, 560, 2, COL_AMBER, 210);
-			ui_draw_text_centered(96, 1184, 478, 2, COL_AMBER,
-			                      "No se detecto particion sin asignar o sin formato >= 10 GB.");
-			ui_draw_text_centered(96, 1184, 506, 2, COL_TEXT_HI,
-			                      "En tu PC, reduce la particion principal dejando >= 10 GB");
-			ui_draw_text_centered(96, 1184, 532, 2, COL_TEXT_HI,
-			                      "Sin asignar o Sin formato (RAW), sin borrar StratosNX.");
+			ui_draw_cyber_box(164, 490, 1116, 558, 6, COL_BG_INSET, 236u, COL_AMBER, 210u);
+			_draw_console_line(182, 502, LOG_WARN,
+			                   "No se detectó partición sin asignar o sin formato >= 10 GB.");
+			_draw_console_line(182, 526, LOG_INFO,
+			                   "En tu PC reduce la partición principal dejando >= 10 GB Sin asignar o RAW (sin borrar StratosNX).");
 		}
 		else
 		{
-			const char *note = "Selecciona una particion valida (verde o amarilla) para continuar.";
-			u32 note_col = COL_TEXT_MID;
+			log_kind_t nk = LOG_INFO;
+			const char *note = "Selecciona una partición válida (verde = FULL, ámbar = Redimensionada) para continuar.";
+			u32 n_brd = COL_BORDER_BOX;
 			if (focused >= 0 && focused < (int)scan->count && scan->items[focused].selectable)
 			{
 				if (scan->items[focused].resized_cnt)
 				{
-					note = "Modo Redimensionada: copia sistema y formatea USER (como Hekate).";
-					note_col = COL_AMBER;
+					nk = LOG_WARN;
+					n_brd = COL_AMBER;
+					note = "Modo Redimensionada: copia sistema GPP y formatea USER limpia en FAT32 BIS (como Hekate).";
 				}
 				else
 				{
-					note = "Modo FULL: copia completa 1:1 de BOOT0, BOOT1 y GPP de eMMC.";
-					note_col = COL_GREEN;
+					nk = LOG_OK;
+					n_brd = COL_MINT;
+					note = "Modo FULL: copia completa 1:1 de BOOT0, BOOT1 y GPP completo de la eMMC interna.";
 				}
 			}
-			ui_draw_text_centered(96, 1184, 514, 2, note_col, note);
+			ui_draw_cyber_box(164, 504, 1116, 548, 6, COL_BG_INSET, 232u, n_brd, 190u);
+			_draw_console_line(184, 518, nk, note);
 		}
 	}
 
-	_draw_button(&c->rects[c->idx_rescan], "REESCANEAR", COL_CYAN,
-	             focused == c->idx_rescan, pressed == c->idx_rescan, false);
-	_draw_button(&c->rects[c->idx_back], "VOLVER", COL_RED,
-	             focused == c->idx_back, pressed == c->idx_back, false);
+	ui_draw_cyber_button(&c->rects[c->idx_rescan], "REESCANEAR", COL_CYAN,
+	                     focused == c->idx_rescan, pressed == c->idx_rescan, false);
+	ui_draw_cyber_button(&c->rects[c->idx_back], "VOLVER", COL_RED,
+	                     focused == c->idx_back, pressed == c->idx_back, false);
 
-	ui_draw_text_centered(60, 1220, 646, 2, COL_TEXT_DIM,
-	                      "Tactil o VOL+/VOL- para mover  |  POWER para seleccionar");
+	ui_draw_font_centered(124, 1156, 624, UI_FONT_BODY, COL_TEXT_DIM,
+	                      "Táctil o VOL+ / VOL- para mover   •   POWER para seleccionar");
 	ui_present();
 }
 
@@ -488,8 +547,8 @@ static int _screen_select_partition(const stratos_emummc_state_t *emummc,
 	int n = (int)scan->count;
 	for (int i = 0; i < n; i++)
 	{
-		int y0 = 162 + i * 58;
-		ctx.rects[i] = (ui_rect_t){ 96, y0, 1184, y0 + 50 };
+		int y0 = 208 + i * 56;
+		ctx.rects[i] = (ui_rect_t){ 164, y0, 1116, y0 + 48 };
 		en[i] = (!scan->is_pure_gpt) && scan->items[i].selectable;
 		if (en[i] && first_valid < 0)
 			first_valid = i;
@@ -497,8 +556,8 @@ static int _screen_select_partition(const stratos_emummc_state_t *emummc,
 
 	ctx.idx_rescan = n;
 	ctx.idx_back   = n + 1;
-	ctx.rects[ctx.idx_rescan] = (ui_rect_t){ 210, 574,  570, 632 };
-	ctx.rects[ctx.idx_back]   = (ui_rect_t){ 710, 574, 1070, 632 };
+	ctx.rects[ctx.idx_rescan] = (ui_rect_t){ 290, 564, 608, 614 };
+	ctx.rects[ctx.idx_back]   = (ui_rect_t){ 672, 564, 990, 614 };
 	en[ctx.idx_rescan] = true;
 	en[ctx.idx_back]   = true;
 
@@ -529,56 +588,67 @@ static void _render_confirm_target(int focused, int pressed, int batt_pct, bool 
 	confirm_target_ctx_t *c = (confirm_target_ctx_t *)vctx;
 	const emummc_part_candidate_t *cand = c->cand;
 
-	ui_draw_backdrop(c->emummc, batt_pct, charging, 222);
-	_draw_panel(130, 96, 1150, 632, COL_AMBER);
+	ui_draw_backdrop(c->emummc, batt_pct, charging, 136u);
+	ui_draw_cyber_modal(250, 134, 1030, 626, 24, COL_CYAN);
 
-	ui_draw_text_centered(130, 1150, 120, 3, COL_AMBER, "CONFIRMAR CREACION DE EMUMMC");
-	ui_fill_rect(190, 158, 1090, 160, COL_BORDER_DIM);
+	ui_draw_font_glow_centered(250, 1030, 158, UI_FONT_TITLE, COL_TEXT_GLOW, COL_CYAN,
+	                           "CONFIRMAR CREACIÓN");
+	ui_draw_font_centered(250, 1030, 194, UI_FONT_BODY, COL_AMBER,
+	                      "[ VERIFICACIÓN DE SEGURIDAD ]");
 
 	char gb_str[20];
 	_format_gb_from_sct(cand->size_sct, gb_str);
 
-	char line1[80];
+	char line1[88];
 	if (cand->is_unallocated)
 		s_printf(line1, "Destino: Espacio sin asignar -> Nueva PART %d (%s)", (int)cand->mbr_idx, gb_str);
 	else
 		s_printf(line1, "Destino: %s (%s)  |  Inicio LBA: 0x%08X", cand->title, gb_str, cand->start_sct);
 
-	char line2[80];
+	char line2[88];
 	s_printf(line2, "Carpeta: emuMMC/RAW%d  |  Modo: %s",
 	         (int)cand->mbr_idx,
 	         cand->resized_cnt ? "Redimensionada (USER FAT32)" : "FULL (Completa 1:1)");
 
-	ui_fill_rect(180, 184, 1100, 424, COL_BG_BOX);
-	ui_draw_rect_outline(180, 184, 1100, 424, 2, COL_CYAN, 175);
+	/* Dark inset confirmation terminal */
+	ui_draw_cyber_box(294, 228, 986, 466, 8, COL_BG_INSET, 234u, COL_BORDER_BOX, 225u);
+	ui_blend_rect(296, 238, 300, 456, cand->resized_cnt ? COL_AMBER : COL_MINT, 220u);
 
-	ui_draw_text_centered(180, 1100, 206, 2, COL_TEXT_HI, line1);
-	ui_draw_text_centered(180, 1100, 238, 2, cand->resized_cnt ? COL_AMBER : COL_GREEN, line2);
+	int lx = 316;
+	int ly = 244;
+	_draw_console_line(lx, ly, LOG_HDR,  ">>> RESUMEN DE CREACIÓN DE emuMMC (RAW GPP)");
+	ly += 28;
+	_draw_console_line(lx, ly, LOG_INFO, line1);
+	ly += 24;
+	_draw_console_line(lx, ly, cand->resized_cnt ? LOG_WARN : LOG_OK, line2);
+	ly += 30;
 
-	ui_fill_rect(220, 274, 1060, 276, COL_BORDER_DIM);
+	ui_blend_rect(316, ly - 8, 964, ly - 7, COL_BORDER_DIM, 200u);
+	ly += 8;
 
-	ui_draw_text_centered(180, 1100, 294, 2, COL_TEXT_MID,
-	                      "Se escribira la emuMMC en la particion elegida y quedara");
-	ui_draw_text_centered(180, 1100, 322, 2, COL_TEXT_MID,
-	                      "habilitada automaticamente al finalizar (emuMMC ON).");
+	_draw_console_line(lx, ly, LOG_INFO, "Se escribirá la emuMMC en la partición elegida y quedará");
+	ly += 20;
+	_draw_console_line(lx, ly, LOG_INFO, "habilitada automáticamente al finalizar (emuMMC ON).");
+	ly += 26;
 	if (cand->resized_cnt)
 	{
-		ui_draw_text_centered(180, 1100, 356, 2, COL_AMBER,
-		                      "Modo Redimensionada: USER se formatea limpia (BIS FAT32).");
+		_draw_console_line(lx, ly, LOG_WARN,
+		                   "Modo Redimensionada: USER se formatea limpia en FAT32 BIS.");
 	}
 	else
 	{
-		ui_draw_text_centered(180, 1100, 356, 2, COL_GREEN,
-		                      "Modo FULL: se clonara toda la eMMC (puede tardar 10-15 min).");
+		_draw_console_line(lx, ly, LOG_INFO,
+		                   "Modo FULL: se clonará toda la eMMC (puede tardar 10-15 min).");
 	}
-	ui_draw_text_centered(180, 1100, 388, 2, COL_CYAN,
-	                      "Tu particion de StratosNX y tu sysMMC NO se modifican.");
+	ly += 26;
+	_draw_console_line(lx, ly, LOG_OK,
+	                   "Tu partición de StratosNX y tu sysMMC interna NO se modifican.");
 
-	_draw_button(&c->btns[0], "INICIAR CREACION", COL_GREEN, focused == 0, pressed == 0, false);
-	_draw_button(&c->btns[1], "VOLVER",           COL_RED,   focused == 1, pressed == 1, false);
+	ui_draw_cyber_button(&c->btns[0], "INICIAR CREACIÓN", COL_MINT, focused == 0, pressed == 0, false);
+	ui_draw_cyber_button(&c->btns[1], "VOLVER",           COL_RED,  focused == 1, pressed == 1, false);
 
-	ui_draw_text_centered(130, 1150, 586, 2, COL_TEXT_DIM,
-	                      "Tactil o VOL+/VOL- para mover  |  POWER para confirmar");
+	ui_draw_font_centered(250, 1030, 588, UI_FONT_BODY, COL_TEXT_DIM,
+	                      "Táctil o VOL+ / VOL- para mover   •   POWER para confirmar");
 	ui_present();
 }
 
@@ -589,8 +659,8 @@ static bool _screen_confirm_target(const stratos_emummc_state_t *emummc,
 	confirm_target_ctx_t ctx;
 	ctx.emummc  = emummc;
 	ctx.cand    = cand;
-	ctx.btns[0] = (ui_rect_t){ 210, 468,  610, 542 };
-	ctx.btns[1] = (ui_rect_t){ 670, 468, 1070, 542 };
+	ctx.btns[0] = (ui_rect_t){ 314, 496, 622, 558 };
+	ctx.btns[1] = (ui_rect_t){ 658, 496, 966, 558 };
 
 	static const bool en[2] = { true, true };
 	int sel = _run_modal_loop(ctx.btns, en, 2, 0, touch_ok, batt_pct, charging,
@@ -599,7 +669,7 @@ static bool _screen_confirm_target(const stratos_emummc_state_t *emummc,
 }
 
 /* =========================================================================
- * Screen 3: Live Progress Renderer & Cancel Callback
+ * Screen 3: Live Progress Renderer & Cancel Callback (Reference Hero UI)
  * ========================================================================= */
 typedef struct _progress_ui_ctx_t
 {
@@ -610,24 +680,184 @@ typedef struct _progress_ui_ctx_t
 	bool                          *charging;
 	u32                            last_batt_ms;
 	ui_rect_t                      cancel_btn;
+
+	/* Live terminal log state (driven strictly by real emummc_progress_t transitions) */
+	bool                           log_inited;
+	emummc_step_t                  last_step;
+	u32                            next_gpp_milestone_pct;
+	u32                            log_count;
+	wiz_log_line_t                 logs[WIZ_LOG_MAX];
 } progress_ui_ctx_t;
 
-static void _draw_step_row(int y, int state, const char *text)
+static void _log_push(progress_ui_ctx_t *c, log_kind_t kind, const char *text)
 {
-	/* state: 0=pending, 1=active, 2=done */
-	const char *tag = (state == 2) ? "[OK]" : ((state == 1) ? "[>>]" : "[  ]");
-	u32 tag_col = (state == 2) ? COL_GREEN : ((state == 1) ? COL_CYAN : COL_TEXT_DIM);
-	u32 txt_col = (state == 2) ? COL_TEXT_MID : ((state == 1) ? COL_TEXT_HI : COL_TEXT_DIM);
-
-	ui_draw_text(168, y, 2, tag_col, tag);
-	ui_draw_text(244, y, 2, txt_col, text);
+	if (!c || !text)
+		return;
+	if (c->log_count >= WIZ_LOG_MAX)
+	{
+		memmove(&c->logs[0], &c->logs[1], (WIZ_LOG_MAX - 1) * sizeof(wiz_log_line_t));
+		c->log_count = WIZ_LOG_MAX - 1;
+	}
+	wiz_log_line_t *dst = &c->logs[c->log_count++];
+	dst->kind = kind;
+	u32 n = strlen(text);
+	if (n >= sizeof(dst->text))
+		n = sizeof(dst->text) - 1;
+	memcpy(dst->text, text, n);
+	dst->text[n] = '\0';
 }
 
-static int _step_state(emummc_step_t cur, emummc_step_t target)
+static void _update_live_logs(progress_ui_ctx_t *c, const emummc_progress_t *prog)
 {
-	if (cur > target)  return 2;
-	if (cur == target) return 1;
-	return 0;
+	char line[80];
+	char gb_part[20];
+	_format_gb_from_sct(c->cand->size_sct, gb_part);
+
+	if (!c->log_inited)
+	{
+		c->log_inited = true;
+		c->last_step = (emummc_step_t)-1;
+		c->next_gpp_milestone_pct = 20u;
+
+		_log_push(c, LOG_HDR,
+		          prog->is_resized ? ">>> INICIANDO CREACIÓN DE emuMMC (RAW REDIM.)..."
+		                           : ">>> INICIANDO CREACIÓN DE emuMMC (RAW GPP)...");
+
+		s_printf(line, "Comprobando microSD... OK (PART %d lista, %s)",
+		         (int)c->cand->mbr_idx, gb_part);
+		_log_push(c, LOG_INFO, line);
+
+		s_printf(line, "Destino: emuMMC/RAW%d  (LBA 0x%08X)",
+		         (int)c->cand->mbr_idx, c->cand->start_sct + EMUMMC_PROTECTIVE_SECTORS);
+		_log_push(c, LOG_INFO, line);
+	}
+
+	if (prog->step != c->last_step)
+	{
+		/* Mark completion of previous stage when stepping forward */
+		if (c->last_step == EMUMMC_STEP_INIT)
+		{
+			_log_push(c, LOG_OK,
+			          prog->is_resized ? "eMMC verificada y claves BIS derivadas con éxito"
+			                           : "eMMC interna inicializada correctamente");
+		}
+		else if (c->last_step == EMUMMC_STEP_CLEAR_HDR)
+		{
+			_log_push(c, LOG_OK, "Cabecera protectora Hekate (16 MB) limpia");
+		}
+		else if (c->last_step == EMUMMC_STEP_BOOT0)
+		{
+			s_printf(line, "Partición emuMMC/RAW%d BOOT0 escrita (4096 KB)", (int)c->cand->mbr_idx);
+			_log_push(c, LOG_OK, line);
+		}
+		else if (c->last_step == EMUMMC_STEP_BOOT1)
+		{
+			s_printf(line, "Partición emuMMC/RAW%d BOOT1 escrita (4096 KB)", (int)c->cand->mbr_idx);
+			_log_push(c, LOG_OK, line);
+		}
+		else if (c->last_step == EMUMMC_STEP_GPP)
+		{
+			char tot_gb[20];
+			_format_gb_from_mb(prog->total_mb, tot_gb);
+			s_printf(line, "Partición RAW GPP copiada con éxito (%s)", tot_gb);
+			_log_push(c, LOG_OK, line);
+		}
+		else if (c->last_step == EMUMMC_STEP_FORMAT_USER)
+		{
+			_log_push(c, LOG_OK, "Partición USER formateada en FAT32 BIS");
+		}
+		else if (c->last_step == EMUMMC_STEP_WRITE_GPT)
+		{
+			_log_push(c, LOG_OK, "Tablas GPT/MBR de emuMMC actualizadas con éxito");
+		}
+		else if (c->last_step == EMUMMC_STEP_SAVE_CFG)
+		{
+			_log_push(c, LOG_OK, "Archivo emuMMC/emummc.ini creado y configurado");
+		}
+
+		/* Announce new active stage */
+		switch (prog->step)
+		{
+		case EMUMMC_STEP_INIT:
+			_log_push(c, LOG_INFO,
+			          prog->is_resized ? "Analizando GPT y derivando claves BIS..."
+			                           : "Inicializando eMMC interna para copia 1:1...");
+			break;
+		case EMUMMC_STEP_CLEAR_HDR:
+			_log_push(c, LOG_INFO, "Limpiando cabecera de seguridad Hekate (16 MB)...");
+			break;
+		case EMUMMC_STEP_BOOT0:
+			_log_push(c, LOG_INFO, "Leyendo y copiando eMMC BOOT0 (4096 KB)...");
+			break;
+		case EMUMMC_STEP_BOOT1:
+			_log_push(c, LOG_INFO, "Leyendo y copiando eMMC BOOT1 (4096 KB)...");
+			break;
+		case EMUMMC_STEP_GPP:
+			_log_push(c, LOG_INFO,
+			          prog->is_resized ? "Copiando particiones de sistema GPP (hasta USER)..."
+			                           : "Copiando partición RAW GPP (eMMC -> microSD)...");
+			break;
+		case EMUMMC_STEP_FORMAT_USER:
+			_log_push(c, LOG_INFO, "Formateando partición USER (FAT32 BIS)...");
+			break;
+		case EMUMMC_STEP_WRITE_GPT:
+			_log_push(c, LOG_INFO, "Actualizando tablas GPT/MBR y registro 0xE0...");
+			break;
+		case EMUMMC_STEP_SAVE_CFG:
+			s_printf(line, "Creando emuMMC/RAW%d/raw_based y emummc.ini...",
+			         (int)c->cand->mbr_idx);
+			_log_push(c, LOG_INFO, line);
+			break;
+		case EMUMMC_STEP_DONE:
+			_log_push(c, LOG_OK, "emuMMC creada y habilitada (Estado: ON)");
+			break;
+		default:
+			break;
+		}
+
+		c->last_step = prog->step;
+	}
+
+	/* Record milestone entries during long GPP copy so log scrolls naturally */
+	if (prog->step == EMUMMC_STEP_GPP && prog->overall_pct >= c->next_gpp_milestone_pct &&
+	    prog->overall_pct < 95u)
+	{
+		char done_gb[20];
+		_format_gb_from_mb(prog->copied_mb, done_gb);
+		s_printf(line, "Sectores escritos: %s transferidos (%d%%)",
+		         done_gb, (int)prog->overall_pct);
+		_log_push(c, LOG_INFO, line);
+		c->next_gpp_milestone_pct = ((prog->overall_pct / 20u) + 1u) * 20u;
+	}
+}
+
+static const char *_phase_headline(const emummc_progress_t *prog)
+{
+	switch (prog->step)
+	{
+	case EMUMMC_STEP_INIT:
+		return prog->is_resized ? "Analizando GPT y derivando claves BIS..."
+		                        : "Inicializando eMMC interna...";
+	case EMUMMC_STEP_CLEAR_HDR:
+		return "Limpiando cabecera de seguridad (16 MB)...";
+	case EMUMMC_STEP_BOOT0:
+		return "Copiando eMMC BOOT0 a emuMMC (SD Partition)...";
+	case EMUMMC_STEP_BOOT1:
+		return "Copiando eMMC BOOT1 a emuMMC (SD Partition)...";
+	case EMUMMC_STEP_GPP:
+		return prog->is_resized ? "Copiando sistema NAND a emuMMC (SD Partition)..."
+		                        : "Copiando NAND a emuMMC (SD Partition)...";
+	case EMUMMC_STEP_FORMAT_USER:
+		return "Formateando partición USER (FAT32 BIS)...";
+	case EMUMMC_STEP_WRITE_GPT:
+		return "Actualizando tablas GPT y MBR de emuMMC...";
+	case EMUMMC_STEP_SAVE_CFG:
+		return "Guardando raw_based y emummc.ini...";
+	case EMUMMC_STEP_DONE:
+		return "¡emuMMC creada y habilitada con éxito!";
+	default:
+		return prog->detail;
+	}
 }
 
 static bool _progress_cb(const emummc_progress_t *prog, void *vctx)
@@ -660,102 +890,130 @@ static bool _progress_cb(const emummc_progress_t *prog, void *vctx)
 		}
 	}
 
-	ui_draw_backdrop(c->emummc, *c->batt_pct, *c->charging, 226);
-	_draw_panel(100, 68, 1180, 662, COL_CYAN);
+	_update_live_logs(c, prog);
 
-	ui_draw_text_centered(100, 1180, 88, 3, COL_CYAN, "CREANDO EMUMMC...");
+	/* Gently dimmed backdrop so STRATOSNX-CFW, ATMOSPHERE & HEKATE remain visible around modal */
+	ui_draw_backdrop(c->emummc, *c->batt_pct, *c->charging, 122u);
 
-	char gb_str[20];
-	_format_gb_from_sct(c->cand->size_sct, gb_str);
-	char hdr_sub[96];
-	s_printf(hdr_sub, "Destino: emuMMC/RAW%d  |  %s (%s)",
-	         (int)c->cand->mbr_idx,
-	         prog->is_resized ? "Redimensionada" : "FULL Completa",
-	         gb_str);
-	ui_draw_text_centered(100, 1180, 126, 2, COL_TEXT_MID, hdr_sub);
-	ui_fill_rect(144, 154, 1136, 156, COL_BORDER_DIM);
+	/* Centered chamfered cyberpunk modal matching reference proportions */
+	const int mx0 = 326, my0 = 148, mx1 = 954, my1 = 626;
+	ui_draw_cyber_modal(mx0, my0, mx1, my1, 24, COL_CYAN);
 
-	/* Step checklist */
-	int y = 172;
-	_draw_step_row(y, _step_state(prog->step, EMUMMC_STEP_INIT),
-	               prog->is_resized ? "Preparar eMMC y derivar claves BIS"
-	                                : "Inicializar eMMC interna");
-	y += 32;
-	_draw_step_row(y, _step_state(prog->step, EMUMMC_STEP_CLEAR_HDR),
-	               "Limpiar cabecera de seguridad (16 MB)");
-	y += 32;
-	_draw_step_row(y, _step_state(prog->step, EMUMMC_STEP_BOOT0),
-	               "Copiar particion BOOT0 (4 MB)");
-	y += 32;
-	_draw_step_row(y, _step_state(prog->step, EMUMMC_STEP_BOOT1),
-	               "Copiar particion BOOT1 (4 MB)");
-	y += 32;
-	_draw_step_row(y, _step_state(prog->step, EMUMMC_STEP_GPP),
-	               prog->is_resized ? "Copiar particiones del sistema (GPP hasta USER)"
-	                                : "Copiar GPP completo de la eMMC");
-	y += 32;
-	if (prog->is_resized)
-	{
-		int fmt_st = (prog->step > EMUMMC_STEP_WRITE_GPT) ? 2
-		           : ((prog->step >= EMUMMC_STEP_FORMAT_USER) ? 1 : 0);
-		_draw_step_row(y, fmt_st,
-		               "Formatear USER (FAT32 BIS) y actualizar GPT/MBR");
-		y += 32;
-	}
-	_draw_step_row(y, _step_state(prog->step, EMUMMC_STEP_SAVE_CFG),
-	               "Guardar raw_based y habilitar emuMMC (ON)");
+	/* Glowing neon title + bracketed subtitle */
+	ui_draw_font_glow_centered(mx0, mx1, my0 + 22, UI_FONT_TITLE, COL_TEXT_GLOW, COL_CYAN,
+	                           "CREANDO emuMMC");
+	ui_draw_font_centered(mx0, mx1, my0 + 57, UI_FONT_BODY, COL_TEXT_MID,
+	                      (prog->step >= EMUMMC_STEP_DONE) ? "[ PROCESO COMPLETADO ]"
+	                                                       : "[ PROCESO EN CURSO ]");
 
-	/* Detail message */
-	ui_draw_text_centered(120, 1160, 412, 2, COL_TEXT_HI, prog->detail);
+	/* Progress header row: left "Progreso: XX%", right "XX%" in mint green */
+	const int bx0 = mx0 + 36; /* 362 */
+	const int bx1 = mx1 - 36; /* 918 */
+	char left_pct[24], right_pct[12];
+	s_printf(left_pct,  "Progreso: %d%%", (int)prog->overall_pct);
+	s_printf(right_pct, "%d%%",           (int)prog->overall_pct);
 
-	/* Neon progress bar */
-	int bx0 = 152, by0 = 446, bx1 = 1128, by1 = 494;
-	ui_fill_rect(bx0, by0, bx1, by1, COL_BG_BOX);
-	ui_draw_rect_outline(bx0, by0, bx1, by1, 2, COL_CYAN, 230);
+	ui_draw_font(bx0, my0 + 88, UI_FONT_SUB, COL_TEXT_HI, left_pct);
+	ui_draw_font_right(bx1, my0 + 88, UI_FONT_SUB, COL_MINT, right_pct);
 
-	int inner_w = (bx1 - bx0) - 8;
-	int fill_w  = (int)((inner_w * (int)prog->overall_pct) / 100);
-	if (fill_w > 0)
-	{
-		u32 bar_col = (prog->overall_pct >= 100u) ? COL_GREEN : COL_CYAN;
-		ui_fill_rect(bx0 + 4, by0 + 4, bx0 + 4 + fill_w, by1 - 4, bar_col);
-		/* Subtle top highlight strip */
-		ui_blend_rect(bx0 + 4, by0 + 4, bx0 + 4 + fill_w, by0 + 12, 0xFFFFFFFF, 70);
-	}
+	/* Segmented diagonal-stripe cyan -> mint neon progress bar */
+	ui_draw_neon_progress_bar(bx0, my0 + 116, bx1, my0 + 144,
+	                          prog->overall_pct, COL_CYAN_BAR, COL_MINT);
 
-	char pct_str[16];
-	s_printf(pct_str, "%d%%", (int)prog->overall_pct);
-	ui_draw_text_centered(bx0, bx1, by0 + 16, 2,
-	                      (prog->overall_pct > 52u) ? 0xFF041018 : COL_TEXT_HI, pct_str);
+	/* Status line 1: active phase */
+	ui_draw_font(bx0, my0 + 154, UI_FONT_BODY, COL_TEXT_HI, _phase_headline(prog));
 
-	/* Live throughput & time telemetry */
-	u32 sec_tot = prog->elapsed_ms / 1000u;
-	u32 mins    = sec_tot / 60u;
-	u32 secs    = sec_tot % 60u;
-	u32 mb_s_w  = prog->speed_kbs / 1024u;
-	u32 mb_s_d  = ((prog->speed_kbs % 1024u) * 10u) / 1024u;
-
-	char stats[96];
+	/* Status line 2: General GB progress + real ETA (or elapsed time) */
+	char stats[104];
+	u32 elapsed_s = prog->elapsed_ms / 1000u;
 	if (prog->total_mb > 0)
 	{
-		s_printf(stats, "Progreso: %d / %d MB  |  Vel: %d.%d MB/s  |  Tiempo: %02dm %02ds",
-		         (int)prog->copied_mb, (int)prog->total_mb,
-		         (int)mb_s_w, (int)mb_s_d, (int)mins, (int)secs);
+		char done_gb[20], tot_gb[20];
+		_format_gb_from_mb(prog->copied_mb, done_gb);
+		_format_gb_from_mb(prog->total_mb,  tot_gb);
+
+		if (prog->speed_kbs >= 128u && prog->copied_mb < prog->total_mb && prog->step <= EMUMMC_STEP_GPP)
+		{
+			u32 rem_mb = prog->total_mb - prog->copied_mb;
+			u32 rem_s  = (u32)(((u64)rem_mb * 1024ull) / (u64)prog->speed_kbs);
+			if (rem_s > 5999u) rem_s = 5999u;
+			s_printf(stats, "Progreso general: %s / %s  |  Tiempo restante: ~%02d:%02d",
+			         done_gb, tot_gb, (int)(rem_s / 60u), (int)(rem_s % 60u));
+		}
+		else
+		{
+			s_printf(stats, "Progreso general: %s / %s  |  Tiempo: %02d:%02d",
+			         done_gb, tot_gb, (int)(elapsed_s / 60u), (int)(elapsed_s % 60u));
+		}
 	}
 	else
 	{
-		s_printf(stats, "Tiempo transcurrido: %02dm %02ds", (int)mins, (int)secs);
+		s_printf(stats, "Preparando operación...  |  Tiempo transcurrido: %02d:%02d",
+		         (int)(elapsed_s / 60u), (int)(elapsed_s % 60u));
 	}
-	ui_draw_text_centered(120, 1160, 514, 2, COL_TEXT_MID, stats);
+	ui_draw_font(bx0, my0 + 176, UI_FONT_BODY, COL_TEXT_MID, stats);
 
+	/* Inset dark terminal log box with scrollbar */
+	const int tx0 = bx0;       /* 362 */
+	const int ty0 = my0 + 206; /* 354 */
+	const int tx1 = bx1;       /* 918 */
+	const int ty1 = my1 - 50;  /* 576 */
+	ui_draw_cyber_box(tx0, ty0, tx1, ty1, 6, COL_BG_INSET, 234u, COL_BORDER_BOX, 225u);
+
+	/* Build live footer line while actively copying sectors */
+	char live_line[80];
+	bool has_live_line = (prog->step == EMUMMC_STEP_GPP && prog->total_mb > 0);
+	if (has_live_line)
+	{
+		char done_gb[20];
+		_format_gb_from_mb(prog->copied_mb, done_gb);
+		u32 mb_w = prog->speed_kbs / 1024u;
+		u32 mb_d = ((prog->speed_kbs % 1024u) * 10u) / 1024u;
+		if (prog->speed_kbs > 0)
+			s_printf(live_line, "Procesando sectores NAND... %s (%d%%) - %d.%d MB/s",
+			         done_gb, (int)prog->overall_pct, (int)mb_w, (int)mb_d);
+		else
+			s_printf(live_line, "Procesando sectores NAND... escribiendo (%d%%)...",
+			         (int)prog->overall_pct);
+	}
+
+	u32 total_lines = c->log_count + (has_live_line ? 1u : 0u);
+	u32 start_idx = (total_lines > WIZ_LOG_VISIBLE) ? (total_lines - WIZ_LOG_VISIBLE) : 0u;
+	int row_y = ty0 + 10;
+	for (u32 idx = start_idx; idx < total_lines; idx++)
+	{
+		if (idx < c->log_count)
+			_draw_console_line(tx0 + 12, row_y, c->logs[idx].kind, c->logs[idx].text);
+		else
+			_draw_console_line(tx0 + 12, row_y, LOG_INFO, live_line);
+		row_y += 17;
+	}
+
+	/* Right-side sleek scrollbar track + thumb */
+	const int sbx0 = tx1 - 10, sbx1 = tx1 - 6;
+	const int sby0 = ty0 + 10, sby1 = ty1 - 10;
+	int track_h = sby1 - sby0;
+	ui_blend_rect(sbx0, sby0, sbx1, sby1, 0xFF122436, 220u);
+	int thumb_h = (total_lines <= WIZ_LOG_VISIBLE)
+	              ? track_h
+	              : (int)((track_h * WIZ_LOG_VISIBLE) / (int)total_lines);
+	if (thumb_h < 24) thumb_h = 24;
+	ui_blend_rect(sbx0, sby1 - thumb_h, sbx1, sby1, 0xFF427A9E, 235u);
+
+	/* Modal bottom warning footer matching reference artwork */
+	ui_draw_font_centered(mx0, mx1, my1 - 34, UI_FONT_BODY, COL_TEXT_MID,
+	                      "Por favor, no apagues la consola ni retires la tarjeta SD.");
+
+	/* Safe cancel control cleanly placed below the modal frame */
 	if (can_cancel)
 	{
-		_draw_button(&c->cancel_btn, "CANCELAR (o VOL+ y VOL-)", COL_RED,
-		             cancel_req, cancel_req, false);
+		ui_draw_cyber_button(&c->cancel_btn, "CANCELAR  (VOL+ y VOL-)", COL_RED,
+		                     cancel_req, cancel_req, false);
 	}
 	else
 	{
-		ui_draw_text_centered(120, 1160, 586, 2, COL_AMBER,
+		ui_draw_cyber_box(420, 646, 860, 684, 8, COL_BG_INSET, 220u, COL_AMBER, 195u);
+		ui_draw_font_centered(420, 860, 655, UI_FONT_BODY, COL_AMBER,
 		                      "Finalizando escritura de tablas... No apagues la consola.");
 	}
 
@@ -778,58 +1036,67 @@ static void _render_result(int focused, int pressed, int batt_pct, bool charging
 	result_ctx_t *c = (result_ctx_t *)vctx;
 	const emummc_create_result_t *r = c->res;
 
-	u32 accent = r->ok ? COL_GREEN : (r->cancelled ? COL_AMBER : COL_RED);
+	u32 accent = r->ok ? COL_MINT : (r->cancelled ? COL_AMBER : COL_RED);
 
-	ui_draw_backdrop(c->emummc, batt_pct, charging, 220);
-	_draw_panel(140, 110, 1140, 616, accent);
+	ui_draw_backdrop(c->emummc, batt_pct, charging, 132u);
+	ui_draw_cyber_modal(280, 142, 1000, 622, 24, accent);
 
 	if (r->ok)
 	{
-		ui_draw_text_centered(140, 1140, 138, 3, COL_GREEN, "EMUMMC CREADA Y HABILITADA!");
-		ui_fill_rect(210, 178, 1070, 180, COL_BORDER_DIM);
+		ui_draw_font_glow_centered(280, 1000, 166, UI_FONT_TITLE, COL_TEXT_GLOW, COL_MINT,
+		                           "emuMMC CREADA");
+		ui_draw_font_centered(280, 1000, 202, UI_FONT_BODY, COL_MINT,
+		                      "[ PROCESO COMPLETADO ]");
 
-		ui_fill_rect(200, 206, 1080, 424, COL_BG_BOX);
-		ui_draw_rect_outline(200, 206, 1080, 424, 2, COL_GREEN, 180);
+		ui_draw_cyber_box(324, 240, 956, 456, 8, COL_BG_INSET, 234u, COL_MINT, 195u);
+		ui_blend_rect(326, 250, 330, 446, COL_MINT, 225u);
 
 		char l1[96], l2[96], l3[96], gb_str[20];
 		_format_gb_from_mb(r->emummc_mb, gb_str);
-		s_printf(l1, "Ruta: %s   |   Sector: 0x%08X", r->path, r->sector_start);
+		s_printf(l1, "Ruta: %s   |   Sector LBA: 0x%08X", r->path, r->sector_start);
 		s_printf(l2, "Modo: %s (%s)   |   Estado: ON",
 		         r->is_resized ? "Redimensionada" : "FULL Completa", gb_str);
-		s_printf(l3, "Tiempo total: %02dm %02ds",
+		s_printf(l3, "Tiempo total transcurrido: %02d:%02d",
 		         (int)(r->elapsed_s / 60u), (int)(r->elapsed_s % 60u));
 
-		ui_draw_text_centered(200, 1080, 232, 2, COL_TEXT_HI,  l1);
-		ui_draw_text_centered(200, 1080, 268, 2, COL_CYAN,     l2);
-		ui_draw_text_centered(200, 1080, 304, 2, COL_TEXT_MID, l3);
-		ui_draw_text_centered(200, 1080, 362, 2, COL_GREEN,
-		                      "Lista para usar! Inicia Atmosphere para entrar en emuMMC.");
+		int lx = 346;
+		_draw_console_line(lx, 258, LOG_HDR,  ">>> RESUMEN DE emuMMC HABILITADA");
+		_draw_console_line(lx, 290, LOG_OK,   l1);
+		_draw_console_line(lx, 318, LOG_OK,   l2);
+		_draw_console_line(lx, 346, LOG_INFO, l3);
+		_draw_console_line(lx, 384, LOG_OK,   "¡Lista para usar! Inicia Atmosphere para entrar en emuMMC.");
+		_draw_console_line(lx, 412, LOG_INFO, "Tu sysMMC original y los archivos de StratosNX están intactos.");
 
-		_draw_button(&c->ok_btn, "CONTINUAR AL MENU", COL_GREEN,
-		             focused == 0, pressed == 0, false);
+		ui_draw_cyber_button(&c->ok_btn, "CONTINUAR AL MENÚ", COL_MINT,
+		                     focused == 0, pressed == 0, false);
 	}
 	else
 	{
-		ui_draw_text_centered(140, 1140, 138, 3, accent,
-		                      r->cancelled ? "CREACION CANCELADA" : "ERROR AL CREAR EMUMMC");
-		ui_fill_rect(210, 178, 1070, 180, COL_BORDER_DIM);
+		ui_draw_font_glow_centered(280, 1000, 166, UI_FONT_TITLE, COL_TEXT_GLOW, accent,
+		                           r->cancelled ? "CREACIÓN CANCELADA" : "ERROR AL CREAR");
+		ui_draw_font_centered(280, 1000, 202, UI_FONT_BODY, accent,
+		                      r->cancelled ? "[ OPERACIÓN CANCELADA ]" : "[ OPERACIÓN INTERRUMPIDA ]");
 
-		ui_fill_rect(200, 214, 1080, 412, COL_BG_BOX);
-		ui_draw_rect_outline(200, 214, 1080, 412, 2, accent, 190);
+		ui_draw_cyber_box(324, 240, 956, 456, 8, COL_BG_INSET, 234u, accent, 200u);
+		ui_blend_rect(326, 250, 330, 446, accent, 225u);
 
-		ui_draw_text_centered(200, 1080, 254, 2, COL_TEXT_HI,
-		                      r->err_msg[0] ? r->err_msg : "No se pudo completar la operacion.");
-		ui_draw_text_centered(200, 1080, 316, 2, COL_TEXT_MID,
-		                      "Tu particion de StratosNX y tu sysMMC siguen intactas.");
-		ui_draw_text_centered(200, 1080, 352, 2, COL_TEXT_DIM,
-		                      "Puedes volver a intentarlo desde el boton emuMMC.");
+		int lx = 346;
+		_draw_console_line(lx, 260, LOG_HDR,
+		                   r->cancelled ? ">>> CREACIÓN DETENIDA POR EL USUARIO"
+		                                : ">>> DIAGNÓSTICO DE ERROR");
+		_draw_console_line(lx, 300, r->cancelled ? LOG_WARN : LOG_ERR,
+		                   r->err_msg[0] ? r->err_msg : "No se pudo completar la operación.");
+		_draw_console_line(lx, 342, LOG_OK,
+		                   "Tu partición de StratosNX y tu sysMMC siguen intactas.");
+		_draw_console_line(lx, 374, LOG_INFO,
+		                   "Puedes volver a intentarlo en cualquier momento desde emuMMC.");
 
-		_draw_button(&c->ok_btn, "VOLVER AL MENU", accent,
-		             focused == 0, pressed == 0, false);
+		ui_draw_cyber_button(&c->ok_btn, "VOLVER AL MENÚ", accent,
+		                     focused == 0, pressed == 0, false);
 	}
 
-	ui_draw_text_centered(140, 1140, 572, 2, COL_TEXT_DIM,
-	                      "Toca el boton o pulsa POWER para continuar");
+	ui_draw_font_centered(280, 1000, 584, UI_FONT_BODY, COL_TEXT_DIM,
+	                      "Toca el botón o pulsa POWER para continuar");
 	ui_present();
 }
 
@@ -840,7 +1107,7 @@ static void _screen_result(const stratos_emummc_state_t *emummc,
 	result_ctx_t ctx;
 	ctx.emummc = emummc;
 	ctx.res    = res;
-	ctx.ok_btn = (ui_rect_t){ 400, 468, 880, 542 };
+	ctx.ok_btn = (ui_rect_t){ 440, 492, 840, 552 };
 
 	static const bool en[1] = { true };
 	_run_modal_loop(&ctx.ok_btn, en, 1, 0, touch_ok, batt_pct, charging,
@@ -861,10 +1128,16 @@ bool emummc_wizard_run(stratos_emummc_state_t *emummc,
 	emummc_scan_result_t scan;
 	while (true)
 	{
-		ui_draw_backdrop(emummc, *batt_pct, *charging, 222);
-		_draw_panel(260, 260, 1020, 460, COL_CYAN);
-		ui_draw_text_centered(260, 1020, 316, 2, COL_CYAN, "Escaneando particiones de la microSD...");
-		ui_draw_text_centered(260, 1020, 358, 2, COL_TEXT_MID, "Comprobando tabla MBR, eMMC y espacio libre");
+		ui_draw_backdrop(emummc, *batt_pct, *charging, 132u);
+		ui_draw_cyber_modal(326, 224, 954, 496, 24, COL_CYAN);
+		ui_draw_font_glow_centered(326, 954, 250, UI_FONT_TITLE, COL_TEXT_GLOW, COL_CYAN,
+		                           "ESCANEANDO microSD");
+		ui_draw_font_centered(326, 954, 286, UI_FONT_BODY, COL_TEXT_MID,
+		                      "[ ANALIZANDO PARTICIONES ]");
+		ui_draw_neon_progress_bar(368, 326, 912, 352, 42u, COL_CYAN_BAR, COL_MINT);
+		ui_draw_cyber_box(368, 376, 912, 456, 6, COL_BG_INSET, 232u, COL_BORDER_BOX, 210u);
+		_draw_console_line(384, 392, LOG_INFO, "Comprobando tabla MBR y particiones de la microSD...");
+		_draw_console_line(384, 418, LOG_INFO, "Verificando capacidad de eMMC interna y espacio libre...");
 		ui_present();
 
 		if (!emummc_scan_partitions(&scan))
@@ -892,18 +1165,26 @@ bool emummc_wizard_run(stratos_emummc_state_t *emummc,
 		/* Step 3: Run Hekate RAW emuMMC creation with live progress & cancel support. */
 		_drain_inputs(touch_ok);
 
-		progress_ui_ctx_t pctx;
-		memset(&pctx, 0, sizeof(pctx));
-		pctx.emummc       = emummc;
-		pctx.cand         = chosen;
-		pctx.touch_ok     = touch_ok;
-		pctx.batt_pct     = batt_pct;
-		pctx.charging     = charging;
-		pctx.last_batt_ms = get_tmr_ms();
-		pctx.cancel_btn   = (ui_rect_t){ 390, 568, 890, 624 };
+		progress_ui_ctx_t *pctx = (progress_ui_ctx_t *)zalloc(sizeof(progress_ui_ctx_t));
+		if (!pctx)
+		{
+			emummc_create_result_t err_res;
+			memset(&err_res, 0, sizeof(err_res));
+			strcpy(err_res.err_msg, "Sin memoria para iniciar la creacion.");
+			_screen_result(emummc, &err_res, touch_ok, batt_pct, charging);
+			return false;
+		}
+		pctx->emummc       = emummc;
+		pctx->cand         = chosen;
+		pctx->touch_ok     = touch_ok;
+		pctx->batt_pct     = batt_pct;
+		pctx->charging     = charging;
+		pctx->last_batt_ms = get_tmr_ms();
+		pctx->cancel_btn   = (ui_rect_t){ 466, 642, 814, 686 };
 
 		emummc_create_result_t res;
-		bool created = emummc_create_raw(chosen, _progress_cb, &pctx, &res);
+		bool created = emummc_create_raw(chosen, _progress_cb, pctx, &res);
+		free(pctx);
 
 		if (created)
 			emummc_cfg_load(emummc);
