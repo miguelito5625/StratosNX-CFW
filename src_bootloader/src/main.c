@@ -14,6 +14,7 @@
 #include "dp_dock.h"
 #include "emummc_cfg.h"
 #include "emummc_wizard.h"
+#include "stage2_loader.h"
 #include "ui.h"
 
 /* Bootloader metadata sections expected by link.ld */
@@ -195,9 +196,6 @@ void ipl_main(void)
 	(void)i2c_recv_byte(I2C_5, MAX77620_RTC_I2C_ADDR, MAX77620_RTC_RTCINT_REG);
 	max77620_rtc_stop_alarm();
 
-	/* Initialize display panel early. */
-	display_init();
-
 	/* Boost BPMP clock for snappy SD reads and UI rendering. */
 	bool is_mariko = (hw_get_chip_id() == GP_HIDREV_MAJOR_T210B01);
 	bpmp_clk_rate_set(is_mariko ? BPMP_CLK_DEFAULT_BOOST : BPMP_CLK_LOWER_BOOST);
@@ -214,6 +212,16 @@ void ipl_main(void)
 		char dummy[32];
 		boot_action_hekate(dummy, sizeof(dummy));
 	}
+
+	/*
+	 * Two-stage DRAM architecture: try loading StratosNX/bootmenu.bin at 0x81000000.
+	 * If missing, invalid CRC32, or VOL+ (Safe Mode) is held, seamlessly fall back
+	 * to the built-in Stage 1 Boot Menu below.
+	 */
+	(void)stage2_try_launch(sd_ok, is_mariko, ipl_ver.version);
+
+	/* Fallback Stage 1 Boot Menu: initialize display panel now. */
+	display_init();
 
 	/* Initialize backlight PWM (starts at 0 until first frame is ready). */
 	display_backlight_pwm_init();

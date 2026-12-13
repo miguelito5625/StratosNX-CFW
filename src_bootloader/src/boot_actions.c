@@ -18,6 +18,10 @@
 #include "dock_log.h"
 #include "dock_pd.h"
 #include "dp_dock.h"
+#ifdef STRATOS_STAGE2
+#include <soc/irq.h>
+#include "bt/bt_manager.h"
+#endif
 
 #define EXT_PAYLOAD_DRAM_ADDR 0xC0000000u
 #define RCM_PAYLOAD_IRAM_ADDR 0x40010000u
@@ -45,6 +49,15 @@ void boot_actions_set_hw_flags(bool vic_ready, bool touch_ready)
 
 static void _teardown_extra_hw(void)
 {
+#ifdef STRATOS_STAGE2
+	/*
+	 * Cleanly sleep paired controllers, send HCI_Disconnect, free IRQ_UARTD,
+	 * and cold-reset BCM4356 (BT_RST LOW) BEFORE handing off to Horizon OS.
+	 */
+	stratos_bt_shutdown();
+	irq_end();
+#endif
+
 	/* Cleanly shut down Dock HDMI (SOR1/DISPLAY_B/LDO8) and BM92T36 Alt-Mode first. */
 	dock_log_end();
 	dp_dock_disable();

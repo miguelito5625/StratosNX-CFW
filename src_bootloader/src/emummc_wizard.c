@@ -16,6 +16,10 @@
 #include "emummc_create.h"
 #include "emummc_wizard.h"
 #include "ui.h"
+#ifdef STRATOS_STAGE2
+#include "boot_input.h"
+#include "bt/bt_manager.h"
+#endif
 
 /* Cyberpunk neon palette matching StratosNX-CFW Boot Menu & reference artwork */
 #define COL_BG_INSET    0xFF07111C
@@ -136,6 +140,10 @@ static void _drain_inputs(bool touch_ok)
 		bool busy = (btn_read() != 0);
 		if (touch_ok && touch_poll(&tev) == 0 && tev.touch)
 			busy = true;
+#ifdef STRATOS_STAGE2
+		if (stratos_bt_poll() != 0)
+			busy = true;
+#endif
 		if (!busy)
 			break;
 		msleep(16);
@@ -174,6 +182,10 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 	u32  last_batt_ms = get_tmr_ms();
 	touch_event_t tev;
 	memset(&tev, 0, sizeof(tev));
+#ifdef STRATOS_STAGE2
+	boot_input_state_t bt_in;
+	boot_input_reset(&bt_in, stratos_bt_poll(), get_tmr_ms());
+#endif
 
 	render_fn(focused, pressed, *batt_pct, *charging, ctx);
 
@@ -181,6 +193,36 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 	{
 		u32  now   = get_tmr_ms();
 		bool dirty = false;
+
+#ifdef STRATOS_STAGE2
+		{
+			uint32_t bt_mask = stratos_bt_poll();
+			boot_input_events_t btev;
+			boot_input_update(&bt_in, bt_mask, now, &btev);
+			if (stratos_bt_consume_status_changed())
+				dirty = true;
+			if (btev.nav_pulse && count > 0)
+			{
+				int nf = boot_nav_move_modal(focused, enabled, count, btev.nav_pulse);
+				if (nf != focused)
+				{
+					focused = nf;
+					dirty = true;
+				}
+			}
+			if (btev.confirm_pressed && focused >= 0 && enabled[focused])
+				return focused;
+			if (btev.back_pressed && count > 0)
+			{
+				/* Last enabled control in every wizard screen is Cancel / Back / OK */
+				for (int i = count - 1; i >= 0; i--)
+				{
+					if (enabled[i])
+						return i;
+				}
+			}
+		}
+#endif
 
 		if (touch_ok && touch_poll(&tev) == 0)
 		{

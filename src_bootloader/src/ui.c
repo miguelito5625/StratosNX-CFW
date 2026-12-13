@@ -12,6 +12,9 @@
 #include <storage/sd.h>
 
 #include "ui.h"
+#ifdef STRATOS_STAGE2
+#include "bt/bt_manager.h"
+#endif
 
 /* Exact UI asset paths on microSD */
 #define UI_BG_PATH         "StratosNX/ui/bg.bmp"
@@ -722,6 +725,26 @@ void ui_render(const stratos_emummc_state_t *emummc,
 
 	/* Live hardware battery gauge inside top-right icon */
 	_draw_live_battery(batt_pct, charging);
+
+#ifdef STRATOS_STAGE2
+	{
+		char bt_lbl[24];
+		stratos_bt_get_hud_label(bt_lbl, sizeof(bt_lbl));
+		if (bt_lbl[0])
+		{
+			bt_mgr_state_t bst = stratos_bt_get_state();
+			u32 accent = 0xFF38EEFF;
+			if (bst == BT_MGR_CONNECTED)       accent = 0xFF34FF6B;
+			else if (bst == BT_MGR_NO_DB || bst == BT_MGR_NO_HOST_ADDR) accent = 0xFFFFBE3B;
+			else if (bst == BT_MGR_HW_FAILED)  accent = 0xFFFF4D58;
+
+			_blend_rect(1042, 10, 1188, 38, 0xFF060E1A, 210u);
+			_draw_rect_outline(1042, 10, 1188, 38, 1, accent, 220u);
+			_fill_rect(1048, 20, 1056, 28, accent);
+			_draw_text(1062, 20, 1, 0xFFEAF7FF, bt_lbl);
+		}
+	}
+#endif
 
 	/* Interactive focus / press highlight */
 	if (pressed != UI_ITEM_NONE)

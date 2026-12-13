@@ -19,6 +19,10 @@ src_fast_mod_manager/build/*
 src_fast_mod_manager/submodules/*
 src_portvault/build/*
 src_switchsweep/build/*
+src_bootloader/build_s2/
+src_bootloader/build_test/
+src_bt_prep/build/
+*.hcd
 
 # Artefactos de compilacion de repoatmosphere (el codigo fuente si se versiona)
 repoatmosphere/**/out/
