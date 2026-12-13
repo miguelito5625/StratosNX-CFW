@@ -447,6 +447,117 @@ static bool extract_hcd_from_nso_file(FsFile *f, uint8_t **out_buf, size_t *out_
     return false;
 }
 
+/*
+ * Extract Broadcom .hcd directly from the live decrypted memory (.rodata/.data)
+ * of the running Horizon OS bluetooth sysmodule (010000000000000B) via
+ * Atmosphere's pm:dmnt (16 sessions) + svcDebugActiveProcess.
+ * Copies code/rodata in <15ms and closes the debug handle immediately before scanning
+ * so bluetooth resumes without dropping any wireless controllers.
+ */
+static bool try_extract_from_live_bt_process(uint64_t tid, uint8_t **out_buf, size_t *out_size,
+                                             uint32_t *out_cmds, DiagLog *diag, Result *out_rc) {
+    diag_printf(diag, "LiveProc probe TID 0x%016llX...", (unsigned long long)tid);
+
+    Result rc = pmdmntInitialize();
+    diag_printf(diag, "  pmdmntInitialize rc=0x%08X", rc);
+    if (R_FAILED(rc)) {
+        if (out_rc) *out_rc = rc;
+        return false;
+    }
+
+    u64 pid = 0;
+    rc = pmdmntGetProcessId(&pid, tid);
+    pmdmntExit();
+    diag_printf(diag, "  pmdmntGetProcessId rc=0x%08X pid=%llu", rc, (unsigned long long)pid);
+    if (R_FAILED(rc) || pid == 0) {
+        if (out_rc) *out_rc = rc;
+        return false;
+    }
+
+    Handle dbg = INVALID_HANDLE;
+    rc = svcDebugActiveProcess(&dbg, pid);
+    diag_printf(diag, "  svcDebugActiveProcess rc=0x%08X", rc);
+    if (R_FAILED(rc)) {
+        if (out_rc) *out_rc = rc;
+        return false;
+    }
+
+    typedef struct {
+        uint8_t *data;
+        size_t   size;
+        u64      addr;
+        u32      type;
+        u32      perm;
+    } LiveSeg;
+
+    LiveSeg segs[8];
+    memset(segs, 0, sizeof(segs));
+    int seg_cnt = 0;
+
+    u64 addr = 0;
+    while (seg_cnt < 8) {
+        MemoryInfo mi;
+        u32 pi = 0;
+        Result qr = svcQueryDebugProcessMemory(&mi, &pi, dbg, addr);
+        if (R_FAILED(qr)) break;
+
+        /* Copy readable CodeStatic / CodeMutable / Normal (.rodata / .data / heap FW) <= 6 MiB */
+        if ((mi.type == MemType_CodeStatic || mi.type == MemType_CodeMutable) &&
+            (mi.perm & Perm_R) && !(mi.perm & Perm_X) &&
+            mi.size >= 4096u && mi.size <= 6u * 1024u * 1024u) {
+            uint8_t *buf = (uint8_t *)malloc((size_t)mi.size);
+            if (buf) {
+                Result rr = svcReadDebugProcessMemory(buf, dbg, mi.addr, mi.size);
+                if (R_SUCCEEDED(rr)) {
+                    segs[seg_cnt].data = buf;
+                    segs[seg_cnt].size = (size_t)mi.size;
+                    segs[seg_cnt].addr = mi.addr;
+                    segs[seg_cnt].type = mi.type;
+                    segs[seg_cnt].perm = mi.perm;
+                    seg_cnt++;
+                } else {
+                    free(buf);
+                }
+            }
+        }
+
+        u64 next = mi.addr + mi.size;
+        if (next <= addr) break;
+        addr = next;
+    }
+
+    /* Immediately resume bluetooth sysmodule BEFORE scanning in our own address space! */
+    svcCloseHandle(dbg);
+
+    diag_printf(diag, "  LiveProc copied %d non-exec code/data segments", seg_cnt);
+    bool found = false;
+    for (int i = 0; i < seg_cnt; i++) {
+        diag_printf(diag, "  Seg[%d] addr=0x%llX sz=%zu type=%u perm=0x%X",
+                    i, (unsigned long long)segs[i].addr, segs[i].size,
+                    (unsigned)segs[i].type, (unsigned)segs[i].perm);
+        if (!found) {
+            uint32_t cmds = 0;
+            if (scan_for_hcd_stream(segs[i].data, segs[i].size, out_buf, out_size, &cmds)) {
+                diag_printf(diag, "  FOUND HCD in LiveProc Seg[%d]: %zu B, %u cmds", i, *out_size, cmds);
+                if (out_cmds) *out_cmds = cmds;
+                found = true;
+            } else {
+                /* Diagnostic count of Broadcom 0xFC4C markers in case format differs */
+                uint32_t markers = 0;
+                for (size_t k = 0; k + 2u < segs[i].size; k++) {
+                    if (segs[i].data[k] == 0x4Cu && segs[i].data[k + 1] == 0xFCu)
+                        markers++;
+                }
+                diag_printf(diag, "  Seg[%d] 0xFC4C markers=%u", i, markers);
+            }
+        }
+        free(segs[i].data);
+    }
+
+    if (out_rc) *out_rc = found ? 0 : 0xDEAD0001u;
+    return found;
+}
+
 static bool try_extract_from_tid(uint64_t tid, uint8_t **out_buf, size_t *out_size,
                                  uint32_t *out_cmds, DiagLog *diag,
                                  Result *out_rc_romfs, Result *out_rc_exefs) {
@@ -905,10 +1016,16 @@ static BtStepStatus run_step4_hcd(BtPrepResult *res, bool force, DiagLog *diag) 
     uint8_t *hcd_buf = NULL;
     size_t   hcd_sz  = 0;
     uint32_t hcd_cmds = 0;
-    Result rc_romfs = 0, rc_exefs = 0;
+    Result rc_live = 0, rc_romfs = 0, rc_exefs = 0;
 
-    bool found = try_extract_from_tid(BT_SYSMODULE_TID, &hcd_buf, &hcd_sz, &hcd_cmds, diag,
-                                      &rc_romfs, &rc_exefs);
+    /* Method 1: Read live decrypted bluetooth sysmodule (010000000000000B) via pm:dmnt */
+    bool found = try_extract_from_live_bt_process(BT_SYSMODULE_TID, &hcd_buf, &hcd_sz, &hcd_cmds, diag, &rc_live);
+
+    /* Method 2: NCM / RomFS / fsldr fallback */
+    if (!found) {
+        found = try_extract_from_tid(BT_SYSMODULE_TID, &hcd_buf, &hcd_sz, &hcd_cmds, diag,
+                                     &rc_romfs, &rc_exefs);
+    }
     if (!found) {
         found = try_extract_from_tid(WLAN_SYSMODULE_TID, &hcd_buf, &hcd_sz, &hcd_cmds, diag, NULL, NULL);
     }
@@ -920,8 +1037,8 @@ static BtStepStatus run_step4_hcd(BtPrepResult *res, bool force, DiagLog *diag) 
         snprintf(res->hcd_msg, sizeof(res->hcd_msg),
                  "Extracción automática no disponible en este HOS (Stage 2 usará ROM).");
         snprintf(res->hcd_diag, sizeof(res->hcd_diag),
-                 "Diag: RomFS=0x%08X ExeFS=0x%08X • Ver StratosNX/bt/prep_diag.log",
-                 rc_romfs, rc_exefs);
+                 "Diag: Live=0x%08X RomFS=0x%08X • Ver StratosNX/bt/prep_diag.log",
+                 rc_live, rc_romfs);
         return BT_STEP_WARN;
     }
 

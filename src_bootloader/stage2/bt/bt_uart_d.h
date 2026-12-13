@@ -22,8 +22,12 @@ const bt_transport_ops_t *bt_uart_d_get_ops(void);
 void                     *bt_uart_d_get_ctx(void);
 
 /* Telemetry counters for diagnostics. */
-u32 bt_uart_d_get_rx_overruns(void);
-u32 bt_uart_d_get_irq_count(void);
+u32  bt_uart_d_get_rx_overruns(void);
+u32  bt_uart_d_get_irq_count(void);
+u32  bt_uart_d_get_rx_total(void);
 bool bt_uart_d_is_powered(void);
+
+/* Stage 2 dedicated BT boot diagnostic logger (sdmc:/StratosNX/bt/bt_boot.log). */
+void bt_boot_log_line(const char *msg);
 
 #endif /* _STRATOS_BT_UART_D_H_ */

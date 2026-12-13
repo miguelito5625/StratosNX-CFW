@@ -182,11 +182,58 @@ void bt_manager_get_hud_label(const bt_manager_t *mgr, char *out, size_t out_sz)
  * Stage 2 Nintendo Switch Platform Glue (loads files from microSD + UART_D)
  * ========================================================================= */
 #include <stdlib.h>
+#include <libs/fatfs/ff.h>
+#include <soc/timer.h>
 #include <storage/sd.h>
+#include <utils/sprintf.h>
 #include "dock_log.h"
 #include "bt_uart_d.h"
 
+#define BT_BOOT_LOG_PATH      "StratosNX/bt/bt_boot.log"
+#define BT_BOOT_LOG_MAX_LINES 96u
+
 static bt_manager_t s_bt_mgr;
+static bool s_bt_log_enabled = false;
+static u32  s_bt_log_lines   = 0;
+
+static void _bt_boot_log_init(bool sd_ok)
+{
+	s_bt_log_enabled = false;
+	s_bt_log_lines   = 0;
+	if (!sd_ok)
+		return;
+
+	f_mkdir("StratosNX");
+	f_mkdir("StratosNX/bt");
+	FIL fp;
+	if (f_open(&fp, BT_BOOT_LOG_PATH, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
+	{
+		const char *hdr = "=== StratosNX Stage 2 Bluetooth Boot Log ===\r\n";
+		UINT bw = 0;
+		f_write(&fp, hdr, (UINT)strlen(hdr), &bw);
+		f_sync(&fp);
+		f_close(&fp);
+		s_bt_log_enabled = true;
+	}
+}
+
+void bt_boot_log_line(const char *msg)
+{
+	if (!s_bt_log_enabled || !msg || s_bt_log_lines >= BT_BOOT_LOG_MAX_LINES)
+		return;
+
+	FIL fp;
+	if (f_open(&fp, BT_BOOT_LOG_PATH, FA_OPEN_APPEND | FA_WRITE) == FR_OK)
+	{
+		char line[240];
+		s_printf(line, "[%06u ms] %s\r\n", get_tmr_ms(), msg);
+		UINT bw = 0;
+		f_write(&fp, line, (UINT)strlen(line), &bw);
+		f_sync(&fp);
+		f_close(&fp);
+		s_bt_log_lines++;
+	}
+}
 
 bool stratos_bt_init(bool sd_ok)
 {
@@ -196,12 +243,17 @@ bool stratos_bt_init(bool sd_ok)
 		return false;
 	}
 
+	_bt_boot_log_init(sd_ok);
+
 	u32 db_sz = 0, hi_sz = 0, hcd_sz = 0;
 	u8 *db_buf  = (u8 *)sd_file_read(BT_SD_DB_PATH, &db_sz);
 	u8 *hi_buf  = (u8 *)sd_file_read(BT_SD_HOST_INFO_PATH, &hi_sz);
 	u8 *hcd_buf = (u8 *)sd_file_read(BT_SD_HCD_PATH, &hcd_sz);
 
-	dock_log_printf("BT_INIT: db=%u B host_info=%u B hcd=%u B", db_sz, hi_sz, hcd_sz);
+	char lbuf[160];
+	s_printf(lbuf, "BT_INIT: db=%u B host_info=%u B hcd=%u B", db_sz, hi_sz, hcd_sz);
+	bt_boot_log_line(lbuf);
+	dock_log_printf("%s", lbuf);
 
 	/*
 	 * Note on boot speed: we intentionally do NOT run BIS/TSEC decryption at boot
@@ -221,11 +273,16 @@ bool stratos_bt_init(bool sd_ok)
 	if (hi_buf)  free(hi_buf);
 	if (hcd_buf) free(hcd_buf);
 
-	dock_log_printf("BT_INIT: ok=%u state=%u paired=%u switch=%u patchram=%u baud=%u",
-	                ok ? 1u : 0u, (u32)s_bt_mgr.state,
-	                s_bt_mgr.db.count, s_bt_mgr.db.switch_count,
-	                s_bt_mgr.bcm.patchram_loaded ? 1u : 0u,
-	                s_bt_mgr.bcm.active_baud);
+	s_printf(lbuf,
+	         "BT_INIT: ok=%u state=%u paired=%u switch=%u patchram=%u baud=%u mfg=0x%04X bd_set=%u",
+	         ok ? 1u : 0u, (u32)s_bt_mgr.state,
+	         (u32)s_bt_mgr.db.count, (u32)s_bt_mgr.db.switch_count,
+	         s_bt_mgr.bcm.patchram_loaded ? 1u : 0u,
+	         (u32)s_bt_mgr.bcm.active_baud,
+	         (u32)s_bt_mgr.bcm.manufacturer,
+	         s_bt_mgr.bcm.bd_addr_set ? 1u : 0u);
+	bt_boot_log_line(lbuf);
+	dock_log_printf("%s", lbuf);
 	return ok;
 }
 

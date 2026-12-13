@@ -261,9 +261,13 @@ bool bt_bcm4356_init(const bt_transport_ops_t *ops, void *ctx,
 	}
 	if (!reset_ok)
 	{
+		if (ops->log)
+			ops->log(ctx, "BT_BCM: HCI_Reset failed after 3 attempts (no response on UART_D)");
 		ops->power_off(ctx);
 		return false;
 	}
+	if (ops->log)
+		ops->log(ctx, "BT_BCM: Initial HCI_Reset OK @ 115200");
 
 	/* 3. Upload Broadcom PatchRAM (.hcd) if supplied */
 	if (hcd && hcd_len > 0)
@@ -306,8 +310,8 @@ bool bt_bcm4356_init(const bt_transport_ops_t *ops, void *ctx,
 		}
 	}
 
-	/* 4. Optional high-speed baudrate upgrade (e.g. 3 Mbaud) */
-	if (target_baud > BT_BCM_INITIAL_BAUD)
+	/* 4. Optional high-speed baudrate upgrade (only after PatchRAM is loaded; ROM stays 115200) */
+	if (local.patchram_loaded && target_baud > BT_BCM_INITIAL_BAUD)
 	{
 		if (_bcm_set_baudrate(ops, ctx, target_baud))
 		{

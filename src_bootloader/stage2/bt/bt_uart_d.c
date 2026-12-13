@@ -4,11 +4,15 @@
  * Pinout & register addresses verified directly against Horizon OS / libstratosphere
  * board tables (icosa / iowa / hoag / aula):
  *   - UART_D (Uart4): MMIO 0x70006300, CLK_U_UARTD, IRQ_UARTD (90)
+ *     GPIO Port I pins 4..7 (PI4..PI7 -> GPIO_MODE_SPIO)
  *     PINMUX_AUX_UART4_TX=0x114, RX=0x118, RTS=0x11C, CTS=0x120
  *   - AP_WAKE_BT    : GPIO_PORT_H Pin 3, PINMUX_AUX 0x1C0 (Output)
  *   - BT_RST        : GPIO_PORT_H Pin 4, PINMUX_AUX 0x1C4 (Output, active high)
  *   - BT_WAKE_AP    : GPIO_PORT_H Pin 5, PINMUX_AUX 0x1C8 (Input)
- *   - CLK_32K_OUT   : MAX77620_REG_CNFG1_32K bit 2 (32K_OUT0_EN), PINMUX_AUX 0x164
+ *   - LPO 32.768kHz : MAX77620_REG_CNFG1_32K (0x03) bit 2 (32K_OUT0_EN) +
+ *                     MAX77620 GPIO4 Alternate Mode (AME_GPIO 0x40 bit 4 = 32KOUT1,
+ *                     REG_GPIO4 0x3A push-pull)
+ *   - 1.8V I/O rail : APBDEV_PMC_PWR_DET (0x48) / PWR_DET_VAL (0xE4) matching HOS boot
  *
  * License: GNU GPLv2
  */
@@ -21,9 +25,11 @@
 #include <soc/i2c.h>
 #include <soc/irq.h>
 #include <soc/pinmux.h>
+#include <soc/pmc.h>
 #include <soc/t210.h>
 #include <soc/timer.h>
 #include <soc/uart.h>
+#include <utils/sprintf.h>
 #include <utils/types.h>
 
 #include "dock_log.h"
@@ -34,9 +40,13 @@
 #define PINMUX_AUX_BT_RST       0x1C4u
 #define PINMUX_AUX_BT_WAKE_AP   0x1C8u
 
+/* Tegra PMC I/O voltage domain bits (matches Atmosphere boot_change_voltage.cpp) */
+#define PMC_PWR_DET_OFF         0x48u
+#define PMC_PWR_DET_VAL_OFF     0xE4u
+#define PMC_VOLT_1V8_MASK       (BIT(13) | BIT(18) | BIT(21) | BIT(23))
+
 #define UART_D_BASE             (UART_BASE + 0x300u)
 #define UART_IER_RHR            BIT(0) /* RX Data Ready + RX Character Timeout IRQ */
-#define UART_IER_RLSI           BIT(2) /* Receiver Line Status IRQ */
 #define UART_FCR_RX_TRIG_8      (2u << 6)
 #define UART_MSR_CTS            BIT(4)
 
@@ -48,12 +58,16 @@ typedef struct _bt_uart_d_state_t
 {
 	bool          powered;
 	bool          irq_registered;
-	bool          clk32k_saved;
+	bool          pmic_saved;
+	bool          cts_detected;
 	u8            orig_clk32k_reg;
+	u8            orig_ame_gpio;
+	u8            orig_gpio4;
 	u32           baud;
 	volatile u32  rx_head;
 	volatile u32  rx_tail;
 	volatile u32  rx_overruns;
+	volatile u32  rx_total;
 	volatile u32  irq_count;
 	u8            rx_ring[BT_UART_RX_RING_SIZE];
 } bt_uart_d_state_t;
@@ -63,6 +77,28 @@ static bt_uart_d_state_t s_uart_d;
 static inline uart_t *_uart_d_regs(void)
 {
 	return (uart_t *)UART_D_BASE;
+}
+
+static void _uart_d_drain_fifo(bt_uart_d_state_t *st)
+{
+	uart_t *u = _uart_d_regs();
+	u32 safety = 0;
+	while ((u->UART_LSR & UART_LSR_RDR) && safety < 256u)
+	{
+		u8 byte = (u8)(u->UART_THR_DLAB & 0xFFu);
+		u32 next_head = (st->rx_head + 1u) & BT_UART_RX_RING_MASK;
+		if (next_head != st->rx_tail)
+		{
+			st->rx_ring[st->rx_head] = byte;
+			st->rx_head = next_head;
+			st->rx_total++;
+		}
+		else
+		{
+			st->rx_overruns++;
+		}
+		safety++;
+	}
 }
 
 static int _uart_d_irq_handler(u32 irq, void *data)
@@ -77,28 +113,11 @@ static int _uart_d_irq_handler(u32 irq, void *data)
 	u32 iir = u->UART_IIR_FCR;
 	(void)iir;
 
-	/* Drain all bytes currently in the 36-byte HW FIFO */
-	u32 safety = 0;
-	while ((u->UART_LSR & UART_LSR_RDR) && safety < 256u)
-	{
-		u8 byte = (u8)(u->UART_THR_DLAB & 0xFFu);
-		u32 next_head = (st->rx_head + 1u) & BT_UART_RX_RING_MASK;
-		if (next_head != st->rx_tail)
-		{
-			st->rx_ring[st->rx_head] = byte;
-			st->rx_head = next_head;
-		}
-		else
-		{
-			st->rx_overruns++;
-		}
-		safety++;
-	}
-
+	_uart_d_drain_fifo(st);
 	return IRQ_HANDLED;
 }
 
-static void _uart_d_configure_regs(u32 baud)
+static void _uart_d_configure_regs(u32 baud, bool enable_auto_cts)
 {
 	uart_t *u = _uart_d_regs();
 
@@ -130,8 +149,8 @@ static void _uart_d_configure_regs(u32 baud)
 	(void)u->UART_SPR;
 	usleep(20);
 
-	/* Enable 4-wire hardware flow control (Auto-RTS + Auto-CTS) */
-	u->UART_MCR = UART_MCR_RTS_EN | UART_MCR_CTS_EN;
+	/* Enable Auto-RTS (and Auto-CTS once peer CTS has been verified) */
+	u->UART_MCR = enable_auto_cts ? (UART_MCR_RTS_EN | UART_MCR_CTS_EN) : UART_MCR_RTS_EN;
 	(void)u->UART_SPR;
 
 	/* Drain any stray startup bytes */
@@ -146,7 +165,6 @@ static void _uart_d_configure_regs(u32 baud)
 	u->UART_IER_DLAB = UART_IER_RHR;
 	(void)u->UART_SPR;
 
-	/* Settle for >= 3 symbol times */
 	usleep(100);
 }
 
@@ -157,73 +175,112 @@ static bool _uart_d_power_on(void *ctx)
 		return true;
 
 	memset((void *)st->rx_ring, 0, sizeof(st->rx_ring));
-	st->rx_head     = 0;
-	st->rx_tail     = 0;
-	st->rx_overruns = 0;
-	st->irq_count   = 0;
-	st->baud        = BAUD_115200;
+	st->rx_head      = 0;
+	st->rx_tail      = 0;
+	st->rx_overruns  = 0;
+	st->rx_total     = 0;
+	st->irq_count    = 0;
+	st->cts_detected = false;
+	st->baud         = BAUD_115200;
 
-	/* 1. Enable 32.768 kHz slow clock output from MAX77620 PMIC (mandatory for BCM4356) */
-	u8 clk32 = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K);
-	st->orig_clk32k_reg = clk32;
-	st->clk32k_saved = true;
-	if (!(clk32 & MAX77620_CNFG1_32K_OUT0_EN))
-	{
-		i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K,
-		              clk32 | MAX77620_CNFG1_32K_OUT0_EN);
-	}
+	/* 1. Ensure Tegra GPIO/AUDIO/SPI/SDMMC3 I/O voltage domains are at 1.8V (matches HOS boot) */
+	u32 pwr_det_before = PMC(PMC_PWR_DET_VAL_OFF);
+	PMC(PMC_PWR_DET_OFF)     |= PMC_VOLT_1V8_MASK;
+	PMC(PMC_PWR_DET_VAL_OFF) &= ~PMC_VOLT_1V8_MASK;
+	usleep(100);
+	u32 pwr_det_after = PMC(PMC_PWR_DET_VAL_OFF);
+
+	/*
+	 * 2. Enable 32.768 kHz slow clock output from MAX77620 PMIC:
+	 *    - CNFG1_32K (0x03): Normal mode + 32K_OUT0_EN (feeds Tegra CLK_32K_IN)
+	 *    - GPIO4 Alternate Mode (AME_GPIO 0x40 bit 4 + REG_GPIO4 0x3A push-pull):
+	 *      outputs 32KOUT1 directly to BCM4356 LPO_IN!
+	 */
+	u8 orig_clk32 = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K);
+	u8 orig_ame   = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_AME_GPIO);
+	u8 orig_gpio4 = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_GPIO4);
+	st->orig_clk32k_reg = orig_clk32;
+	st->orig_ame_gpio   = orig_ame;
+	st->orig_gpio4      = orig_gpio4;
+	st->pmic_saved      = true;
+
+	u8 new_clk32 = (u8)((orig_clk32 & ~MAX77620_CNFG1_PWR_MD_32K_MASK) | MAX77620_CNFG1_32K_OUT0_EN);
+	i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K, new_clk32);
+	i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_AME_GPIO, (u8)(orig_ame | BIT(4)));
+	i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_GPIO4, MAX77620_CNFG_GPIO_DRV_PUSHPULL);
+
 	PINMUX_AUX(PINMUX_AUX_CLK_32K_OUT) = PINMUX_PULL_NONE;
 
-	/* 2. Configure BCM4356 control GPIOs (PH3 AP_WAKE_BT, PH4 BT_RST, PH5 BT_WAKE_AP) */
+	/* 3. Configure BCM4356 control GPIOs (PH3 AP_WAKE_BT, PH4 BT_RST, PH5 BT_WAKE_AP) */
 	PINMUX_AUX(PINMUX_AUX_AP_WAKE_BT) = PINMUX_PULL_NONE;
 	PINMUX_AUX(PINMUX_AUX_BT_RST)     = PINMUX_PULL_NONE;
 	PINMUX_AUX(PINMUX_AUX_BT_WAKE_AP) = PINMUX_INPUT_ENABLE | PINMUX_TRISTATE | PINMUX_PULL_DOWN;
 
-	/* Hold BT_RST low first for a deterministic cold power-on reset */
-	gpio_config(GPIO_PORT_H, GPIO_PIN_3, GPIO_MODE_GPIO);
-	gpio_config(GPIO_PORT_H, GPIO_PIN_4, GPIO_MODE_GPIO);
-	gpio_config(GPIO_PORT_H, GPIO_PIN_5, GPIO_MODE_GPIO);
+	/* Hold BT_RST low for 30 ms while 32.768 kHz LPO clock stabilizes */
+	gpio_config(GPIO_PORT_H, GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5, GPIO_MODE_GPIO);
 	gpio_direction_output(GPIO_PORT_H, GPIO_PIN_4, GPIO_LOW);
 	gpio_direction_output(GPIO_PORT_H, GPIO_PIN_3, GPIO_LOW);
 	gpio_direction_input(GPIO_PORT_H, GPIO_PIN_5);
-	msleep(20);
+	msleep(30);
 
-	/* 3. Configure UART_D pinmux (4-wire TX/RX/RTS/CTS) & clock */
+	/* 4. Route UART4 (PI4..PI7) to SFIO/SPIO, configure pinmux & enable UART_D clock */
+	gpio_config(GPIO_PORT_I, GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_SPIO);
 	PINMUX_AUX(PINMUX_AUX_UARTX_TX(UART_D))  = PINMUX_PULL_NONE;
 	PINMUX_AUX(PINMUX_AUX_UARTX_RX(UART_D))  = PINMUX_INPUT_ENABLE | PINMUX_TRISTATE | PINMUX_PULL_UP;
 	PINMUX_AUX(PINMUX_AUX_UARTX_RTS(UART_D)) = PINMUX_PULL_NONE;
 	PINMUX_AUX(PINMUX_AUX_UARTX_CTS(UART_D)) = PINMUX_INPUT_ENABLE | PINMUX_TRISTATE | PINMUX_PULL_UP;
 	clock_enable_uart(UART_D);
 
-	/* 4. Register IRQ_UARTD (90) before bringing BCM4356 out of reset */
+	/* 5. Register IRQ_UARTD (90) before bringing BCM4356 out of reset */
 	irq_status_t ist = irq_request(IRQ_UARTD, _uart_d_irq_handler, st, IRQ_FLAG_REPLACEABLE);
 	st->irq_registered = (ist == IRQ_ENABLED);
 
-	_uart_d_configure_regs(BAUD_115200);
+	/* Start with Auto-RTS first (Auto-CTS enabled once CTS assertion is confirmed) */
+	_uart_d_configure_regs(BAUD_115200, false);
 
-	/* 5. Bring BCM4356 out of reset: assert AP_WAKE_BT high, then BT_RST high */
+	/* 6. Bring BCM4356 out of reset: assert AP_WAKE_BT high, then BT_RST high */
 	gpio_write(GPIO_PORT_H, GPIO_PIN_3, GPIO_HIGH);
-	msleep(5);
+	msleep(10);
 	gpio_write(GPIO_PORT_H, GPIO_PIN_4, GPIO_HIGH);
 
-	/* Wait for BCM4356 internal ROM boot + CTS assertion (typical 50-120 ms) */
+	/* Wait up to 300 ms for BCM4356 internal ROM boot & CTS assertion (active low -> MSR bit 4 = 1) */
 	u32 t0 = get_tmr_ms();
 	uart_t *u = _uart_d_regs();
-	while (get_tmr_ms() - t0 < 180u)
+	u32 cts_ms = 0;
+	while (get_tmr_ms() - t0 < 300u)
 	{
 		if (u->UART_MSR & UART_MSR_CTS)
 		{
-			msleep(15);
+			st->cts_detected = true;
+			cts_ms = get_tmr_ms() - t0;
+			msleep(20);
 			break;
 		}
 		msleep(5);
 	}
 
+	if (st->cts_detected)
+	{
+		/* Enable full 4-wire hardware flow control (Auto-RTS + Auto-CTS) */
+		u->UART_MCR = UART_MCR_RTS_EN | UART_MCR_CTS_EN;
+		(void)u->UART_SPR;
+	}
+
 	/* Clear any boot glitch bytes */
 	st->rx_tail = st->rx_head;
 	st->powered = true;
-	dock_log_printf("BT_HW: UART_D powered on (irq=%u msr=0x%02X)",
-	                st->irq_registered ? 1u : 0u, (u32)(u->UART_MSR & 0xFFu));
+
+	char lbuf[192];
+	s_printf(lbuf,
+	         "BT_HW: on pwrdet=0x%08X->0x%08X clk32=0x%02X->0x%02X ame=0x%02X->0x%02X g4=0x%02X irq=%u cts=%u(%ums) msr=0x%02X lsr=0x%02X",
+	         pwr_det_before, pwr_det_after,
+	         (u32)orig_clk32, (u32)i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K),
+	         (u32)orig_ame, (u32)i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_AME_GPIO),
+	         (u32)orig_gpio4, st->irq_registered ? 1u : 0u,
+	         st->cts_detected ? 1u : 0u, cts_ms,
+	         (u32)(u->UART_MSR & 0xFFu), (u32)(u->UART_LSR & 0xFFu));
+	bt_boot_log_line(lbuf);
+	dock_log_printf("%s", lbuf);
 	return true;
 }
 
@@ -253,16 +310,22 @@ static void _uart_d_power_off(void *ctx)
 	u->UART_MCR = 0;
 	clock_disable_uart(UART_D);
 
-	/* 4. Restore original PMIC CLK_32K_OUT register if we modified it */
-	if (st->clk32k_saved)
+	/* 4. Restore original PMIC 32kHz / GPIO4 / AME registers */
+	if (st->pmic_saved)
 	{
+		i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_GPIO4, st->orig_gpio4);
+		i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_AME_GPIO, st->orig_ame_gpio);
 		i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CNFG1_32K, st->orig_clk32k_reg);
-		st->clk32k_saved = false;
+		st->pmic_saved = false;
 	}
 
 	st->powered = false;
-	dock_log_printf("BT_HW: BCM4356 cold-reset & UART_D shutdown complete (irqs=%u ovr=%u)",
-	                st->irq_count, st->rx_overruns);
+
+	char lbuf[128];
+	s_printf(lbuf, "BT_HW: off irqs=%u rx_tot=%u ovr=%u",
+	         st->irq_count, st->rx_total, st->rx_overruns);
+	bt_boot_log_line(lbuf);
+	dock_log_printf("%s", lbuf);
 }
 
 static bool _uart_d_set_baud(void *ctx, uint32_t baud)
@@ -271,7 +334,7 @@ static bool _uart_d_set_baud(void *ctx, uint32_t baud)
 	if (!st->powered)
 		return false;
 
-	_uart_d_configure_regs(baud);
+	_uart_d_configure_regs(baud, st->cts_detected);
 	st->baud = baud;
 	return true;
 }
@@ -292,7 +355,7 @@ static bool _uart_d_send(void *ctx, const uint8_t *data, size_t len)
 		u32 t0 = get_tmr_ms();
 		while (!(u->UART_LSR & UART_LSR_THRE))
 		{
-			if (get_tmr_ms() - t0 > 50u)
+			if (get_tmr_ms() - t0 > 60u)
 				return false; /* Never hang if CTS stays deasserted */
 		}
 		u->UART_THR_DLAB = data[i];
@@ -302,7 +365,7 @@ static bool _uart_d_send(void *ctx, const uint8_t *data, size_t len)
 	u32 t0 = get_tmr_ms();
 	while (!(u->UART_LSR & UART_LSR_TMTY))
 	{
-		if (get_tmr_ms() - t0 > 50u)
+		if (get_tmr_ms() - t0 > 60u)
 			break;
 	}
 
@@ -312,9 +375,8 @@ static bool _uart_d_send(void *ctx, const uint8_t *data, size_t len)
 static size_t _uart_d_rx_available(void *ctx)
 {
 	bt_uart_d_state_t *st = (bt_uart_d_state_t *)ctx;
-	/* Also opportunistically poll FIFO in case IRQ wasn't registered */
-	if (st->powered && !st->irq_registered)
-		_uart_d_irq_handler(IRQ_UARTD, st);
+	if (st->powered)
+		_uart_d_drain_fifo(st);
 
 	return (size_t)((st->rx_head - st->rx_tail) & BT_UART_RX_RING_MASK);
 }
@@ -325,8 +387,8 @@ static size_t _uart_d_recv(void *ctx, uint8_t *out, size_t max_len)
 	if (!out || max_len == 0)
 		return 0;
 
-	if (st->powered && !st->irq_registered)
-		_uart_d_irq_handler(IRQ_UARTD, st);
+	if (st->powered)
+		_uart_d_drain_fifo(st);
 
 	size_t n = 0;
 	while (n < max_len && st->rx_tail != st->rx_head)
@@ -369,7 +431,10 @@ static void _uart_d_log(void *ctx, const char *msg)
 {
 	(void)ctx;
 	if (msg)
+	{
+		bt_boot_log_line(msg);
 		dock_log_printf("%s", msg);
+	}
 }
 
 static const bt_transport_ops_t s_uart_d_ops = {
@@ -403,6 +468,11 @@ u32 bt_uart_d_get_rx_overruns(void)
 u32 bt_uart_d_get_irq_count(void)
 {
 	return s_uart_d.irq_count;
+}
+
+u32 bt_uart_d_get_rx_total(void)
+{
+	return s_uart_d.rx_total;
 }
 
 bool bt_uart_d_is_powered(void)
