@@ -33,6 +33,9 @@
 #define HCI_OP_SET_CONN_ENCRYPTION     0x0413u
 #define HCI_OP_IO_CAP_REQ_NEG_REPLY    0x0434u
 
+#define HCI_OP_SWITCH_ROLE             0x080Bu
+#define HCI_OP_WRITE_DEF_LINK_POLICY   0x080Fu
+
 #define HCI_OP_SET_EVENT_MASK          0x0C01u
 #define HCI_OP_WRITE_LOCAL_NAME        0x0C13u
 #define HCI_OP_WRITE_SCAN_ENABLE       0x0C1Au
@@ -52,6 +55,7 @@
 #define HCI_EVT_CMD_COMPLETE           0x0Eu
 #define HCI_EVT_CMD_STATUS             0x0Fu
 #define HCI_EVT_HW_ERROR               0x10u
+#define HCI_EVT_ROLE_CHANGE            0x12u
 #define HCI_EVT_NUM_COMPLETED_PKTS     0x13u
 #define HCI_EVT_PIN_CODE_REQ           0x16u
 #define HCI_EVT_LINK_KEY_REQ           0x17u
@@ -71,6 +75,8 @@ typedef struct _bt_acl_conn_t
 {
 	bool                in_use;
 	bool                host_initiated;
+	bool                is_master;
+	bool                role_switch_tried;
 	uint16_t            handle;
 	uint8_t             addr[6];         /* Canonical MSB-first MAC */
 	bt_ctrl_type_t      ctrl_type;
@@ -87,6 +93,9 @@ typedef struct _bt_acl_conn_t
 /* Upper-layer (L2CAP) callbacks invoked by HCI */
 typedef struct _bt_hci_callbacks_t
 {
+	void (*on_acl_connected)(void *user, int conn_idx, uint16_t handle,
+	                         const uint8_t addr[6], bt_ctrl_type_t ctrl_type,
+	                         bool host_initiated);
 	void (*on_acl_encrypted)(void *user, int conn_idx, uint16_t handle,
 	                         const uint8_t addr[6], bt_ctrl_type_t ctrl_type,
 	                         bool host_initiated);
@@ -123,6 +132,11 @@ typedef struct _bt_hci_t
 
 	/* Active ACL connection slots */
 	bt_acl_conn_t             conns[BT_HCI_MAX_CONNS];
+
+	/* Latest HCI_Role_Change captured prior to HCI_Connection_Complete */
+	bool                      last_role_valid;
+	bool                      last_role_is_master;
+	uint8_t                   last_role_addr[6];
 
 	/* Diagnostics & sync command tracking */
 	uint16_t                  last_cc_op;

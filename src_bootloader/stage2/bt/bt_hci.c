@@ -18,6 +18,7 @@
 #define HCI_ACL_MAX_FRAG         256u /* Safe BR/EDR ACL data chunk size */
 #define HCI_PAGE_TIMEOUT_MS      4000u
 #define HCI_PAGE_INTERVAL_MS     1500u
+#define HCI_HANDSHAKE_TMO_MS     5000u
 
 static uint16_t _le16(const uint8_t *p)
 {
@@ -182,7 +183,14 @@ static void _handle_evt_conn_request(bt_hci_t *hci, const uint8_t *p, uint8_t pl
 
 	if (dev && bt_hci_connected_count(hci) < BT_HCI_MAX_CONNS)
 	{
-		_hci_log_hex_evt(hci, "HCI_CONN_REQ_ACC", canon, (uint16_t)dev->ctrl_type, link_type);
+		/*
+		 * Request Role = 0x00 (Become Master / Central) so our Switch controls
+		 * LMP encryption (HCI_Set_Connection_Encryption), Link Supervision Timeout,
+		 * and multi-controller piconet scheduling (Joy-Con L + R + Pro / GameSir).
+		 * If a stubborn peer rejects role switch with 0x21/0x25, prefer_slave_role flips.
+		 */
+		uint8_t req_role = dev->prefer_slave_role ? 0x01u : 0x00u;
+		_hci_log_hex_evt(hci, "HCI_CONN_REQ_ACC", canon, (uint16_t)dev->ctrl_type, req_role);
 		/* Cancel any in-flight active page to avoid controller contention */
 		if (hci->paging_in_flight && !bt_addr_eq(hci->paging_addr, canon))
 		{
@@ -194,7 +202,7 @@ static void _handle_evt_conn_request(bt_hci_t *hci, const uint8_t *p, uint8_t pl
 
 		uint8_t acc[7];
 		memcpy(acc, p, 6); /* Same LSB-first BD_ADDR */
-		acc[6] = 0x01u;    /* Role = 0x01 (Remain Slave; avoids LMP role-switch failures across Joy-Con/Pro/3rd-party) */
+		acc[6] = req_role;
 		bt_hci_send_cmd(hci, HCI_OP_ACCEPT_CONN_REQ, acc, 7);
 	}
 	else
@@ -205,6 +213,27 @@ static void _handle_evt_conn_request(bt_hci_t *hci, const uint8_t *p, uint8_t pl
 		rej[6] = 0x0Fu; /* Connection Rejected due to Unacceptable BD_ADDR */
 		bt_hci_send_cmd(hci, HCI_OP_REJECT_CONN_REQ, rej, 7);
 	}
+}
+
+static void _handle_evt_role_change(bt_hci_t *hci, const uint8_t *p, uint8_t plen)
+{
+	if (plen < 8u)
+		return;
+
+	uint8_t status   = p[0];
+	uint8_t canon[6];
+	bt_addr_from_hci(p + 1, canon);
+	uint8_t new_role = p[7]; /* 0x00 = Master, 0x01 = Slave */
+
+	_hci_log_hex_evt(hci, "HCI_ROLE_CHG", canon, (uint16_t)status, new_role);
+
+	hci->last_role_valid     = true;
+	memcpy(hci->last_role_addr, canon, 6);
+	hci->last_role_is_master = (status == 0x00u && new_role == 0x00u);
+
+	bt_acl_conn_t *c = _find_conn_by_addr(hci, canon, NULL);
+	if (c && status == 0x00u)
+		c->is_master = (new_role == 0x00u);
 }
 
 static void _handle_evt_conn_complete(bt_hci_t *hci, const uint8_t *p, uint8_t plen)
@@ -230,7 +259,17 @@ static void _handle_evt_conn_complete(bt_hci_t *hci, const uint8_t *p, uint8_t p
 	_hci_log_hex_evt(hci, "HCI_CONN_CMP", canon, handle, status);
 
 	if (status != 0x00u || link_type != 0x01u)
+	{
+		if (status == 0x21u || status == 0x25u)
+		{
+			/* Role Change Not Allowed / Role Switch Failed: flip preference for retry */
+			bt_paired_device_t *fdev = bt_db_find_by_canon_addr(hci->db, canon);
+			if (fdev)
+				fdev->prefer_slave_role = !fdev->prefer_slave_role;
+		}
+		hci->last_role_valid = false;
 		return;
+	}
 
 	bt_paired_device_t *dev = bt_db_find_by_canon_addr(hci->db, canon);
 	if (!dev)
@@ -250,27 +289,37 @@ static void _handle_evt_conn_complete(bt_hci_t *hci, const uint8_t *p, uint8_t p
 		return;
 	}
 
-	c->handle         = handle;
-	c->host_initiated = was_host_page;
-	memcpy(c->addr, canon, 6);
-	c->ctrl_type      = dev->ctrl_type;
-	c->paired_dev     = dev;
-	c->state          = enc_en ? BT_ACL_ENCRYPTED : BT_ACL_CONNECTED;
-	c->state_ts_ms    = hci->ops->get_ms(hci->ops_ctx);
-	c->reasm_expected = 0;
-	c->reasm_have     = 0;
+	bool is_master = was_host_page ? true : !dev->prefer_slave_role;
+	if (!was_host_page && hci->last_role_valid && bt_addr_eq(hci->last_role_addr, canon))
+		is_master = hci->last_role_is_master;
+	hci->last_role_valid = false;
 
-	/* Set 3.2-second link supervision timeout (0x1400 * 0.625ms = 3200ms) for clean disconnect detection */
-	_set_link_supervision_timeout(hci, handle, 0x1400u);
+	c->handle            = handle;
+	c->host_initiated    = was_host_page;
+	c->is_master         = is_master;
+	c->role_switch_tried = false;
+	memcpy(c->addr, canon, 6);
+	c->ctrl_type         = dev->ctrl_type;
+	c->paired_dev        = dev;
+	c->state             = enc_en ? BT_ACL_ENCRYPTED : BT_ACL_CONNECTED;
+	c->state_ts_ms       = hci->ops->get_ms(hci->ops_ctx);
+	c->reasm_expected    = 0;
+	c->reasm_have        = 0;
+
+	/* Arm L2CAP signaling immediately so early INFO_REQ / CONN_REQ are never dropped */
+	if (hci->cb.on_acl_connected)
+		hci->cb.on_acl_connected(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
 
 	if (enc_en)
 	{
+		if (c->is_master)
+			_set_link_supervision_timeout(hci, handle, 0x1400u);
 		if (hci->cb.on_acl_encrypted)
 			hci->cb.on_acl_encrypted(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
 	}
 	else
 	{
-		/* Initiate BR/EDR Link Key Authentication immediately */
+		/* Initiate BR/EDR Link Key Authentication immediately (1 cmd in flight for BCM4356) */
 		uint8_t auth_p[2] = { (uint8_t)(handle & 0xFFu), (uint8_t)((handle >> 8) & 0xFFu) };
 		bt_hci_send_cmd(hci, HCI_OP_AUTH_REQUESTED, auth_p, 2);
 	}
@@ -362,15 +411,23 @@ static void _handle_evt_encryption_change(bt_hci_t *hci, const uint8_t *p, uint8
 	if (!c)
 		return;
 
-	_hci_log_hex_evt(hci, "HCI_ENC_CHG", c->addr, handle, (uint8_t)((status << 4) | (enc_en & 0x0Fu)));
+	_hci_log_hex_evt(hci, "HCI_ENC_CHG", c->addr,
+	                 (uint16_t)((handle & 0x0FFFu) | ((uint16_t)(enc_en & 0x0Fu) << 12)),
+	                 status);
 
 	if (status == 0x00u && enc_en != 0x00u)
 	{
 		bool was_enc = (c->state == BT_ACL_ENCRYPTED);
 		c->state       = BT_ACL_ENCRYPTED;
 		c->state_ts_ms = hci->ops->get_ms(hci->ops_ctx);
-		if (!was_enc && hci->cb.on_acl_encrypted)
-			hci->cb.on_acl_encrypted(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
+		if (!was_enc)
+		{
+			/* Set 3.2-second link supervision timeout (legal when Master) */
+			if (c->is_master)
+				_set_link_supervision_timeout(hci, handle, 0x1400u);
+			if (hci->cb.on_acl_encrypted)
+				hci->cb.on_acl_encrypted(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
+		}
 	}
 	else
 	{
@@ -433,6 +490,10 @@ static void _dispatch_hci_event(bt_hci_t *hci, uint8_t evt_code, const uint8_t *
 		_handle_evt_encryption_change(hci, p, plen);
 		break;
 
+	case HCI_EVT_ROLE_CHANGE:
+		_handle_evt_role_change(hci, p, plen);
+		break;
+
 	case HCI_EVT_PIN_CODE_REQ:
 		/* STRICT SAFETY: never re-pair or overwrite existing HOS pairing! */
 		if (plen >= 6u)
@@ -456,6 +517,8 @@ static void _dispatch_hci_event(bt_hci_t *hci, uint8_t evt_code, const uint8_t *
 		{
 			uint8_t st = p[0];
 			uint16_t op = _le16(p + 2);
+			if (st != 0x00u)
+				_hci_log_hex_evt(hci, "HCI_CMD_ST_ERR", NULL, op, st);
 			if (op == HCI_OP_CREATE_CONN && st != 0x00u)
 			{
 				hci->paging_in_flight = false;
@@ -470,6 +533,8 @@ static void _dispatch_hci_event(bt_hci_t *hci, uint8_t evt_code, const uint8_t *
 			hci->last_cc_op     = _le16(p + 1);
 			hci->last_cc_status = p[3];
 			hci->last_cc_seq++;
+			if (hci->ready && p[3] != 0x00u)
+				_hci_log_hex_evt(hci, "HCI_CMD_CC_ERR", NULL, hci->last_cc_op, p[3]);
 		}
 		break;
 
@@ -751,6 +816,13 @@ bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
 	uint8_t auth_en = 0x00u;
 	if (_hci_cmd_sync(hci, HCI_OP_WRITE_AUTH_ENABLE, &auth_en, 1, 250, &st)) ok_mask |= (1u << 4);
 
+	/* 4b. Default Link Policy = 0x0005 (Enable Role Switch | Sniff Mode).
+	 * CRITICAL: HCI_Reset resets this to 0x0000 (Role Switch DISABLED), which prevents
+	 * the Switch from becoming Master when controllers reconnect!
+	 */
+	static const uint8_t link_policy[2] = { 0x05u, 0x00u };
+	if (_hci_cmd_sync(hci, HCI_OP_WRITE_DEF_LINK_POLICY, link_policy, 2, 250, &st)) ok_mask |= (1u << 8);
+
 	/* 5. Fast Interlaced Page Scan (interval=0x0080 / 80ms, window=0x0024 / 22.5ms) */
 	static const uint8_t scan_act[4] = { 0x80u, 0x00u, 0x24u, 0x00u };
 	if (_hci_cmd_sync(hci, HCI_OP_WRITE_PAGE_SCAN_ACT, scan_act, 4, 250, &st)) ok_mask |= (1u << 5);
@@ -785,6 +857,20 @@ void bt_hci_poll(bt_hci_t *hci)
 		for (size_t i = 0; i < n; i++)
 			_feed_rx_byte(hci, chunk[i]);
 		rounds++;
+	}
+
+	/* Handshake watchdog: prevent a stalled auth/encryption link from holding the radio */
+	uint32_t now = hci->ops->get_ms(hci->ops_ctx);
+	for (uint32_t i = 0; i < BT_HCI_MAX_CONNS; i++)
+	{
+		bt_acl_conn_t *c = &hci->conns[i];
+		if (c->in_use &&
+		    (c->state == BT_ACL_CONNECTED || c->state == BT_ACL_AUTHENTICATED) &&
+		    (now - c->state_ts_ms) >= HCI_HANDSHAKE_TMO_MS)
+		{
+			_hci_log_hex_evt(hci, "HCI_LINK_TMO", c->addr, c->handle, (uint8_t)c->state);
+			bt_hci_disconnect(hci, c->handle, 0x13u);
+		}
 	}
 
 	_poll_active_paging(hci);

@@ -187,9 +187,11 @@ bool bt_db_parse_memory(bt_db_t *db, const uint8_t *buf, size_t len)
 		dst->key_type         = rec->key_type;
 		dst->ctrl_type        = ctype;
 		memcpy(dst->name, clean_name, sizeof(dst->name));
-		dst->valid            = true;
-		dst->use_reversed_key = false;
-		dst->tried_reversed   = false;
+		dst->valid             = true;
+		/* Verified on HOS 23.0.1: settings DB stores Link Keys MSB-first vs HCI LSB-first. */
+		dst->use_reversed_key  = true;
+		dst->tried_reversed    = false;
+		dst->prefer_slave_role = false;
 
 		if (ctype != BT_CTRL_UNKNOWN)
 			db->switch_count++;

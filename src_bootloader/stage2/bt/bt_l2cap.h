@@ -35,14 +35,19 @@ typedef struct _bt_l2cap_chan_t
 	uint16_t            remote_cid;
 	bool                local_cfg_done;
 	bool                remote_cfg_done;
+	bool                conn_pending;
+	uint8_t             pending_conn_id;
+	bool                cfg_retried;
 } bt_l2cap_chan_t;
 
 typedef struct _bt_l2cap_link_t
 {
 	bool             active;
+	bool             encrypted;
 	bool             host_initiated;
 	bool             hid_ready_notified;
 	bool             host_kick_sent;
+	bool             intr_kick_sent;
 	uint16_t         acl_handle;
 	uint8_t          addr[6];
 	bt_ctrl_type_t   ctrl_type;

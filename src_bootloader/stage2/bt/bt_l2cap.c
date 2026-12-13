@@ -32,6 +32,32 @@ static void _put_le16(uint8_t *p, uint16_t v)
 	p[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
+static char _l2_hex(uint8_t v)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	return hex[v & 0x0Fu];
+}
+
+static void _l2_log(bt_l2cap_t *l2, const char *tag, uint16_t v1, uint8_t v2)
+{
+	if (!l2 || !l2->hci || !l2->hci->ops || !l2->hci->ops->log)
+		return;
+	char buf[64];
+	size_t p = 0;
+	while (tag && *tag && p < 36u)
+		buf[p++] = *tag++;
+	buf[p++] = ' '; buf[p++] = 'v'; buf[p++] = '1'; buf[p++] = '=';
+	buf[p++] = _l2_hex((uint8_t)(v1 >> 12));
+	buf[p++] = _l2_hex((uint8_t)(v1 >> 8));
+	buf[p++] = _l2_hex((uint8_t)(v1 >> 4));
+	buf[p++] = _l2_hex((uint8_t)v1);
+	buf[p++] = ' '; buf[p++] = 'v'; buf[p++] = '2'; buf[p++] = '=';
+	buf[p++] = _l2_hex((uint8_t)(v2 >> 4));
+	buf[p++] = _l2_hex(v2);
+	buf[p]   = '\0';
+	l2->hci->ops->log(l2->hci->ops_ctx, buf);
+}
+
 static uint8_t _next_id(bt_l2cap_link_t *lk)
 {
 	lk->next_sig_id++;
@@ -90,6 +116,15 @@ static void _send_cfg_req(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *
 	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_REQ, _next_id(lk), p, 8);
 }
 
+static void _send_cfg_req_empty(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
+{
+	/* Config Request with no options (uses default L2CAP parameters, universally accepted) */
+	uint8_t p[4];
+	_put_le16(p + 0, ch->remote_cid);
+	_put_le16(p + 2, 0x0000u);
+	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_REQ, _next_id(lk), p, 4);
+}
+
 static void _check_hid_ready(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk)
 {
 	if (lk->ctrl_ch.local_cfg_done && lk->ctrl_ch.remote_cfg_done)
@@ -100,16 +135,20 @@ static void _check_hid_ready(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk)
 	/* If host initiated Ctrl and Ctrl just opened, now open Intr (PSM 0x0013) */
 	if (lk->ctrl_ch.state == L2CAP_CH_OPEN &&
 	    lk->intr_ch.state == L2CAP_CH_CLOSED &&
+	    !lk->intr_ch.conn_pending &&
 	    (lk->host_initiated || lk->host_kick_sent))
 	{
+		lk->intr_kick_sent = true;
 		_send_conn_req(l2, lk, &lk->intr_ch);
 	}
 
 	if (!lk->hid_ready_notified &&
+	    lk->encrypted &&
 	    lk->ctrl_ch.state == L2CAP_CH_OPEN &&
 	    lk->intr_ch.state == L2CAP_CH_OPEN)
 	{
 		lk->hid_ready_notified = true;
+		_l2_log(l2, "L2_HID_READY", lk->acl_handle, (uint8_t)lk->ctrl_type);
 		if (l2->hid_cb.on_hid_connected)
 			l2->hid_cb.on_hid_connected(l2->hid_user, conn_idx, lk->addr, lk->ctrl_type);
 	}
@@ -152,18 +191,42 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 				if (ch)
 				{
 					ch->remote_cid      = scid;
-					ch->state           = L2CAP_CH_CONFIG;
 					ch->local_cfg_done  = false;
 					ch->remote_cfg_done = false;
+					ch->cfg_retried     = false;
 
-					_put_le16(rsp + 0, ch->local_cid);
-					_put_le16(rsp + 2, scid);
-					_put_le16(rsp + 4, 0x0000u); /* Success */
-					_put_le16(rsp + 6, 0x0000u);
-					_send_sig(l2, lk->acl_handle, L2CAP_CMD_CONN_RSP, id, rsp, 8);
+					if (!lk->encrypted)
+					{
+						/*
+						 * Controller requested HID channel before link encryption completed:
+						 * reply Pending (Authentication Pending) per L2CAP Core Spec and
+						 * complete with Success immediately once HCI_Encryption_Change fires!
+						 */
+						ch->conn_pending    = true;
+						ch->pending_conn_id = id;
+						_l2_log(l2, "L2_CONN_PEND", psm, id);
 
-					/* Immediately send our Configuration Request */
-					_send_cfg_req(l2, lk, ch);
+						_put_le16(rsp + 0, ch->local_cid);
+						_put_le16(rsp + 2, scid);
+						_put_le16(rsp + 4, 0x0001u); /* Connection Pending */
+						_put_le16(rsp + 6, 0x0001u); /* Authentication Pending */
+						_send_sig(l2, lk->acl_handle, L2CAP_CMD_CONN_RSP, id, rsp, 8);
+					}
+					else
+					{
+						ch->conn_pending = false;
+						ch->state        = L2CAP_CH_CONFIG;
+						_l2_log(l2, "L2_CONN_REQ", psm, id);
+
+						_put_le16(rsp + 0, ch->local_cid);
+						_put_le16(rsp + 2, scid);
+						_put_le16(rsp + 4, 0x0000u); /* Success */
+						_put_le16(rsp + 6, 0x0000u);
+						_send_sig(l2, lk->acl_handle, L2CAP_CMD_CONN_RSP, id, rsp, 8);
+
+						/* Immediately send our Configuration Request */
+						_send_cfg_req(l2, lk, ch);
+					}
 				}
 				else
 				{
@@ -229,10 +292,20 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 				uint16_t flags  = _le16(p + 2);
 				uint16_t result = _le16(p + 4);
 				bt_l2cap_chan_t *ch = _find_ch_by_local_cid(lk, scid);
-				if (ch && result == 0x0000u && (flags & 0x0001u) == 0)
+				if (ch)
 				{
-					ch->local_cfg_done = true;
-					_check_hid_ready(l2, conn_idx, lk);
+					if (result == 0x0000u && (flags & 0x0001u) == 0)
+					{
+						ch->local_cfg_done = true;
+						_check_hid_ready(l2, conn_idx, lk);
+					}
+					else if (result != 0x0000u && !ch->cfg_retried)
+					{
+						/* Peer disliked MTU option: retry once with default empty config */
+						_l2_log(l2, "L2_CFG_ERR", ch->psm, (uint8_t)result);
+						ch->cfg_retried = true;
+						_send_cfg_req_empty(l2, lk, ch);
+					}
 				}
 			}
 			break;
@@ -280,6 +353,15 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 					rsp[4] = 0x00u; rsp[5] = 0x00u; rsp[6] = 0x00u; rsp[7] = 0x00u;
 					_send_sig(l2, lk->acl_handle, L2CAP_CMD_INFO_RSP, id, rsp, 8);
 				}
+				else if (info_type == 0x0003u) /* Fixed Channels Supported */
+				{
+					uint8_t rsp[12];
+					memset(rsp, 0, sizeof(rsp));
+					_put_le16(rsp + 0, info_type);
+					_put_le16(rsp + 2, 0x0000u); /* Success */
+					rsp[4] = 0x02u;              /* Bit 1: L2CAP Signaling Channel (0x0001) */
+					_send_sig(l2, lk->acl_handle, L2CAP_CMD_INFO_RSP, id, rsp, 12);
+				}
 				else
 				{
 					uint8_t rsp[4];
@@ -298,6 +380,56 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 	}
 }
 
+static void _init_link_slot(bt_l2cap_link_t *lk, int conn_idx, uint16_t handle,
+                            const uint8_t addr[6], bt_ctrl_type_t ctrl_type,
+                            bool host_initiated)
+{
+	memset(lk, 0, sizeof(*lk));
+	lk->active         = true;
+	lk->encrypted      = false;
+	lk->host_initiated = host_initiated;
+	lk->acl_handle     = handle;
+	memcpy(lk->addr, addr, 6);
+	lk->ctrl_type      = ctrl_type;
+	lk->next_sig_id    = 1u;
+
+	/* Assign deterministic unique local CIDs per connection slot (0x0040..0x0047) */
+	lk->ctrl_ch.psm       = L2CAP_PSM_HID_CTRL;
+	lk->ctrl_ch.local_cid = (uint16_t)(0x0040u + (uint16_t)(conn_idx * 2));
+	lk->intr_ch.psm       = L2CAP_PSM_HID_INTR;
+	lk->intr_ch.local_cid = (uint16_t)(0x0041u + (uint16_t)(conn_idx * 2));
+}
+
+static void _complete_pending_conn(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
+{
+	if (!ch->conn_pending)
+		return;
+	ch->conn_pending = false;
+	ch->state        = L2CAP_CH_CONFIG;
+	_l2_log(l2, "L2_CONN_DONE", ch->psm, ch->pending_conn_id);
+
+	uint8_t rsp[8];
+	_put_le16(rsp + 0, ch->local_cid);
+	_put_le16(rsp + 2, ch->remote_cid);
+	_put_le16(rsp + 4, 0x0000u); /* Success */
+	_put_le16(rsp + 6, 0x0000u);
+	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CONN_RSP, ch->pending_conn_id, rsp, 8);
+	_send_cfg_req(l2, lk, ch);
+}
+
+static void _on_acl_connected(void *user, int conn_idx, uint16_t handle,
+                              const uint8_t addr[6], bt_ctrl_type_t ctrl_type,
+                              bool host_initiated)
+{
+	bt_l2cap_t *l2 = (bt_l2cap_t *)user;
+	if (!l2 || conn_idx < 0 || conn_idx >= (int)BT_HCI_MAX_CONNS)
+		return;
+
+	bt_l2cap_link_t *lk = &l2->links[conn_idx];
+	if (!lk->active || lk->acl_handle != handle)
+		_init_link_slot(lk, conn_idx, handle, addr, ctrl_type, host_initiated);
+}
+
 static void _on_acl_encrypted(void *user, int conn_idx, uint16_t handle,
                               const uint8_t addr[6], bt_ctrl_type_t ctrl_type,
                               bool host_initiated)
@@ -307,23 +439,18 @@ static void _on_acl_encrypted(void *user, int conn_idx, uint16_t handle,
 		return;
 
 	bt_l2cap_link_t *lk = &l2->links[conn_idx];
-	memset(lk, 0, sizeof(*lk));
-	lk->active           = true;
-	lk->host_initiated   = host_initiated;
-	lk->acl_handle       = handle;
-	memcpy(lk->addr, addr, 6);
-	lk->ctrl_type        = ctrl_type;
-	lk->encrypted_ts_ms  = l2->hci->ops->get_ms(l2->hci->ops_ctx);
-	lk->next_sig_id      = 1u;
+	if (!lk->active || lk->acl_handle != handle)
+		_init_link_slot(lk, conn_idx, handle, addr, ctrl_type, host_initiated);
 
-	/* Assign deterministic unique local CIDs per connection slot (0x0040..0x0047) */
-	lk->ctrl_ch.psm       = L2CAP_PSM_HID_CTRL;
-	lk->ctrl_ch.local_cid = (uint16_t)(0x0040u + (uint16_t)(conn_idx * 2));
-	lk->intr_ch.psm       = L2CAP_PSM_HID_INTR;
-	lk->intr_ch.local_cid = (uint16_t)(0x0041u + (uint16_t)(conn_idx * 2));
+	lk->encrypted       = true;
+	lk->encrypted_ts_ms = l2->hci->ops->get_ms(l2->hci->ops_ctx);
+
+	/* Complete any controller CONN_REQ that arrived while encryption was in progress */
+	_complete_pending_conn(l2, lk, &lk->ctrl_ch);
+	_complete_pending_conn(l2, lk, &lk->intr_ch);
 
 	/* If host paged the controller, open HID Control (PSM 0x0011) immediately. */
-	if (host_initiated)
+	if (host_initiated && lk->ctrl_ch.state == L2CAP_CH_CLOSED)
 	{
 		lk->host_kick_sent = true;
 		_send_conn_req(l2, lk, &lk->ctrl_ch);
@@ -368,12 +495,12 @@ static void _on_acl_data(void *user, int conn_idx, uint16_t handle,
 	{
 		_handle_signaling(l2, conn_idx, lk, payload, plen);
 	}
-	else if (cid == lk->intr_ch.local_cid)
+	else if (lk->encrypted && cid == lk->intr_ch.local_cid)
 	{
 		if (l2->hid_cb.on_hid_data)
 			l2->hid_cb.on_hid_data(l2->hid_user, conn_idx, true, payload, plen);
 	}
-	else if (cid == lk->ctrl_ch.local_cid)
+	else if (lk->encrypted && cid == lk->ctrl_ch.local_cid)
 	{
 		if (l2->hid_cb.on_hid_data)
 			l2->hid_cb.on_hid_data(l2->hid_user, conn_idx, false, payload, plen);
@@ -393,6 +520,7 @@ void bt_l2cap_get_hci_callbacks(bt_hci_callbacks_t *out_cb)
 {
 	if (!out_cb)
 		return;
+	out_cb->on_acl_connected    = _on_acl_connected;
 	out_cb->on_acl_encrypted    = _on_acl_encrypted;
 	out_cb->on_acl_disconnected = _on_acl_disconnected;
 	out_cb->on_acl_data         = _on_acl_data;
@@ -407,7 +535,7 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 	for (uint32_t i = 0; i < BT_HCI_MAX_CONNS; i++)
 	{
 		bt_l2cap_link_t *lk = &l2->links[i];
-		if (!lk->active || lk->hid_ready_notified)
+		if (!lk->active || !lk->encrypted || lk->hid_ready_notified)
 			continue;
 
 		/*
@@ -416,10 +544,22 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 		 */
 		if (!lk->host_kick_sent &&
 		    lk->ctrl_ch.state == L2CAP_CH_CLOSED &&
+		    !lk->ctrl_ch.conn_pending &&
 		    (now - lk->encrypted_ts_ms) >= 400u)
 		{
 			lk->host_kick_sent = true;
+			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_CTRL, (uint8_t)i);
 			_send_conn_req(l2, lk, &lk->ctrl_ch);
+		}
+		else if (!lk->intr_kick_sent &&
+		         lk->ctrl_ch.state == L2CAP_CH_OPEN &&
+		         lk->intr_ch.state == L2CAP_CH_CLOSED &&
+		         !lk->intr_ch.conn_pending &&
+		         (now - lk->encrypted_ts_ms) >= 1200u)
+		{
+			lk->intr_kick_sent = true;
+			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_INTR, (uint8_t)i);
+			_send_conn_req(l2, lk, &lk->intr_ch);
 		}
 	}
 }

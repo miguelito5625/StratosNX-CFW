@@ -74,8 +74,9 @@ typedef struct _bt_paired_device_t
 	bt_ctrl_type_t ctrl_type;
 	char           name[32];
 	bool           valid;
-	bool           use_reversed_key;  /* Auto-toggled if 0x05 auth failure occurs once */
+	bool           use_reversed_key;  /* Default true for HOS DB; auto-toggled if 0x05 occurs once */
 	bool           tried_reversed;
+	bool           prefer_slave_role; /* Default false (Host Master); auto-flipped on 0x21/0x25 */
 } bt_paired_device_t;
 
 typedef struct _bt_db_t

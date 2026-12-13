@@ -38,7 +38,10 @@ static bool _send_subcmd(bt_nx_hid_t *hid, int conn_idx, uint8_t subcmd,
 	if (!s->connected || arg_len > 36u)
 		return false;
 
-	/* Standard 49-byte HID Output Report 0x01 prefixed with HIDP 0xA2 (total 50 bytes) */
+	/* Standard 49-byte HID Output Report 0x01 prefixed with HIDP 0xA2 (full 50 bytes!)
+	 * Third-party Switch controllers (e.g. GameSir, 8BitDo) strictly validate full
+	 * 50-byte report length matching Horizon OS and Linux hid-nintendo.
+	 */
 	uint8_t pkt[50];
 	memset(pkt, 0, sizeof(pkt));
 	pkt[0] = HIDP_DATA_OUTPUT;
@@ -49,7 +52,7 @@ static bool _send_subcmd(bt_nx_hid_t *hid, int conn_idx, uint8_t subcmd,
 	if (arg && arg_len > 0)
 		memcpy(pkt + 12, arg, arg_len);
 
-	return bt_l2cap_send_hid(hid->l2cap, conn_idx, true, pkt, (uint16_t)(12u + arg_len));
+	return bt_l2cap_send_hid(hid->l2cap, conn_idx, true, pkt, (uint16_t)sizeof(pkt));
 }
 
 static uint8_t _eval_stick_axis(uint16_t x, uint16_t y, uint16_t cx, uint16_t cy, uint8_t prev_dir)
@@ -149,6 +152,23 @@ static void _parse_simple_report(bt_nx_ctrl_slot_t *s, const uint8_t *rpt, uint1
 		if (hat == 1 || hat == 2 || hat == 3) btns |= NX_BTN_RIGHT;
 		if (hat == 3 || hat == 4 || hat == 5) btns |= NX_BTN_DOWN;
 		if (hat == 5 || hat == 6 || hat == 7) btns |= NX_BTN_LEFT;
+
+		/* Also decode 16-bit Left Stick in 0x3F mode (center=0x8000, Y=0 is UP) */
+		if (len >= 8u)
+		{
+			uint16_t lx = (uint16_t)rpt[4] | ((uint16_t)rpt[5] << 8);
+			uint16_t ly = (uint16_t)rpt[6] | ((uint16_t)rpt[7] << 8);
+			/* Only treat as valid analog reading when non-zero (ignore zero-padded 0x3F) */
+			if (lx != 0 || ly != 0)
+			{
+				uint8_t sdir = 0;
+				if (ly < 0x4800u)      sdir |= BT_NAV_UP;
+				else if (ly > 0xB800u) sdir |= BT_NAV_DOWN;
+				if (lx > 0xB800u)      sdir |= BT_NAV_RIGHT;
+				else if (lx < 0x4800u) sdir |= BT_NAV_LEFT;
+				s->stick_dir_latched = sdir;
+			}
+		}
 	}
 	else if (s->ctrl_type == BT_CTRL_JOYCON_L)
 	{
@@ -232,6 +252,19 @@ static void _on_hid_data(void *user, int conn_idx, bool is_interrupt, const uint
 
 	if (hid->l2cap && hid->l2cap->hci && hid->l2cap->hci->ops)
 		s->last_rx_ms = hid->l2cap->hci->ops->get_ms(hid->l2cap->hci->ops_ctx);
+
+	if (s->report_count == 0 && hid->l2cap && hid->l2cap->hci &&
+	    hid->l2cap->hci->ops && hid->l2cap->hci->ops->log)
+	{
+		static const char hex[] = "0123456789ABCDEF";
+		char msg[40] = "HID_FIRST_RPT id=00 len=00 type=0";
+		msg[17] = hex[(rpt[0] >> 4) & 0xFu];
+		msg[18] = hex[rpt[0] & 0xFu];
+		msg[24] = hex[(rlen >> 4) & 0xFu];
+		msg[25] = hex[rlen & 0xFu];
+		msg[32] = hex[(uint8_t)s->ctrl_type & 0xFu];
+		hid->l2cap->hci->ops->log(hid->l2cap->hci->ops_ctx, msg);
+	}
 
 	if (rpt[0] == NX_IN_RPT_FULL)
 	{

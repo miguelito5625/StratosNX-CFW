@@ -107,6 +107,10 @@ typedef struct _sim_bcm_t
 	uint32_t write_ram_cmds;
 	bool     patchram_launched;
 	uint8_t  scan_enable;
+	uint16_t def_link_policy;
+	uint8_t  last_accept_role;
+	uint16_t last_hid_out_len;
+	uint32_t l2_pending_rsps;
 
 	uint32_t pin_neg_replies;
 	uint32_t io_cap_neg_replies;
@@ -325,6 +329,12 @@ static void sim_handle_hci_cmd(sim_bcm_t *sim, uint16_t op, const uint8_t *p, ui
 		sim_emit_cmd_complete(sim, op, &ok, 1);
 		break;
 
+	case HCI_OP_WRITE_DEF_LINK_POLICY:
+		if (plen >= 2)
+			sim->def_link_policy = _le16(p);
+		sim_emit_cmd_complete(sim, op, &ok, 1);
+		break;
+
 	case HCI_OP_SET_EVENT_MASK:
 	case HCI_OP_WRITE_LOCAL_NAME:
 	case HCI_OP_WRITE_CLASS_OF_DEV:
@@ -339,9 +349,20 @@ static void sim_handle_hci_cmd(sim_bcm_t *sim, uint16_t op, const uint8_t *p, ui
 	case HCI_OP_ACCEPT_CONN_REQ:
 	{
 		sim_emit_cmd_status(sim, 0x00u, op);
+		if (plen >= 7)
+			sim->last_accept_role = p[6];
 		sim_ctrl_t *dev = (plen >= 6) ? sim_find_by_hci_addr(sim, p) : NULL;
 		if (dev)
 		{
+			/* When Host requests Role=0x00 (Become Master), emit HCI_Role_Change before Conn_Complete */
+			if (plen >= 7 && p[6] == 0x00u)
+			{
+				uint8_t rch[8];
+				rch[0] = 0x00u; /* Status OK */
+				bt_addr_to_hci(dev->canon_addr, rch + 1);
+				rch[7] = 0x00u; /* New Role = Master */
+				sim_emit_evt(sim, HCI_EVT_ROLE_CHANGE, rch, 8);
+			}
 			dev->acl_up = true;
 			uint8_t ev[11];
 			ev[0] = 0x00u; /* Status OK */
@@ -563,6 +584,13 @@ static void sim_handle_hci_acl(sim_bcm_t *sim, uint16_t handle, const uint8_t *a
 			{
 				uint16_t host_cid = _le16(sd + 0);
 				uint16_t rem_cid  = _le16(sd + 2);
+				uint16_t result   = _le16(sd + 4);
+				if (result == 0x0001u)
+				{
+					/* Connection Pending (Auth Pending) - wait for follow-up Success */
+					sim->l2_pending_rsps++;
+					break;
+				}
 				if (rem_cid == dev->remote_ctrl_cid)
 					dev->host_ctrl_cid = host_cid;
 				else if (rem_cid == dev->remote_intr_cid)
@@ -610,6 +638,7 @@ static void sim_handle_hci_acl(sim_bcm_t *sim, uint16_t handle, const uint8_t *a
 		/* Nintendo Switch HID Output Report over HIDP 0xA2 */
 		if (pay[0] == 0xA2u && pay[1] == 0x01u)
 		{
+			sim->last_hid_out_len = l2_len;
 			uint8_t subcmd = pay[11];
 			uint8_t arg0   = (l2_len >= 13) ? pay[12] : 0;
 
@@ -938,29 +967,32 @@ static void sim_configure_default_devs(sim_bcm_t *sim)
 
 	memset(sim->devs, 0, sizeof(sim->devs));
 
-	/* Dev 0: Joy-Con (L) */
-	sim->devs[0].configured      = true;
+	/* Dev 0: Joy-Con (L) - real HOS stores Link Keys reversed vs HCI wire order */
+	sim->devs[0].configured          = true;
+	sim->devs[0].expect_reversed_key = true;
 	memcpy(sim->devs[0].canon_addr, mac_jcl, 6);
 	for (int i = 0; i < 16; i++) sim->devs[0].expected_key[i] = (uint8_t)(0x10 + i);
-	sim->devs[0].handle          = 0x000Bu;
-	sim->devs[0].remote_ctrl_cid = 0x0040u;
-	sim->devs[0].remote_intr_cid = 0x0041u;
+	sim->devs[0].handle              = 0x000Bu;
+	sim->devs[0].remote_ctrl_cid     = 0x0040u;
+	sim->devs[0].remote_intr_cid     = 0x0041u;
 
 	/* Dev 1: Joy-Con (R) */
-	sim->devs[1].configured      = true;
+	sim->devs[1].configured          = true;
+	sim->devs[1].expect_reversed_key = true;
 	memcpy(sim->devs[1].canon_addr, mac_jcr, 6);
 	for (int i = 0; i < 16; i++) sim->devs[1].expected_key[i] = (uint8_t)(0x20 + i);
-	sim->devs[1].handle          = 0x000Cu;
-	sim->devs[1].remote_ctrl_cid = 0x0050u;
-	sim->devs[1].remote_intr_cid = 0x0051u;
+	sim->devs[1].handle              = 0x000Cu;
+	sim->devs[1].remote_ctrl_cid     = 0x0050u;
+	sim->devs[1].remote_intr_cid     = 0x0051u;
 
 	/* Dev 2: Pro Controller */
-	sim->devs[2].configured      = true;
+	sim->devs[2].configured          = true;
+	sim->devs[2].expect_reversed_key = true;
 	memcpy(sim->devs[2].canon_addr, mac_pro, 6);
 	for (int i = 0; i < 16; i++) sim->devs[2].expected_key[i] = (uint8_t)(0x30 + i);
-	sim->devs[2].handle          = 0x000Du;
-	sim->devs[2].remote_ctrl_cid = 0x0060u;
-	sim->devs[2].remote_intr_cid = 0x0061u;
+	sim->devs[2].handle              = 0x000Du;
+	sim->devs[2].remote_ctrl_cid     = 0x0060u;
+	sim->devs[2].remote_intr_cid     = 0x0061u;
 }
 
 static void sim_pump(bt_manager_t *mgr, sim_bcm_t *sim, int ticks, uint32_t step_ms)
@@ -1133,8 +1165,8 @@ static bool test_link_key_auth_endian_fallback_and_no_repair(void)
 	sim_bcm_t sim;
 	memset(&sim, 0, sizeof(sim));
 	sim_configure_default_devs(&sim);
-	/* Force Pro Controller to require reversed 16-byte Link Key order! */
-	sim.devs[2].expect_reversed_key = true;
+	/* Force Pro Controller to require raw (non-reversed) Link Key to test auto-fallback flip! */
+	sim.devs[2].expect_reversed_key = false;
 
 	uint8_t db_raw[4096], hi_raw[64], hcd[128];
 	uint8_t host_bd[6] = { 0xD8, 0x6B, 0xF7, 0x10, 0x20, 0x30 };
@@ -1207,6 +1239,7 @@ static bool test_passive_reconnect_pro_controller_and_hid_reports(void)
 	                                   hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
 	      "manager init failed");
 	CHECK(bt_manager_get_state(&mgr) == BT_MGR_READY, "expected BT_MGR_READY");
+	CHECK(sim.def_link_policy == 0x0005u, "Default Link Policy not set to 0x0005 (got 0x%04X)", sim.def_link_policy);
 
 	/* Pro Controller wakes and connects */
 	uint8_t pro_req[10];
@@ -1214,6 +1247,7 @@ static bool test_passive_reconnect_pro_controller_and_hid_reports(void)
 	pro_req[6] = 0x08u; pro_req[7] = 0x25u; pro_req[8] = 0x00u; pro_req[9] = 0x01u;
 	sim_emit_evt(&sim, HCI_EVT_CONN_REQUEST, pro_req, 10);
 	sim_pump(&mgr, &sim, 6, 10);
+	CHECK(sim.last_accept_role == 0x00u, "Host did not request Master role (0x00) on Accept_Conn_Req!");
 	CHECK(sim.devs[2].encrypted, "ACL encryption not established");
 
 	/* Controller opens L2CAP HID Control (fragmented!) -> simulator auto-opens HID Intr (fragmented!) */
@@ -1221,6 +1255,7 @@ static bool test_passive_reconnect_pro_controller_and_hid_reports(void)
 	sim_pump(&mgr, &sim, 20, 20);
 
 	CHECK(sim.devs[2].ctrl_open && sim.devs[2].intr_open, "L2CAP HID channels not open");
+	CHECK(sim.last_hid_out_len == 50u, "HID Output Report must be full 50 bytes (got %u)", sim.last_hid_out_len);
 	CHECK(sim.devs[2].hid_subcmd_03_count >= 1u && sim.devs[2].last_input_mode == 0x30u,
 	      "Nintendo subcmd 0x03 (Full Mode 0x30) not sent");
 	CHECK(sim.devs[2].hid_subcmd_30_count >= 1u && sim.devs[2].last_player_leds == 0x01u,
