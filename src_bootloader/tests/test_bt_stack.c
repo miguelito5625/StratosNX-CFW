@@ -1319,7 +1319,7 @@ static bool test_passive_reconnect_pro_controller_and_hid_reports(void)
 	                                   hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
 	      "manager init failed");
 	CHECK(bt_manager_get_state(&mgr) == BT_MGR_READY, "expected BT_MGR_READY");
-	CHECK(sim.def_link_policy == 0x0005u, "Default Link Policy not set to 0x0005 (got 0x%04X)", sim.def_link_policy);
+	CHECK(sim.def_link_policy == 0x0001u, "Default Link Policy not set to 0x0001 (got 0x%04X)", sim.def_link_policy);
 
 	/* Pro Controller wakes and connects */
 	uint8_t pro_req[10];

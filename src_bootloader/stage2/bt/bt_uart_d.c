@@ -34,6 +34,9 @@
 #include "dock_log.h"
 #include "bt_uart_d.h"
 
+extern void irq_enable_cpu_irq_exceptions(void);
+extern void irq_disable_cpu_irq_exceptions(void);
+
 /* Verified PINMUX_AUX offsets from libstratosphere pinmux_pad_characters.inc */
 #define PINMUX_AUX_AP_WAKE_BT   0x1C0u
 #define PINMUX_AUX_BT_RST       0x1C4u
@@ -66,8 +69,10 @@ typedef struct _bt_uart_d_state_t
 	volatile u32  rx_head;
 	volatile u32  rx_tail;
 	volatile u32  rx_overruns;
+	volatile u32  rx_lsr_errs;
 	volatile u32  rx_total;
 	volatile u32  irq_count;
+	u32           tx_timeouts;
 	u8            rx_ring[BT_UART_RX_RING_SIZE];
 } bt_uart_d_state_t;
 
@@ -82,8 +87,14 @@ static void _uart_d_drain_fifo(bt_uart_d_state_t *st)
 {
 	uart_t *u = _uart_d_regs();
 	u32 safety = 0;
-	while ((u->UART_LSR & UART_LSR_RDR) && safety < 256u)
+	while (safety < 256u)
 	{
+		u32 lsr = u->UART_LSR;
+		if (lsr & 0x0Eu) /* OE | PE | FE */
+			st->rx_lsr_errs++;
+		if (!(lsr & UART_LSR_RDR))
+			break;
+
 		u8 byte = (u8)(u->UART_THR_DLAB & 0xFFu);
 		u32 next_head = (st->rx_head + 1u) & BT_UART_RX_RING_MASK;
 		if (next_head != st->rx_tail)
@@ -98,6 +109,14 @@ static void _uart_d_drain_fifo(bt_uart_d_state_t *st)
 		}
 		safety++;
 	}
+}
+
+/* Main-thread safe FIFO drain: mask CPU IRQ briefly so _uart_d_irq_handler cannot race rx_head! */
+static void _uart_d_drain_fifo_safe(bt_uart_d_state_t *st)
+{
+	irq_disable_cpu_irq_exceptions();
+	_uart_d_drain_fifo(st);
+	irq_enable_cpu_irq_exceptions();
 }
 
 static int _uart_d_irq_handler(u32 irq, void *data)
@@ -177,8 +196,10 @@ static bool _uart_d_power_on(void *ctx)
 	st->rx_head      = 0;
 	st->rx_tail      = 0;
 	st->rx_overruns  = 0;
+	st->rx_lsr_errs  = 0;
 	st->rx_total     = 0;
 	st->irq_count    = 0;
+	st->tx_timeouts  = 0;
 	st->cts_detected = false;
 	st->baud         = BAUD_115200;
 
@@ -317,8 +338,9 @@ static void _uart_d_power_off(void *ctx)
 
 	st->powered = false;
 
-	bt_boot_log_printf("BT_HW: off irqs=%u rx_tot=%u ovr=%u",
-	                   st->irq_count, st->rx_total, st->rx_overruns);
+	bt_boot_log_printf("BT_HW: off irqs=%u rx_tot=%u ovr=%u lerr=%u txto=%u",
+	                   st->irq_count, st->rx_total, st->rx_overruns,
+	                   st->rx_lsr_errs, st->tx_timeouts);
 }
 
 static bool _uart_d_set_baud(void *ctx, uint32_t baud)
@@ -349,7 +371,10 @@ static bool _uart_d_send(void *ctx, const uint8_t *data, size_t len)
 		while (!(u->UART_LSR & UART_LSR_THRE))
 		{
 			if (get_tmr_ms() - t0 > 60u)
+			{
+				st->tx_timeouts++;
 				return false; /* Never hang if CTS stays deasserted */
+			}
 		}
 		u->UART_THR_DLAB = data[i];
 	}
@@ -369,7 +394,7 @@ static size_t _uart_d_rx_available(void *ctx)
 {
 	bt_uart_d_state_t *st = (bt_uart_d_state_t *)ctx;
 	if (st->powered)
-		_uart_d_drain_fifo(st);
+		_uart_d_drain_fifo_safe(st);
 
 	return (size_t)((st->rx_head - st->rx_tail) & BT_UART_RX_RING_MASK);
 }
@@ -381,7 +406,7 @@ static size_t _uart_d_recv(void *ctx, uint8_t *out, size_t max_len)
 		return 0;
 
 	if (st->powered)
-		_uart_d_drain_fifo(st);
+		_uart_d_drain_fifo_safe(st);
 
 	size_t n = 0;
 	while (n < max_len && st->rx_tail != st->rx_head)
@@ -395,6 +420,7 @@ static size_t _uart_d_recv(void *ctx, uint8_t *out, size_t max_len)
 static void _uart_d_rx_flush(void *ctx)
 {
 	bt_uart_d_state_t *st = (bt_uart_d_state_t *)ctx;
+	irq_disable_cpu_irq_exceptions();
 	st->rx_tail = st->rx_head;
 	if (st->powered)
 	{
@@ -406,6 +432,7 @@ static void _uart_d_rx_flush(void *ctx)
 			drain++;
 		}
 	}
+	irq_enable_cpu_irq_exceptions();
 }
 
 static uint32_t _uart_d_get_ms(void *ctx)

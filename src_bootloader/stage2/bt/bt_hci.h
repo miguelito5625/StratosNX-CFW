@@ -136,6 +136,7 @@ typedef struct _bt_hci_t
 	uint16_t                  rx_hdr_need;
 	uint16_t                  rx_pay_pos;
 	uint16_t                  rx_pay_need;
+	uint32_t                  rx_last_byte_ms;
 	uint8_t                   rx_pay[1032];
 
 	/* Active ACL connection slots */

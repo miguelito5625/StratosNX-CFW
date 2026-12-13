@@ -101,6 +101,8 @@ static void _send_conn_req(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t 
 	_put_le16(p + 0, ch->psm);
 	_put_le16(p + 2, ch->local_cid);
 	ch->state = L2CAP_CH_WAIT_CONN_RSP;
+	if (l2->hci && l2->hci->ops)
+		ch->conn_sent_ms = l2->hci->ops->get_ms(l2->hci->ops_ctx);
 	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CONN_REQ, _next_id(lk), p, 4);
 }
 
@@ -583,13 +585,13 @@ static void _init_link_slot(bt_l2cap_link_t *lk, int conn_idx, uint16_t handle,
 	lk->ctrl_type      = ctrl_type;
 	lk->next_sig_id    = 1u;
 
-	/* Assign deterministic unique local CIDs per connection slot (0x0040..0x0053) */
+	/* Assign deterministic unique local CIDs (0x0060..0x0073) away from peer default 0x0040..0x004F */
 	lk->ctrl_ch.psm       = L2CAP_PSM_HID_CTRL;
-	lk->ctrl_ch.local_cid = (uint16_t)(0x0040u + (uint16_t)(conn_idx * 2));
+	lk->ctrl_ch.local_cid = (uint16_t)(0x0060u + (uint16_t)(conn_idx * 2));
 	lk->intr_ch.psm       = L2CAP_PSM_HID_INTR;
-	lk->intr_ch.local_cid = (uint16_t)(0x0041u + (uint16_t)(conn_idx * 2));
+	lk->intr_ch.local_cid = (uint16_t)(0x0061u + (uint16_t)(conn_idx * 2));
 	lk->sdp_ch.psm        = L2CAP_PSM_SDP;
-	lk->sdp_ch.local_cid  = (uint16_t)(0x0050u + (uint16_t)conn_idx);
+	lk->sdp_ch.local_cid  = (uint16_t)(0x0070u + (uint16_t)conn_idx);
 }
 
 static void _complete_pending_conn(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
@@ -749,7 +751,15 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 		for (int c = 0; c < 2; c++)
 		{
 			bt_l2cap_chan_t *ch = hid_chs[c];
-			if (ch->state == L2CAP_CH_CONFIG && !ch->local_cfg_done && ch->remote_cid != 0)
+			if (ch->state == L2CAP_CH_WAIT_CONN_RSP &&
+			    ch->conn_retry_cnt < 3u &&
+			    (now - ch->conn_sent_ms) >= 800u)
+			{
+				ch->conn_retry_cnt++;
+				_l2_log(l2, "L2_CREQ_RETRY", ch->psm, ch->conn_retry_cnt);
+				_send_conn_req(l2, lk, ch);
+			}
+			else if (ch->state == L2CAP_CH_CONFIG && !ch->local_cfg_done && ch->remote_cid != 0)
 			{
 				uint32_t elapsed = now - ch->cfg_sent_ms;
 				if (ch->cfg_retry_cnt == 0 && elapsed >= 400u)

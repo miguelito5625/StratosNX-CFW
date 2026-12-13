@@ -41,6 +41,8 @@ typedef struct _bt_l2cap_chan_t
 	bool                cfg_retried;
 	uint8_t             cfg_retry_cnt;
 	uint32_t            cfg_sent_ms;
+	uint8_t             conn_retry_cnt;
+	uint32_t            conn_sent_ms;
 } bt_l2cap_chan_t;
 
 typedef struct _bt_l2cap_link_t

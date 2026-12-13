@@ -75,7 +75,12 @@ bool bt_hci_send_cmd(bt_hci_t *hci, uint16_t opcode, const uint8_t *params, uint
 	if (plen > 0 && params)
 		memcpy(buf + 4, params, plen);
 
-	return hci->ops->send(hci->ops_ctx, buf, 4u + (size_t)plen);
+	if (!hci->ops->send(hci->ops_ctx, buf, 4u + (size_t)plen))
+	{
+		_hci_log_hex_evt(hci, "HCI_TX_CMD_ERR", NULL, opcode, plen);
+		return false;
+	}
+	return true;
 }
 
 bool bt_hci_send_acl(bt_hci_t *hci, uint16_t handle, const uint8_t *l2cap_pdu, uint16_t len)
@@ -103,7 +108,10 @@ bool bt_hci_send_acl(bt_hci_t *hci, uint16_t handle, const uint8_t *l2cap_pdu, u
 		memcpy(pkt + 5, l2cap_pdu + off, chunk);
 
 		if (!hci->ops->send(hci->ops_ctx, pkt, 5u + (size_t)chunk))
+		{
+			_hci_log_hex_evt(hci, "HCI_TX_ACL_ERR", NULL, handle, (uint8_t)chunk);
 			return false;
+		}
 
 		hci->acl_tx_count++;
 		off += chunk;
@@ -586,6 +594,7 @@ static void _dispatch_hci_event(bt_hci_t *hci, uint8_t evt_code, const uint8_t *
 			bt_acl_conn_t *c = bt_hci_find_conn(hci, handle, NULL);
 			if (c && c->feat_stage == 2u)
 			{
+				_hci_log_hex_evt(hci, "HCI_REM_FEAT", c->addr, handle, p[0]);
 				uint8_t vp[2] = {
 					(uint8_t)(handle & 0xFFu),
 					(uint8_t)((handle >> 8) & 0xFFu)
@@ -896,11 +905,11 @@ bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
 	uint8_t auth_en = 0x00u;
 	if (_hci_cmd_sync(hci, HCI_OP_WRITE_AUTH_ENABLE, &auth_en, 1, 250, &st)) ok_mask |= (1u << 4);
 
-	/* 4b. Default Link Policy = 0x0005 (Enable Role Switch | Sniff Mode).
-	 * CRITICAL: HCI_Reset resets this to 0x0000 (Role Switch DISABLED), which prevents
-	 * the Switch from becoming Master when controllers reconnect!
+	/* 4b. Default Link Policy = 0x0001 (Enable Role Switch ONLY; Sniff Mode DISABLED).
+	 * CRITICAL: HCI_Reset resets this to 0x0000 (Role Switch DISABLED). Disabling Sniff
+	 * keeps active ACL latency low (~10ms instead of 173ms sniff stalls on 3rd-party pads).
 	 */
-	static const uint8_t link_policy[2] = { 0x05u, 0x00u };
+	static const uint8_t link_policy[2] = { 0x01u, 0x00u };
 	if (_hci_cmd_sync(hci, HCI_OP_WRITE_DEF_LINK_POLICY, link_policy, 2, 250, &st)) ok_mask |= (1u << 8);
 
 	/* 5. Fast Interlaced Page Scan (interval=0x0080 / 80ms, window=0x0024 / 22.5ms) */
@@ -929,18 +938,31 @@ void bt_hci_poll(bt_hci_t *hci)
 
 	uint8_t chunk[256];
 	uint32_t rounds = 0;
+	uint32_t now = hci->ops->get_ms(hci->ops_ctx);
+	bool got_bytes = false;
 	while (rounds < 16u)
 	{
 		size_t n = hci->ops->recv(hci->ops_ctx, chunk, sizeof(chunk));
 		if (n == 0)
 			break;
+		got_bytes = true;
 		for (size_t i = 0; i < n; i++)
 			_feed_rx_byte(hci, chunk[i]);
 		rounds++;
 	}
 
+	if (got_bytes)
+	{
+		hci->rx_last_byte_ms = now;
+	}
+	else if (hci->rx_state != RX_ST_TYPE && (now - hci->rx_last_byte_ms) >= 250u)
+	{
+		/* Guard against an incomplete H4 frame ever permanently wedging the parser */
+		_hci_log_hex_evt(hci, "HCI_RX_RESYNC", NULL, hci->rx_pay_need, hci->rx_state);
+		hci->rx_state = RX_ST_TYPE;
+	}
+
 	/* Handshake watchdog: prevent a stalled auth/encryption link from holding the radio */
-	uint32_t now = hci->ops->get_ms(hci->ops_ctx);
 	for (uint32_t i = 0; i < BT_HCI_MAX_CONNS; i++)
 	{
 		bt_acl_conn_t *c = &hci->conns[i];
