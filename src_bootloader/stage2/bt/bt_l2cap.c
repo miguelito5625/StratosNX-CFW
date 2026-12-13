@@ -104,16 +104,28 @@ static void _send_conn_req(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t 
 	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CONN_REQ, _next_id(lk), p, 4);
 }
 
-static void _send_cfg_req(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
+static void _send_cfg_req_mtu(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch, uint16_t mtu)
 {
-	/* Config Request: Dest CID (2), Flags (2), MTU Option (type=1, len=2, mtu=672) */
+	/* Config Request: Dest CID (2), Flags (2), MTU Option (type=1, len=2, mtu) */
 	uint8_t p[8];
 	_put_le16(p + 0, ch->remote_cid);
 	_put_le16(p + 2, 0x0000u);
 	p[4] = 0x01u; /* Option: MTU */
 	p[5] = 0x02u; /* Length: 2 */
-	_put_le16(p + 6, L2CAP_LOCAL_MTU);
+	_put_le16(p + 6, mtu);
 	_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_REQ, _next_id(lk), p, 8);
+}
+
+static void _send_cfg_req(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
+{
+	_send_cfg_req_mtu(l2, lk, ch, L2CAP_LOCAL_MTU);
+}
+
+static void _send_info_req(bt_l2cap_t *l2, bt_l2cap_link_t *lk, uint16_t info_type)
+{
+	uint8_t p[2];
+	_put_le16(p + 0, info_type);
+	_send_sig(l2, lk->acl_handle, L2CAP_CMD_INFO_REQ, _next_id(lk), p, 2);
 }
 
 static void _send_cfg_req_empty(bt_l2cap_t *l2, bt_l2cap_link_t *lk, bt_l2cap_chan_t *ch)
@@ -139,6 +151,7 @@ static void _check_hid_ready(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk)
 	    (lk->host_initiated || lk->host_kick_sent))
 	{
 		lk->intr_kick_sent = true;
+		_l2_log(l2, "L2_TX_CREQ", L2CAP_PSM_HID_INTR, (uint8_t)conn_idx);
 		_send_conn_req(l2, lk, &lk->intr_ch);
 	}
 
@@ -183,6 +196,7 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 			{
 				uint16_t psm  = _le16(p + 0);
 				uint16_t scid = _le16(p + 2);
+				_l2_log(l2, "L2_RX_CREQ", psm, (uint8_t)scid);
 				bt_l2cap_chan_t *ch = NULL;
 				if (psm == L2CAP_PSM_HID_CTRL) ch = &lk->ctrl_ch;
 				else if (psm == L2CAP_PSM_HID_INTR) ch = &lk->intr_ch;
@@ -216,7 +230,6 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 					{
 						ch->conn_pending = false;
 						ch->state        = L2CAP_CH_CONFIG;
-						_l2_log(l2, "L2_CONN_REQ", psm, id);
 
 						_put_le16(rsp + 0, ch->local_cid);
 						_put_le16(rsp + 2, scid);
@@ -245,6 +258,7 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 				uint16_t dcid   = _le16(p + 0);
 				uint16_t scid   = _le16(p + 2);
 				uint16_t result = _le16(p + 4);
+				_l2_log(l2, "L2_RX_CRSP", result, (uint8_t)dcid);
 				bt_l2cap_chan_t *ch = _find_ch_by_local_cid(lk, scid);
 				if (ch)
 				{
@@ -267,14 +281,33 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 			{
 				uint16_t dcid  = _le16(p + 0);
 				uint16_t flags = _le16(p + 2);
+				_l2_log(l2, "L2_RX_CFGRQ", dcid, (uint8_t)clen);
 				bt_l2cap_chan_t *ch = _find_ch_by_local_cid(lk, dcid);
 				if (ch && ch->remote_cid != 0)
 				{
-					uint8_t rsp[6];
+					/* Echo accepted MTU option if present (required by some 3rd-party BT stacks) */
+					uint8_t rsp[10];
+					uint16_t rlen = 6u;
 					_put_le16(rsp + 0, ch->remote_cid);
 					_put_le16(rsp + 2, flags & 0x0001u);
 					_put_le16(rsp + 4, 0x0000u); /* Success */
-					_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_RSP, id, rsp, 6);
+					uint16_t opt = 4u;
+					while (opt + 2u <= clen)
+					{
+						uint8_t otype = p[opt] & 0x7Fu;
+						uint8_t olen  = p[opt + 1u];
+						if (opt + 2u + olen > clen)
+							break;
+						if (otype == 0x01u && olen == 2u && rlen + 4u <= sizeof(rsp))
+						{
+							rsp[rlen++] = 0x01u;
+							rsp[rlen++] = 0x02u;
+							rsp[rlen++] = p[opt + 2u];
+							rsp[rlen++] = p[opt + 3u];
+						}
+						opt += (uint16_t)(2u + olen);
+					}
+					_send_sig(l2, lk->acl_handle, L2CAP_CMD_CFG_RSP, id, rsp, rlen);
 
 					if ((flags & 0x0001u) == 0)
 					{
@@ -291,6 +324,7 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 				uint16_t scid   = _le16(p + 0);
 				uint16_t flags  = _le16(p + 2);
 				uint16_t result = _le16(p + 4);
+				_l2_log(l2, "L2_RX_CFGRS", result, (uint8_t)scid);
 				bt_l2cap_chan_t *ch = _find_ch_by_local_cid(lk, scid);
 				if (ch)
 				{
@@ -301,10 +335,25 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 					}
 					else if (result != 0x0000u && !ch->cfg_retried)
 					{
-						/* Peer disliked MTU option: retry once with default empty config */
-						_l2_log(l2, "L2_CFG_ERR", ch->psm, (uint8_t)result);
+						/* Adopt peer-proposed MTU if provided, else retry empty default config */
+						uint16_t peer_mtu = 0;
+						uint16_t opt = 6u;
+						while (opt + 2u <= clen)
+						{
+							uint8_t otype = p[opt] & 0x7Fu;
+							uint8_t olen  = p[opt + 1u];
+							if (opt + 2u + olen > clen)
+								break;
+							if (otype == 0x01u && olen == 2u)
+								peer_mtu = _le16(p + opt + 2u);
+							opt += (uint16_t)(2u + olen);
+						}
+						_l2_log(l2, "L2_CFG_ERR", peer_mtu ? peer_mtu : ch->psm, (uint8_t)result);
 						ch->cfg_retried = true;
-						_send_cfg_req_empty(l2, lk, ch);
+						if (peer_mtu >= 48u)
+							_send_cfg_req_mtu(l2, lk, ch, peer_mtu);
+						else
+							_send_cfg_req_empty(l2, lk, ch);
 					}
 				}
 			}
@@ -315,6 +364,7 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 			{
 				uint16_t dcid = _le16(p + 0);
 				uint16_t scid = _le16(p + 2);
+				_l2_log(l2, "L2_RX_DREQ", dcid, (uint8_t)scid);
 				uint8_t rsp[4];
 				_put_le16(rsp + 0, dcid);
 				_put_le16(rsp + 2, scid);
@@ -345,12 +395,14 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 			if (clen >= 2u)
 			{
 				uint16_t info_type = _le16(p + 0);
+				_l2_log(l2, "L2_RX_IREQ", info_type, id);
 				if (info_type == 0x0002u) /* Extended Features Mask */
 				{
 					uint8_t rsp[8];
 					_put_le16(rsp + 0, info_type);
 					_put_le16(rsp + 2, 0x0000u); /* Success */
-					rsp[4] = 0x00u; rsp[5] = 0x00u; rsp[6] = 0x00u; rsp[7] = 0x00u;
+					/* Bit 7 (0x80) = Fixed Channels Supported (matches Horizon OS BlueDroid) */
+					rsp[4] = 0x80u; rsp[5] = 0x00u; rsp[6] = 0x00u; rsp[7] = 0x00u;
 					_send_sig(l2, lk->acl_handle, L2CAP_CMD_INFO_RSP, id, rsp, 8);
 				}
 				else if (info_type == 0x0003u) /* Fixed Channels Supported */
@@ -372,7 +424,17 @@ static void _handle_signaling(bt_l2cap_t *l2, int conn_idx, bt_l2cap_link_t *lk,
 			}
 			break;
 
+		case L2CAP_CMD_INFO_RSP:
+			if (clen >= 4u)
+				_l2_log(l2, "L2_RX_IRSP", _le16(p + 0), p[2]);
+			break;
+
+		case L2CAP_CMD_REJECT:
+			_l2_log(l2, "L2_RX_REJ", (clen >= 2u) ? _le16(p + 0) : 0u, id);
+			break;
+
 		default:
+			_l2_log(l2, "L2_RX_UNK", (uint16_t)code, (uint8_t)clen);
 			break;
 		}
 
@@ -444,6 +506,13 @@ static void _on_acl_encrypted(void *user, int conn_idx, uint16_t handle,
 
 	lk->encrypted       = true;
 	lk->encrypted_ts_ms = l2->hci->ops->get_ms(l2->hci->ops_ctx);
+
+	/* Match Horizon OS (BlueDroid) / BlueZ: send L2CAP Information Request (Extended Features) */
+	if (!lk->info_req_sent)
+	{
+		lk->info_req_sent = true;
+		_send_info_req(l2, lk, 0x0002u);
+	}
 
 	/* Complete any controller CONN_REQ that arrived while encryption was in progress */
 	_complete_pending_conn(l2, lk, &lk->ctrl_ch);
@@ -539,13 +608,13 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 			continue;
 
 		/*
-		 * If controller initiated ACL+Encryption but didn't initiate L2CAP within 400ms,
+		 * If controller initiated ACL+Encryption but didn't initiate L2CAP within 650ms,
 		 * proactively open HID Control (0x0011) -> HID Interrupt (0x0013) from the host!
 		 */
 		if (!lk->host_kick_sent &&
 		    lk->ctrl_ch.state == L2CAP_CH_CLOSED &&
 		    !lk->ctrl_ch.conn_pending &&
-		    (now - lk->encrypted_ts_ms) >= 400u)
+		    (now - lk->encrypted_ts_ms) >= 650u)
 		{
 			lk->host_kick_sent = true;
 			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_CTRL, (uint8_t)i);
@@ -555,7 +624,7 @@ void bt_l2cap_poll(bt_l2cap_t *l2)
 		         lk->ctrl_ch.state == L2CAP_CH_OPEN &&
 		         lk->intr_ch.state == L2CAP_CH_CLOSED &&
 		         !lk->intr_ch.conn_pending &&
-		         (now - lk->encrypted_ts_ms) >= 1200u)
+		         (now - lk->encrypted_ts_ms) >= 1500u)
 		{
 			lk->intr_kick_sent = true;
 			_l2_log(l2, "L2_HOST_KICK", L2CAP_PSM_HID_INTR, (uint8_t)i);

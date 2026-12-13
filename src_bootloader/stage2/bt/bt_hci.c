@@ -313,7 +313,16 @@ static void _handle_evt_conn_complete(bt_hci_t *hci, const uint8_t *p, uint8_t p
 	if (enc_en)
 	{
 		if (c->is_master)
+		{
+			c->feat_stage = 1u;
 			_set_link_supervision_timeout(hci, handle, 0x1400u);
+		}
+		else
+		{
+			uint8_t fp[2] = { (uint8_t)(handle & 0xFFu), (uint8_t)((handle >> 8) & 0xFFu) };
+			c->feat_stage = 2u;
+			bt_hci_send_cmd(hci, HCI_OP_READ_REMOTE_FEATURES, fp, 2);
+		}
 		if (hci->cb.on_acl_encrypted)
 			hci->cb.on_acl_encrypted(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
 	}
@@ -422,9 +431,21 @@ static void _handle_evt_encryption_change(bt_hci_t *hci, const uint8_t *p, uint8
 		c->state_ts_ms = hci->ops->get_ms(hci->ops_ctx);
 		if (!was_enc)
 		{
-			/* Set 3.2-second link supervision timeout (legal when Master) */
+			/*
+			 * Follow Horizon OS (BlueDroid) post-encryption sequence one HCI command at a time:
+			 * Write_Link_Supervision_Timeout -> Read_Remote_Features -> Read_Remote_Version.
+			 */
 			if (c->is_master)
+			{
+				c->feat_stage = 1u;
 				_set_link_supervision_timeout(hci, handle, 0x1400u);
+			}
+			else
+			{
+				uint8_t fp[2] = { (uint8_t)(handle & 0xFFu), (uint8_t)((handle >> 8) & 0xFFu) };
+				c->feat_stage = 2u;
+				bt_hci_send_cmd(hci, HCI_OP_READ_REMOTE_FEATURES, fp, 2);
+			}
 			if (hci->cb.on_acl_encrypted)
 				hci->cb.on_acl_encrypted(hci->cb_user, idx, handle, c->addr, c->ctrl_type, c->host_initiated);
 		}
@@ -535,12 +556,70 @@ static void _dispatch_hci_event(bt_hci_t *hci, uint8_t evt_code, const uint8_t *
 			hci->last_cc_seq++;
 			if (hci->ready && p[3] != 0x00u)
 				_hci_log_hex_evt(hci, "HCI_CMD_CC_ERR", NULL, hci->last_cc_op, p[3]);
+
+			/* Chain Read_Remote_Supported_Features cleanly after Write_Link_Supervision_Timeout */
+			if (hci->ready && hci->last_cc_op == HCI_OP_WRITE_LINK_SUP_TIMEOUT)
+			{
+				for (uint32_t i = 0; i < BT_HCI_MAX_CONNS; i++)
+				{
+					bt_acl_conn_t *c = &hci->conns[i];
+					if (c->in_use && c->feat_stage == 1u)
+					{
+						uint8_t fp[2] = {
+							(uint8_t)(c->handle & 0xFFu),
+							(uint8_t)((c->handle >> 8) & 0xFFu)
+						};
+						c->feat_stage = 2u;
+						bt_hci_send_cmd(hci, HCI_OP_READ_REMOTE_FEATURES, fp, 2);
+						break;
+					}
+				}
+			}
+		}
+		break;
+
+	case HCI_EVT_READ_REM_FEATURES_CMP:
+		if (plen >= 3u)
+		{
+			uint16_t handle = _le16(p + 1) & 0x0FFFu;
+			bt_acl_conn_t *c = bt_hci_find_conn(hci, handle, NULL);
+			if (c && c->feat_stage == 2u)
+			{
+				uint8_t vp[2] = {
+					(uint8_t)(handle & 0xFFu),
+					(uint8_t)((handle >> 8) & 0xFFu)
+				};
+				c->feat_stage = 3u;
+				bt_hci_send_cmd(hci, HCI_OP_READ_REMOTE_VERSION, vp, 2);
+			}
+		}
+		break;
+
+	case HCI_EVT_READ_REM_VERSION_CMP:
+		if (plen >= 8u)
+		{
+			uint16_t handle = _le16(p + 1) & 0x0FFFu;
+			uint8_t  lmp_ver = p[3];
+			uint16_t mfg_id  = _le16(p + 4);
+			bt_acl_conn_t *c = bt_hci_find_conn(hci, handle, NULL);
+			if (c)
+			{
+				c->feat_stage = 4u;
+				_hci_log_hex_evt(hci, "HCI_REM_VER", c->addr, mfg_id, lmp_ver);
+			}
 		}
 		break;
 
 	case HCI_EVT_NUM_COMPLETED_PKTS:
+	case HCI_EVT_MAX_SLOTS_CHANGE:
+	case HCI_EVT_MODE_CHANGE:
+	case HCI_EVT_ENC_KEY_REFRESH_CMP:
 	case HCI_EVT_LINK_KEY_NOTIFY:
+		break;
+
 	default:
+		if (hci->ready)
+			_hci_log_hex_evt(hci, "HCI_EVT_MISC", NULL, (uint16_t)evt_code, plen);
 		break;
 	}
 }

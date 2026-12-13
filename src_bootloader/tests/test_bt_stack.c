@@ -111,6 +111,9 @@ typedef struct _sim_bcm_t
 	uint8_t  last_accept_role;
 	uint16_t last_hid_out_len;
 	uint32_t l2_pending_rsps;
+	uint32_t rem_feat_cmds;
+	uint32_t rem_ver_cmds;
+	uint32_t l2_info_reqs;
 
 	uint32_t pin_neg_replies;
 	uint32_t io_cap_neg_replies;
@@ -498,6 +501,35 @@ static void sim_handle_hci_cmd(sim_bcm_t *sim, uint16_t op, const uint8_t *p, ui
 		break;
 	}
 
+	case HCI_OP_READ_REMOTE_FEATURES:
+	{
+		sim->rem_feat_cmds++;
+		sim_emit_cmd_status(sim, 0x00u, op);
+		uint16_t handle = (plen >= 2) ? _le16(p) : 0;
+		uint8_t ev[11];
+		memset(ev, 0, sizeof(ev));
+		ev[0] = 0x00u;
+		_put_le16(ev + 1, handle);
+		ev[3] = 0xFFu;
+		sim_emit_evt(sim, HCI_EVT_READ_REM_FEATURES_CMP, ev, 11);
+		break;
+	}
+
+	case HCI_OP_READ_REMOTE_VERSION:
+	{
+		sim->rem_ver_cmds++;
+		sim_emit_cmd_status(sim, 0x00u, op);
+		uint16_t handle = (plen >= 2) ? _le16(p) : 0;
+		uint8_t ev[8];
+		ev[0] = 0x00u;
+		_put_le16(ev + 1, handle);
+		ev[3] = 0x08u; /* BT 4.2 */
+		_put_le16(ev + 4, 0x000Fu); /* Broadcom */
+		_put_le16(ev + 6, 0x220Eu);
+		sim_emit_evt(sim, HCI_EVT_READ_REM_VERSION_CMP, ev, 8);
+		break;
+	}
+
 	case HCI_OP_DISCONNECT:
 	{
 		sim->disconnect_cmds++;
@@ -630,6 +662,19 @@ static void sim_handle_hci_acl(sim_bcm_t *sim, uint16_t handle, const uint8_t *a
 			break;
 
 		case 0x05u: /* L2CAP Config Rsp from Host */
+			break;
+
+		case 0x0Au: /* L2CAP Info Req from Host */
+			if (sl >= 2)
+			{
+				sim->l2_info_reqs++;
+				uint16_t itype = _le16(sd + 0);
+				uint8_t rsp[8];
+				_put_le16(rsp + 0, itype);
+				_put_le16(rsp + 2, 0x0000u); /* Success */
+				rsp[4] = 0x80u; rsp[5] = 0x00u; rsp[6] = 0x00u; rsp[7] = 0x00u;
+				sim_emit_l2cap_sig(sim, handle, 0x0Bu /* INFO_RSP */, id, rsp, 8, 0);
+			}
 			break;
 		}
 	}
@@ -1255,6 +1300,10 @@ static bool test_passive_reconnect_pro_controller_and_hid_reports(void)
 	sim_pump(&mgr, &sim, 20, 20);
 
 	CHECK(sim.devs[2].ctrl_open && sim.devs[2].intr_open, "L2CAP HID channels not open");
+	CHECK(sim.rem_feat_cmds >= 1u && sim.rem_ver_cmds >= 1u,
+	      "Host did not query Read_Remote_Features/Version (f=%u v=%u)",
+	      sim.rem_feat_cmds, sim.rem_ver_cmds);
+	CHECK(sim.l2_info_reqs >= 1u, "Host did not send L2CAP_INFO_REQ (0x0002)");
 	CHECK(sim.last_hid_out_len == 50u, "HID Output Report must be full 50 bytes (got %u)", sim.last_hid_out_len);
 	CHECK(sim.devs[2].hid_subcmd_03_count >= 1u && sim.devs[2].last_input_mode == 0x30u,
 	      "Nintendo subcmd 0x03 (Full Mode 0x30) not sent");

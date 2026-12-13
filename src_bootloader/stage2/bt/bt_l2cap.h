@@ -48,6 +48,7 @@ typedef struct _bt_l2cap_link_t
 	bool             hid_ready_notified;
 	bool             host_kick_sent;
 	bool             intr_kick_sent;
+	bool             info_req_sent;
 	uint16_t         acl_handle;
 	uint8_t          addr[6];
 	bt_ctrl_type_t   ctrl_type;

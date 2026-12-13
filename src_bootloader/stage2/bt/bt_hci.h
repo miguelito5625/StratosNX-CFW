@@ -31,6 +31,8 @@
 #define HCI_OP_PIN_CODE_REQ_NEG_REPLY  0x040Eu
 #define HCI_OP_AUTH_REQUESTED          0x0411u
 #define HCI_OP_SET_CONN_ENCRYPTION     0x0413u
+#define HCI_OP_READ_REMOTE_FEATURES    0x041Bu
+#define HCI_OP_READ_REMOTE_VERSION     0x041Du
 #define HCI_OP_IO_CAP_REQ_NEG_REPLY    0x0434u
 
 #define HCI_OP_SWITCH_ROLE             0x080Bu
@@ -52,14 +54,19 @@
 #define HCI_EVT_DISCONN_COMPLETE       0x05u
 #define HCI_EVT_AUTH_COMPLETE          0x06u
 #define HCI_EVT_ENCRYPTION_CHANGE      0x08u
+#define HCI_EVT_READ_REM_FEATURES_CMP  0x0Bu
+#define HCI_EVT_READ_REM_VERSION_CMP   0x0Cu
 #define HCI_EVT_CMD_COMPLETE           0x0Eu
 #define HCI_EVT_CMD_STATUS             0x0Fu
 #define HCI_EVT_HW_ERROR               0x10u
 #define HCI_EVT_ROLE_CHANGE            0x12u
 #define HCI_EVT_NUM_COMPLETED_PKTS     0x13u
+#define HCI_EVT_MODE_CHANGE            0x14u
 #define HCI_EVT_PIN_CODE_REQ           0x16u
 #define HCI_EVT_LINK_KEY_REQ           0x17u
 #define HCI_EVT_LINK_KEY_NOTIFY        0x18u
+#define HCI_EVT_MAX_SLOTS_CHANGE       0x1Bu
+#define HCI_EVT_ENC_KEY_REFRESH_CMP    0x30u
 #define HCI_EVT_IO_CAP_REQ             0x31u
 
 typedef enum _bt_acl_state_t
@@ -77,6 +84,7 @@ typedef struct _bt_acl_conn_t
 	bool                host_initiated;
 	bool                is_master;
 	bool                role_switch_tried;
+	uint8_t             feat_stage;      /* 0=idle, 1=wait_sup_tmo, 2=wait_feat, 3=wait_ver, 4=done */
 	uint16_t            handle;
 	uint8_t             addr[6];         /* Canonical MSB-first MAC */
 	bt_ctrl_type_t      ctrl_type;
