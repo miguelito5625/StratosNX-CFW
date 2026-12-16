@@ -1,0 +1,1585 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Catálogo OQB NX-Links</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1f2630;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --success: #22c55e;
+      --success-hover: #16a34a;
+      --warning: #f59e0b;
+      --purple: #a855f7;
+      --danger: #ef4444;
+      --radius: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(13, 17, 23, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+    }
+
+    .header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      display: grid;
+      place-items: center;
+      font-size: 1.2rem;
+      flex-shrink: 0;
+    }
+
+    .brand-text h1 {
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+
+    .brand-text span {
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: block;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: #28313e;
+      border-color: #48525e;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-download {
+      background: var(--success);
+      border-color: var(--success);
+      color: #062811;
+    }
+
+    .btn-download:hover {
+      background: var(--success-hover);
+      border-color: var(--success-hover);
+      color: #fff;
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 0.82rem;
+    }
+
+    input[type="file"] {
+      display: none;
+    }
+
+    /* Banner / Status */
+    .status-banner {
+      max-width: 1440px;
+      margin: 16px auto 0;
+      padding: 0 24px;
+    }
+
+    .notice-box {
+      background: rgba(59, 130, 246, 0.1);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.88rem;
+    }
+
+    .notice-box.warning {
+      background: rgba(245, 158, 11, 0.1);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    /* Category Tabs */
+    .tabs-wrap {
+      max-width: 1440px;
+      margin: 18px auto 0;
+      padding: 0 24px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+      border-color: #48525e;
+    }
+
+    .tab-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .tab-count {
+      background: rgba(255, 255, 255, 0.12);
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+    }
+
+    .tab-btn.active .tab-count {
+      background: rgba(0, 0, 0, 0.25);
+    }
+
+    /* Toolbar */
+    .toolbar {
+      max-width: 1440px;
+      margin: 14px auto 0;
+      padding: 0 24px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .search-box {
+      flex: 1 1 300px;
+      position: relative;
+    }
+
+    .search-box input {
+      width: 100%;
+      padding: 10px 14px 10px 38px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.92rem;
+      outline: none;
+    }
+
+    .search-box input:focus {
+      border-color: var(--accent);
+    }
+
+    .search-box::before {
+      content: "🔍";
+      position: absolute;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 0.9rem;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+
+    select {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.88rem;
+      outline: none;
+      cursor: pointer;
+    }
+
+    select:focus {
+      border-color: var(--accent);
+    }
+
+    .checkbox-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.86rem;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .stats {
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-left: auto;
+    }
+
+    /* Main */
+    main {
+      max-width: 1440px;
+      margin: 20px auto 48px;
+      padding: 0 24px;
+    }
+
+    /* Loading / Error State */
+    .state-box {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 56px 24px;
+      text-align: center;
+    }
+
+    .state-box h2 {
+      font-size: 1.25rem;
+      margin-bottom: 8px;
+    }
+
+    .state-box p {
+      color: var(--muted);
+      max-width: 560px;
+      margin: 0 auto 18px;
+      font-size: 0.94rem;
+    }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      margin: 0 auto 14px;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: #48525e;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .card-top {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+
+    .card-icon {
+      width: 54px;
+      height: 54px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      object-fit: cover;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      font-size: 1.4rem;
+      overflow: hidden;
+    }
+
+    .card-icon img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .card-head {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 5px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: rgba(59, 130, 246, 0.16);
+      color: #60a5fa;
+      border: 1px solid rgba(59, 130, 246, 0.28);
+    }
+
+    .badge-featured {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    .badge-success {
+      background: rgba(34, 197, 94, 0.15);
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.3);
+    }
+
+    .badge-purple {
+      background: rgba(168, 85, 247, 0.16);
+      color: #c084fc;
+      border-color: rgba(168, 85, 247, 0.3);
+    }
+
+    .badge-muted {
+      background: var(--surface-2);
+      color: var(--muted);
+      border-color: var(--border);
+    }
+
+    .card-title {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.3;
+      cursor: pointer;
+      word-break: break-word;
+    }
+
+    .card-title:hover {
+      color: var(--accent);
+    }
+
+    .card-meta {
+      font-size: 0.79rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      margin-top: 4px;
+    }
+
+    .card-desc {
+      font-size: 0.83rem;
+      color: #b1bac4;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .card-actions {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid rgba(48, 54, 61, 0.6);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .card-actions .btn-download,
+    .card-actions .btn-primary {
+      flex: 1;
+    }
+
+    /* Pagination */
+    .pagination {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 10px;
+      margin-top: 28px;
+      flex-wrap: wrap;
+    }
+
+    .page-info {
+      font-size: 0.88rem;
+      color: var(--muted);
+      padding: 0 8px;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.76);
+      z-index: 100;
+      display: none;
+      place-items: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: grid;
+    }
+
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      max-width: 780px;
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 22px;
+      position: relative;
+    }
+
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 14px;
+    }
+
+    .modal-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .modal-title {
+      font-size: 1.2rem;
+      font-weight: 700;
+      word-break: break-word;
+    }
+
+    .modal-close {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1.05rem;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .modal-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 14px;
+      font-size: 0.84rem;
+    }
+
+    .meta-item span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.74rem;
+    }
+
+    .modal-note {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.86rem;
+      color: #fde68a;
+      margin-bottom: 14px;
+    }
+
+    .modal-desc {
+      font-size: 0.92rem;
+      color: #c9d1d9;
+      margin-bottom: 16px;
+      white-space: pre-line;
+    }
+
+    .parts-section {
+      margin-bottom: 16px;
+    }
+
+    .parts-section h4 {
+      font-size: 0.9rem;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .part-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .part-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .part-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .part-name {
+      font-size: 0.86rem;
+      font-weight: 600;
+      word-break: break-all;
+    }
+
+    .part-url {
+      font-size: 0.74rem;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    .modal-footer {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      background: #1f2937;
+      color: #fff;
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      z-index: 200;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 640px) {
+      header, .status-banner, .tabs-wrap, .toolbar, main {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .stats {
+        margin-left: 0;
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon">🎮</div>
+        <div class="brand-text">
+          <h1>Catálogo OQB NX-Links</h1>
+          <span>CFW, Firmwares, Homebrew Apps y Ports para Nintendo Switch</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <input type="file" id="fileInput" accept=".json,application/json" />
+        <button type="button" class="btn" id="btnReloadRemote" title="Volver a descargar nx-links.json desde GitHub">
+          🔄 Actualizar remoto
+        </button>
+        <button type="button" class="btn btn-primary" id="btnLoadLocal">
+          📂 Cargar JSON local
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="status-banner" id="statusBanner" style="display:none;"></div>
+
+  <nav class="tabs-wrap" id="categoryTabs" style="display:none;"></nav>
+
+  <section class="toolbar" id="toolbar" style="display:none;">
+    <div class="search-box">
+      <input type="search" id="searchInput" placeholder="Buscar por nombre, alias (gta, zelda, cod...), créditos o descripción..." />
+    </div>
+    <select id="subFilter" title="Subcategoría">
+      <option value="all">Todas las subcategorías</option>
+    </select>
+    <select id="sortSelect" title="Ordenar por">
+      <option value="default">Orden original</option>
+      <option value="featured">Destacados primero</option>
+      <option value="updated_desc">Más recientes</option>
+      <option value="title_asc">Nombre (A-Z)</option>
+      <option value="parts_desc">Más partes</option>
+    </select>
+    <label class="checkbox-pill" title="Mostrar solo destacados o sugeridos">
+      <input type="checkbox" id="onlyFeatured" />
+      ⭐ Destacados
+    </label>
+    <div class="stats" id="statsLabel">0 elementos</div>
+  </section>
+
+  <main>
+    <div class="state-box" id="stateBox">
+      <div class="spinner" id="stateSpinner"></div>
+      <h2 id="stateTitle">Cargando catálogo desde GitHub...</h2>
+      <p id="stateDesc">Obteniendo <code>nx-links.json</code> desde ohquebacan/OQB-HATS-PACK.</p>
+      <div id="stateActions" style="display:none; gap:10px; justify-content:center; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="btnRetry">🔄 Reintentar</button>
+        <button type="button" class="btn" id="btnLoadLocalEmpty">📂 Seleccionar JSON local</button>
+      </div>
+    </div>
+
+    <div class="grid" id="catalogGrid"></div>
+    <div class="pagination" id="pagination"></div>
+  </main>
+
+  <div class="modal-backdrop" id="detailModal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="card-icon" id="modalIcon">📦</div>
+          <div>
+            <div class="badges" id="modalBadges"></div>
+            <h3 class="modal-title" id="modalTitle"></h3>
+          </div>
+        </div>
+        <button type="button" class="modal-close" id="modalClose" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-meta-grid" id="modalMeta"></div>
+      <div class="modal-note" id="modalNote" style="display:none;"></div>
+      <p class="modal-desc" id="modalDesc" style="display:none;"></p>
+      <div id="modalPartsContainer"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const REMOTE_JSON_URL = 'https://raw.githubusercontent.com/ohquebacan/OQB-HATS-PACK/main/nx-links.json';
+    const PAGE_SIZE = 24;
+
+    const CATEGORIES = [
+      { id: 'all', label: 'Todo', icon: '📚' },
+      { id: 'cfw', label: 'CFW & Packs', icon: '⚡' },
+      { id: 'firmwares', label: 'Firmwares', icon: '💿' },
+      { id: 'bootloaders', label: 'Bootloaders & Payloads', icon: '🚀' },
+      { id: 'apps', label: 'Apps Homebrew', icon: '🧩' },
+      { id: 'ports_propios', label: 'Ports Propios', icon: '🕹️' },
+      { id: 'ports', label: 'Ports', icon: '🎮' },
+      { id: 'ports_nsp', label: 'Ports NSP', icon: '📦' }
+    ];
+
+    let allItems = [];
+    let filteredItems = [];
+    let sagaAliases = {};
+    let activeCategory = 'all';
+    let currentPage = 1;
+    let searchTimer = null;
+
+    const fileInput = document.getElementById('fileInput');
+    const btnReloadRemote = document.getElementById('btnReloadRemote');
+    const btnLoadLocal = document.getElementById('btnLoadLocal');
+    const btnRetry = document.getElementById('btnRetry');
+    const btnLoadLocalEmpty = document.getElementById('btnLoadLocalEmpty');
+    const statusBanner = document.getElementById('statusBanner');
+    const categoryTabs = document.getElementById('categoryTabs');
+    const toolbar = document.getElementById('toolbar');
+    const searchInput = document.getElementById('searchInput');
+    const subFilter = document.getElementById('subFilter');
+    const sortSelect = document.getElementById('sortSelect');
+    const onlyFeatured = document.getElementById('onlyFeatured');
+    const statsLabel = document.getElementById('statsLabel');
+    const stateBox = document.getElementById('stateBox');
+    const stateSpinner = document.getElementById('stateSpinner');
+    const stateTitle = document.getElementById('stateTitle');
+    const stateDesc = document.getElementById('stateDesc');
+    const stateActions = document.getElementById('stateActions');
+    const catalogGrid = document.getElementById('catalogGrid');
+    const pagination = document.getElementById('pagination');
+    const detailModal = document.getElementById('detailModal');
+    const modalClose = document.getElementById('modalClose');
+    const toast = document.getElementById('toast');
+
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => toast.classList.remove('show'), 2600);
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(url) {
+      if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
+        return url.trim();
+      }
+      return '';
+    }
+
+    function fileNameFromUrl(url) {
+      try {
+        const clean = url.split('?')[0].split('#')[0];
+        const parts = clean.split('/');
+        return decodeURIComponent(parts[parts.length - 1] || 'archivo');
+      } catch {
+        return 'archivo';
+      }
+    }
+
+    function triggerDownload(url, filename) {
+      const safe = safeHttpUrl(url);
+      if (!safe) return;
+      const a = document.createElement('a');
+      a.href = safe;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.download = filename || fileNameFromUrl(safe);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    function triggerMultipleDownloads(urls) {
+      const valid = urls.map(safeHttpUrl).filter(Boolean);
+      if (!valid.length) return;
+      showToast(`Iniciando ${valid.length} descarga(s)...`);
+      valid.forEach((url, idx) => {
+        setTimeout(() => triggerDownload(url), idx * 450);
+      });
+    }
+
+    function copyText(text, msg) {
+      if (!navigator.clipboard) {
+        showToast('Tu navegador no permite copiar automáticamente.');
+        return;
+      }
+      navigator.clipboard.writeText(text).then(
+        () => showToast(msg || 'Enlace copiado'),
+        () => showToast('No se pudo copiar el enlace')
+      );
+    }
+
+    function buildSearchAliases(title) {
+      const lower = title.toLowerCase();
+      const extra = [];
+      for (const [saga, aliases] of Object.entries(sagaAliases)) {
+        const sagaLow = saga.toLowerCase();
+        if (lower.includes(sagaLow) || aliases.some((a) => lower.includes(a.toLowerCase()))) {
+          extra.push(saga, ...aliases);
+        }
+      }
+      return extra.join(' ');
+    }
+
+    function normalizeCatalog(data) {
+      const items = [];
+      const descriptions = data.apps_descripciones || {};
+      const suggestedSet = new Set(Array.isArray(data.bacan_sugeridas) ? data.bacan_sugeridas : []);
+      const fwTags = data.firmwares_etiquetas || {};
+      const cfwDetails = data.cfws_detalle || {};
+      const portIconsMap = data.iconos_ports || {};
+      const shortcutIcons = data.iconos_acceso_directo || {};
+      sagaAliases = (data.ports_etiquetas && data.ports_etiquetas.sagas_alias) ? data.ports_etiquetas.sagas_alias : {};
+
+      let idxCounter = 0;
+
+      function pushItem(item) {
+        item._order = idxCounter++;
+        const allUrls = [];
+        if (item.url) allUrls.push(item.url);
+        if (Array.isArray(item.partes)) allUrls.push(...item.partes);
+        if (Array.isArray(item.secciones)) {
+          item.secciones.forEach((s) => {
+            if (Array.isArray(s.partes)) allUrls.push(...s.partes);
+          });
+        }
+        if (Array.isArray(item.dlc)) allUrls.push(...item.dlc);
+        item.allDownloadUrls = [...new Set(allUrls.map(safeHttpUrl).filter(Boolean))];
+        item.partsCount = item.partes ? item.partes.length : (item.url ? 1 : 0);
+        item._searchBlob = [
+          item.title,
+          item.categoryLabel,
+          item.subCategory,
+          item.credits,
+          item.version,
+          item.description,
+          item.note,
+          buildSearchAliases(item.title)
+        ].filter(Boolean).join(' ').toLowerCase();
+        items.push(item);
+      }
+
+      // 1. CFW & Packs
+      if (data.cfws_v2 && typeof data.cfws_v2 === 'object') {
+        for (const [groupName, entries] of Object.entries(data.cfws_v2)) {
+          if (!entries || typeof entries !== 'object') continue;
+          for (const [name, url] of Object.entries(entries)) {
+            const det = cfwDetails[name] || {};
+            pushItem({
+              id: `cfw-${idxCounter}`,
+              category: 'cfw',
+              categoryLabel: 'CFW & Packs',
+              subCategory: det.grupo || groupName,
+              title: name,
+              url: safeHttpUrl(url),
+              description: det.desc || '',
+              badgeExtra: det.etiqueta || '',
+              featured: true,
+              iconEmoji: '⚡'
+            });
+          }
+        }
+      }
+
+      [
+        { key: 'nexus_bacan_2', title: 'OQB Nexus Bacán 2' },
+        { key: 'nexus_bacan', title: 'OQB Nexus Bacán' }
+      ].forEach((nx) => {
+        const obj = data[nx.key];
+        if (obj && obj.url) {
+          const fwList = Array.isArray(obj.firmwares) ? obj.firmwares.join(', ') : '';
+          pushItem({
+            id: `cfw-${idxCounter}`,
+            category: 'cfw',
+            categoryLabel: 'CFW & Packs',
+            subCategory: 'Nexus Bacán',
+            title: nx.title,
+            url: safeHttpUrl(obj.url),
+            version: obj.atmosphere ? `AMS ${obj.atmosphere}` : '',
+            size: obj.tamano || '',
+            description: [
+              fwList ? `Firmwares compatibles: ${fwList}` : '',
+              obj.oc ? 'Incluye soporte Overclock (OC)' : ''
+            ].filter(Boolean).join('\n'),
+            badgeExtra: obj.oc ? 'OC' : '',
+            featured: true,
+            iconEmoji: '⚡'
+          });
+        }
+      });
+
+      if (data.cfws && typeof data.cfws === 'object') {
+        for (const [groupName, entries] of Object.entries(data.cfws)) {
+          if (!entries || typeof entries !== 'object') continue;
+          for (const [name, url] of Object.entries(entries)) {
+            pushItem({
+              id: `cfw-${idxCounter}`,
+              category: 'cfw',
+              categoryLabel: 'CFW & Packs',
+              subCategory: groupName,
+              title: name,
+              url: safeHttpUrl(url),
+              iconEmoji: '⚡'
+            });
+          }
+        }
+      }
+
+      // 2. Firmwares
+      if (data.firmwares && typeof data.firmwares === 'object') {
+        for (const [name, url] of Object.entries(data.firmwares)) {
+          const tag = fwTags[name] || {};
+          pushItem({
+            id: `fw-${idxCounter}`,
+            category: 'firmwares',
+            categoryLabel: 'Firmwares',
+            subCategory: 'Horizon OS',
+            title: name,
+            url: safeHttpUrl(url),
+            description: tag.nota || '',
+            badgeExtra: tag.etiqueta || '',
+            updated: tag.pack_minimo || '',
+            featured: Boolean(tag.etiqueta),
+            iconEmoji: '💿'
+          });
+        }
+      }
+
+      // 3. Bootloaders & Payloads
+      const bootSeen = new Set();
+      [
+        { key: 'bootloaders', sub: 'Bootloader', emoji: '🚀' },
+        { key: 'hekate', sub: 'Hekate', emoji: '🚀' },
+        { key: 'payloads', sub: 'Payload', emoji: '💉' },
+        { key: 'hekate_ipl', sub: 'Configuración', emoji: '📄' }
+      ].forEach((src) => {
+        const obj = data[src.key];
+        if (!obj || typeof obj !== 'object') return;
+        for (const [name, url] of Object.entries(obj)) {
+          const cleanUrl = safeHttpUrl(url);
+          if (!cleanUrl || bootSeen.has(cleanUrl)) continue;
+          bootSeen.add(cleanUrl);
+          pushItem({
+            id: `boot-${idxCounter}`,
+            category: 'bootloaders',
+            categoryLabel: 'Bootloaders & Payloads',
+            subCategory: src.sub,
+            title: name,
+            url: cleanUrl,
+            iconEmoji: src.emoji
+          });
+        }
+      });
+
+      // 4. Apps Homebrew (deduplicate by URL/title keeping primary category)
+      const appByUrl = new Map();
+      const appSources = [
+        { key: 'apps_oqb', sub: 'OQB Exclusivas' },
+        { key: 'apps_emuladores', sub: 'Emuladores' },
+        { key: 'apps_mods', sub: 'Mods' },
+        { key: 'apps_sysmodules', sub: 'Sysmódulos' },
+        { key: 'apps_instaladores', sub: 'Instaladores' },
+        { key: 'apps_sistema', sub: 'Sistema' },
+        { key: 'apps', sub: 'General' }
+      ];
+
+      appSources.forEach((src) => {
+        const obj = data[src.key];
+        if (!obj || typeof obj !== 'object') return;
+        for (const [name, url] of Object.entries(obj)) {
+          const cleanUrl = safeHttpUrl(url);
+          if (!cleanUrl) continue;
+          const dedupKey = `${name.toLowerCase()}|${cleanUrl}`;
+          if (appByUrl.has(dedupKey)) continue;
+          const fn = fileNameFromUrl(cleanUrl);
+          const iconUrl = safeHttpUrl(shortcutIcons[fn] || '');
+          const item = {
+            id: `app-${idxCounter}`,
+            category: 'apps',
+            categoryLabel: 'Apps Homebrew',
+            subCategory: src.sub,
+            title: name,
+            url: cleanUrl,
+            icon: iconUrl,
+            description: descriptions[name] || '',
+            featured: suggestedSet.has(name),
+            badgeExtra: suggestedSet.has(name) ? 'Sugerida' : '',
+            iconEmoji: '🧩'
+          };
+          appByUrl.set(dedupKey, item);
+          pushItem(item);
+        }
+      });
+
+      // 5. Ports Propios, Ports, Ports NSP
+      [
+        { key: 'ports_propios', label: 'Ports Propios', sub: 'Port Propio', emoji: '🕹️' },
+        { key: 'ports', label: 'Ports', sub: 'Port', emoji: '🎮' },
+        { key: 'ports_nsp', label: 'Ports NSP', sub: 'NSP', emoji: '📦' }
+      ].forEach((src) => {
+        const obj = data[src.key];
+        if (!obj || typeof obj !== 'object') return;
+        for (const [name, info] of Object.entries(obj)) {
+          if (!info || typeof info !== 'object') continue;
+          const partes = Array.isArray(info.partes) ? info.partes.map(safeHttpUrl).filter(Boolean) : [];
+          let iconUrl = safeHttpUrl(info.icono || '');
+          if (!iconUrl && partes.length) {
+            for (const p of partes) {
+              if (portIconsMap[p]) {
+                iconUrl = safeHttpUrl(portIconsMap[p]);
+                break;
+              }
+            }
+          }
+          const secciones = Array.isArray(info.secciones) ? info.secciones : [];
+          const dlc = Array.isArray(info.dlc) ? info.dlc.map(safeHttpUrl).filter(Boolean) : [];
+          pushItem({
+            id: `${src.key}-${idxCounter}`,
+            category: src.key,
+            categoryLabel: src.label,
+            subCategory: src.sub,
+            title: name,
+            partes,
+            secciones,
+            dlc,
+            parches: info.parches || null,
+            icon: iconUrl,
+            version: info.version || '',
+            credits: info.creditos || '',
+            updated: info.actualizado || '',
+            note: info.nota || '',
+            featured: Boolean(info.destacado),
+            iconEmoji: src.emoji
+          });
+        }
+      });
+
+      return items;
+    }
+
+    function renderStatusBanner(data) {
+      const notices = [];
+      if (data.firmware_aviso && data.firmware_aviso.version) {
+        const sup = data.firmware_aviso.soportado ? 'Soportado ✅' : 'En revisión ⚠️';
+        notices.push(`<strong>Último Firmware:</strong> ${escapeHtml(data.firmware_aviso.version)} (${sup})`);
+      }
+      if (data.enlaces && data.enlaces.donar) {
+        const donateUrl = safeHttpUrl(data.enlaces.donar);
+        if (donateUrl) {
+          notices.push(`<a class="btn btn-sm" href="${escapeHtml(donateUrl)}" target="_blank" rel="noopener noreferrer">💙 Apoyar a OQB</a>`);
+        }
+      }
+      if (!notices.length) {
+        statusBanner.style.display = 'none';
+        return;
+      }
+      statusBanner.style.display = 'block';
+      statusBanner.innerHTML = `<div class="notice-box"><div>${notices[0] || ''}</div><div>${notices[1] || ''}</div></div>`;
+    }
+
+    function renderCategoryTabs() {
+      const counts = {};
+      CATEGORIES.forEach((c) => { counts[c.id] = 0; });
+      counts.all = allItems.length;
+      allItems.forEach((it) => {
+        if (counts[it.category] !== undefined) counts[it.category]++;
+      });
+
+      categoryTabs.innerHTML = CATEGORIES.map((c) => `
+        <button type="button" class="tab-btn ${activeCategory === c.id ? 'active' : ''}" data-cat="${c.id}">
+          <span>${c.icon}</span>
+          <span>${escapeHtml(c.label)}</span>
+          <span class="tab-count">${counts[c.id]}</span>
+        </button>
+      `).join('');
+
+      categoryTabs.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeCategory = btn.dataset.cat;
+          renderCategoryTabs();
+          populateSubFilters();
+          applyFilters();
+        });
+      });
+    }
+
+    function populateSubFilters() {
+      const pool = activeCategory === 'all'
+        ? allItems
+        : allItems.filter((it) => it.category === activeCategory);
+      const subs = [...new Set(pool.map((it) => it.subCategory).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      subFilter.innerHTML = '<option value="all">Todas las subcategorías</option>';
+      subs.forEach((s) => {
+        const opt = document.createElement('option');
+        opt.value = s;
+        opt.textContent = s;
+        subFilter.appendChild(opt);
+      });
+    }
+
+    function applyFilters() {
+      const q = searchInput.value.trim().toLowerCase();
+      const sub = subFilter.value;
+      const sort = sortSelect.value;
+      const featOnly = onlyFeatured.checked;
+
+      filteredItems = allItems.filter((item) => {
+        if (activeCategory !== 'all' && item.category !== activeCategory) return false;
+        if (sub !== 'all' && item.subCategory !== sub) return false;
+        if (featOnly && !item.featured) return false;
+        if (q && !item._searchBlob.includes(q)) return false;
+        return true;
+      });
+
+      if (sort === 'featured') {
+        filteredItems.sort((a, b) => (b.featured ? 1 : 0) - (a.featured ? 1 : 0) || a._order - b._order);
+      } else if (sort === 'updated_desc') {
+        filteredItems.sort((a, b) => (b.updated || '').localeCompare(a.updated || '') || a._order - b._order);
+      } else if (sort === 'title_asc') {
+        filteredItems.sort((a, b) => a.title.localeCompare(b.title));
+      } else if (sort === 'parts_desc') {
+        filteredItems.sort((a, b) => b.partsCount - a.partsCount || a._order - b._order);
+      }
+
+      currentPage = 1;
+      renderCatalog();
+    }
+
+    function renderCatalog() {
+      const total = filteredItems.length;
+      const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      if (currentPage > totalPages) currentPage = totalPages;
+
+      statsLabel.textContent = `${total.toLocaleString()} elemento${total === 1 ? '' : 's'}`;
+
+      if (total === 0) {
+        catalogGrid.innerHTML = `
+          <div class="state-box" style="grid-column: 1 / -1;">
+            <h2>Sin resultados</h2>
+            <p>Prueba con otro término de búsqueda o cambia los filtros activos.</p>
+          </div>
+        `;
+        pagination.innerHTML = '';
+        return;
+      }
+
+      const start = (currentPage - 1) * PAGE_SIZE;
+      const pageItems = filteredItems.slice(start, start + PAGE_SIZE);
+
+      catalogGrid.innerHTML = pageItems.map((item) => {
+        const badges = [];
+        badges.push(`<span class="badge">${escapeHtml(item.subCategory || item.categoryLabel)}</span>`);
+        if (item.featured) badges.push('<span class="badge badge-featured">⭐ Destacado</span>');
+        if (item.badgeExtra && item.badgeExtra !== 'Sugerida') {
+          badges.push(`<span class="badge badge-success">${escapeHtml(item.badgeExtra)}</span>`);
+        }
+        if (item.partsCount > 1) {
+          badges.push(`<span class="badge badge-purple">${item.partsCount} partes</span>`);
+        }
+        if (item.secciones && item.secciones.length) {
+          badges.push('<span class="badge badge-muted">Secciones</span>');
+        }
+
+        const metaParts = [];
+        if (item.version) metaParts.push(`<span>v${escapeHtml(item.version)}</span>`);
+        if (item.credits) metaParts.push(`<span>👤 ${escapeHtml(item.credits)}</span>`);
+        if (item.updated) metaParts.push(`<span>📅 ${escapeHtml(item.updated)}</span>`);
+        if (item.size) metaParts.push(`<span>💾 ${escapeHtml(item.size)}</span>`);
+
+        const iconHtml = item.icon
+          ? `<img src="${escapeHtml(item.icon)}" alt="" loading="lazy" onerror="this.parentElement.textContent='${escapeHtml(item.iconEmoji)}'" />`
+          : escapeHtml(item.iconEmoji || '📦');
+
+        const singleUrl = item.allDownloadUrls.length === 1 ? item.allDownloadUrls[0] : '';
+        const downloadAction = singleUrl
+          ? `<a class="btn btn-download btn-sm" href="${escapeHtml(singleUrl)}" download="${escapeHtml(fileNameFromUrl(singleUrl))}" target="_blank" rel="noopener noreferrer">⬇️ Descargar</a>`
+          : `<button type="button" class="btn btn-primary btn-sm" data-open-id="${escapeHtml(item.id)}">📦 Ver partes (${item.allDownloadUrls.length})</button>`;
+
+        const copyBtn = singleUrl
+          ? `<button type="button" class="btn btn-sm" data-copy-url="${escapeHtml(singleUrl)}" title="Copiar enlace">📋</button>`
+          : '';
+
+        const detailBtn = `<button type="button" class="btn btn-sm" data-open-id="${escapeHtml(item.id)}" title="Ver detalles">ℹ️</button>`;
+
+        return `
+          <article class="card">
+            <div class="card-top">
+              <div class="card-icon">${iconHtml}</div>
+              <div class="card-head">
+                <div class="badges">${badges.join('')}</div>
+                <div class="card-title" data-open-id="${escapeHtml(item.id)}">${escapeHtml(item.title)}</div>
+                ${metaParts.length ? `<div class="card-meta">${metaParts.join('')}</div>` : ''}
+              </div>
+            </div>
+            ${item.description ? `<p class="card-desc">${escapeHtml(item.description)}</p>` : ''}
+            ${item.note ? `<p class="card-desc" style="color:#fde68a;">📝 ${escapeHtml(item.note)}</p>` : ''}
+            <div class="card-actions">
+              ${downloadAction}
+              ${copyBtn}
+              ${detailBtn}
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      catalogGrid.querySelectorAll('[data-open-id]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const found = allItems.find((i) => i.id === el.dataset.openId);
+          if (found) openModal(found);
+        });
+      });
+
+      catalogGrid.querySelectorAll('[data-copy-url]').forEach((btn) => {
+        btn.addEventListener('click', () => copyText(btn.dataset.copyUrl, 'Enlace de descarga copiado'));
+      });
+
+      renderPagination(totalPages);
+    }
+
+    function renderPagination(totalPages) {
+      if (totalPages <= 1) {
+        pagination.innerHTML = '';
+        return;
+      }
+
+      pagination.innerHTML = `
+        <button type="button" class="btn" id="prevPage" ${currentPage <= 1 ? 'disabled' : ''}>← Anterior</button>
+        <span class="page-info">Página ${currentPage} de ${totalPages}</span>
+        <button type="button" class="btn" id="nextPage" ${currentPage >= totalPages ? 'disabled' : ''}>Siguiente →</button>
+      `;
+
+      const prevBtn = document.getElementById('prevPage');
+      const nextBtn = document.getElementById('nextPage');
+      if (prevBtn) {
+        prevBtn.addEventListener('click', () => {
+          if (currentPage > 1) {
+            currentPage--;
+            renderCatalog();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        });
+      }
+      if (nextBtn) {
+        nextBtn.addEventListener('click', () => {
+          if (currentPage < totalPages) {
+            currentPage++;
+            renderCatalog();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        });
+      }
+    }
+
+    function buildPartRow(label, url) {
+      const safe = safeHttpUrl(url);
+      if (!safe) return '';
+      const fn = fileNameFromUrl(safe);
+      return `
+        <div class="part-row">
+          <div class="part-info">
+            <div class="part-name">${escapeHtml(label)} · ${escapeHtml(fn)}</div>
+            <div class="part-url">${escapeHtml(safe)}</div>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-sm" data-modal-copy="${escapeHtml(safe)}">📋 Copiar</button>
+            <a class="btn btn-download btn-sm" href="${escapeHtml(safe)}" download="${escapeHtml(fn)}" target="_blank" rel="noopener noreferrer">⬇️ Descargar</a>
+          </div>
+        </div>
+      `;
+    }
+
+    function openModal(item) {
+      const modalIcon = document.getElementById('modalIcon');
+      modalIcon.innerHTML = item.icon
+        ? `<img src="${escapeHtml(item.icon)}" alt="" onerror="this.parentElement.textContent='${escapeHtml(item.iconEmoji)}'" />`
+        : escapeHtml(item.iconEmoji || '📦');
+
+      const modalBadges = document.getElementById('modalBadges');
+      modalBadges.innerHTML = [
+        `<span class="badge">${escapeHtml(item.categoryLabel)}</span>`,
+        item.subCategory ? `<span class="badge badge-muted">${escapeHtml(item.subCategory)}</span>` : '',
+        item.featured ? '<span class="badge badge-featured">⭐ Destacado</span>' : '',
+        item.badgeExtra && item.badgeExtra !== 'Sugerida' ? `<span class="badge badge-success">${escapeHtml(item.badgeExtra)}</span>` : ''
+      ].filter(Boolean).join('');
+
+      document.getElementById('modalTitle').textContent = item.title;
+
+      const metaRows = [
+        { k: 'Categoría', v: item.categoryLabel },
+        { k: 'Subcategoría', v: item.subCategory || '-' },
+        { k: 'Versión', v: item.version || '-' },
+        { k: 'Créditos', v: item.credits || '-' },
+        { k: 'Actualizado', v: item.updated || '-' },
+        { k: 'Archivos', v: String(item.allDownloadUrls.length) }
+      ];
+      document.getElementById('modalMeta').innerHTML = metaRows.map((m) => `
+        <div class="meta-item">
+          <span>${escapeHtml(m.k)}</span>
+          <strong>${escapeHtml(m.v)}</strong>
+        </div>
+      `).join('');
+
+      const noteEl = document.getElementById('modalNote');
+      if (item.note) {
+        noteEl.textContent = `📝 ${item.note}`;
+        noteEl.style.display = 'block';
+      } else {
+        noteEl.style.display = 'none';
+      }
+
+      const descEl = document.getElementById('modalDesc');
+      if (item.description) {
+        descEl.textContent = item.description;
+        descEl.style.display = 'block';
+      } else {
+        descEl.style.display = 'none';
+      }
+
+      const partsContainer = document.getElementById('modalPartsContainer');
+      const sectionsHtml = [];
+
+      if (item.secciones && item.secciones.length) {
+        item.secciones.forEach((sec) => {
+          const secParts = Array.isArray(sec.partes) ? sec.partes : [];
+          if (!secParts.length) return;
+          const secTitle = sec.grupo ? `${sec.nombre} (${sec.grupo})` : sec.nombre;
+          sectionsHtml.push(`
+            <div class="parts-section">
+              <h4>📂 ${escapeHtml(secTitle)}</h4>
+              <div class="part-list">
+                ${secParts.map((u, i) => buildPartRow(`Parte ${i + 1}`, u)).join('')}
+              </div>
+            </div>
+          `);
+        });
+      } else if (item.partes && item.partes.length) {
+        sectionsHtml.push(`
+          <div class="parts-section">
+            <h4>📦 Partes de descarga (${item.partes.length})</h4>
+            <div class="part-list">
+              ${item.partes.map((u, i) => buildPartRow(`Parte ${i + 1}`, u)).join('')}
+            </div>
+          </div>
+        `);
+      } else if (item.url) {
+        sectionsHtml.push(`
+          <div class="parts-section">
+            <h4>🔗 Archivo de descarga</h4>
+            <div class="part-list">
+              ${buildPartRow('Enlace directo', item.url)}
+            </div>
+          </div>
+        `);
+      }
+
+      if (item.dlc && item.dlc.length) {
+        sectionsHtml.push(`
+          <div class="parts-section">
+            <h4>🧩 DLC / Extras (${item.dlc.length})</h4>
+            <div class="part-list">
+              ${item.dlc.map((u, i) => buildPartRow(`DLC ${i + 1}`, u)).join('')}
+            </div>
+          </div>
+        `);
+      }
+
+      partsContainer.innerHTML = sectionsHtml.join('');
+      partsContainer.querySelectorAll('[data-modal-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => copyText(btn.dataset.modalCopy, 'Enlace copiado'));
+      });
+
+      const footer = document.getElementById('modalFooter');
+      const footerBtns = [];
+      if (item.allDownloadUrls.length > 1) {
+        footerBtns.push(`<button type="button" class="btn btn-download" id="btnDownloadAllParts">⬇️ Descargar todas (${item.allDownloadUrls.length})</button>`);
+        footerBtns.push(`<button type="button" class="btn" id="btnCopyAllUrls">📋 Copiar todos los enlaces</button>`);
+      } else if (item.allDownloadUrls.length === 1) {
+        const u = item.allDownloadUrls[0];
+        footerBtns.push(`<a class="btn btn-download" href="${escapeHtml(u)}" download="${escapeHtml(fileNameFromUrl(u))}" target="_blank" rel="noopener noreferrer">⬇️ Descargar ahora</a>`);
+      }
+      footer.innerHTML = footerBtns.join('');
+
+      const dlAll = document.getElementById('btnDownloadAllParts');
+      if (dlAll) {
+        dlAll.addEventListener('click', () => triggerMultipleDownloads(item.allDownloadUrls));
+      }
+      const cpAll = document.getElementById('btnCopyAllUrls');
+      if (cpAll) {
+        cpAll.addEventListener('click', () => copyText(item.allDownloadUrls.join('\n'), 'Todos los enlaces copiados'));
+      }
+
+      detailModal.classList.add('open');
+    }
+
+    function closeModal() {
+      detailModal.classList.remove('open');
+    }
+
+    function loadCatalogData(data, sourceLabel) {
+      allItems = normalizeCatalog(data);
+      activeCategory = 'all';
+      stateBox.style.display = 'none';
+      categoryTabs.style.display = 'flex';
+      toolbar.style.display = 'flex';
+      renderStatusBanner(data);
+      renderCategoryTabs();
+      populateSubFilters();
+      applyFilters();
+      showToast(`Catálogo cargado (${allItems.length} elementos) · ${sourceLabel}`);
+    }
+
+    async function fetchRemoteJson() {
+      stateBox.style.display = 'block';
+      stateSpinner.style.display = 'block';
+      stateActions.style.display = 'none';
+      stateTitle.textContent = 'Cargando catálogo desde GitHub...';
+      stateDesc.innerHTML = 'Obteniendo <code>nx-links.json</code> desde ohquebacan/OQB-HATS-PACK.';
+      catalogGrid.innerHTML = '';
+      pagination.innerHTML = '';
+
+      try {
+        const resp = await fetch(REMOTE_JSON_URL, { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        loadCatalogData(data, 'GitHub');
+      } catch (err) {
+        stateSpinner.style.display = 'none';
+        stateActions.style.display = 'flex';
+        stateTitle.textContent = 'No se pudo descargar nx-links.json automáticamente';
+        stateDesc.textContent = `Error: ${err.message}. Puedes reintentar o cargar una copia local de nx-links.json.`;
+      }
+    }
+
+    function handleLocalFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        try {
+          const data = JSON.parse(ev.target.result);
+          loadCatalogData(data, file.name);
+        } catch (err) {
+          showToast(`JSON inválido: ${err.message}`);
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    btnReloadRemote.addEventListener('click', fetchRemoteJson);
+    btnRetry.addEventListener('click', fetchRemoteJson);
+    btnLoadLocal.addEventListener('click', () => fileInput.click());
+    btnLoadLocalEmpty.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => handleLocalFile(e.target.files[0]));
+
+    searchInput.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(applyFilters, 150);
+    });
+    subFilter.addEventListener('change', applyFilters);
+    sortSelect.addEventListener('change', applyFilters);
+    onlyFeatured.addEventListener('change', applyFilters);
+
+    modalClose.addEventListener('click', closeModal);
+    detailModal.addEventListener('click', (e) => {
+      if (e.target === detailModal) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeModal();
+    });
+
+    // Drag & drop local JSON support
+    document.addEventListener('dragover', (e) => e.preventDefault());
+    document.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleLocalFile(file);
+    });
+
+    // Auto-load remote JSON on startup
+    fetchRemoteJson();
+  </script>
+</body>
+</html>
