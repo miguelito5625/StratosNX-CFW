@@ -261,6 +261,11 @@ def generate_icon_v2(out_path):
 
 
 if __name__ == "__main__":
+    import sys
     fonts = [rasterize_font(n, p, s) for (n, p, s) in FONTS_SPEC]
     write_font_header(fonts, os.path.join(OUT_DIR, "vgc_v2_font.h"))
-    generate_icon_v2(os.path.join(OUT_DIR, "icon_v2.jpg"))
+    icon_out = os.path.join(OUT_DIR, "icon_v2.jpg")
+    if "--force-icon" in sys.argv or not os.path.exists(icon_out):
+        generate_icon_v2(icon_out)
+    else:
+        print(f"Preserving existing custom icon: {icon_out} ({os.path.getsize(icon_out)} bytes)")
