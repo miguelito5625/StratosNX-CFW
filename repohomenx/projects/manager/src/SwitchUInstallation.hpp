@@ -25,6 +25,7 @@ enum class ToggleError {
 struct InstallationSnapshot {
     InstallationState state = InstallationState::Missing;
     bool menuPayloadPresent = false;
+    bool duplicateOverride = false;
 };
 
 struct ToggleResult {

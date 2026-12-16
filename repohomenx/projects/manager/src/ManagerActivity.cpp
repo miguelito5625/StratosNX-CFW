@@ -320,9 +320,10 @@ void ManagerActivity::refreshState() {
     // and present the renamed file separately as the next-boot configuration.
     if (!m_restartRequired)
         m_runtimeState = m_snapshot.state;
-    switchu::FileLog::log("[state] override=%u menu_payload=%d",
+    switchu::FileLog::log("[state] override=%u menu_payload=%d duplicate=%d",
                           static_cast<unsigned>(m_snapshot.state),
-                          m_snapshot.menuPayloadPresent ? 1 : 0);
+                          m_snapshot.menuPayloadPresent ? 1 : 0,
+                          m_snapshot.duplicateOverride ? 1 : 0);
 }
 
 void ManagerActivity::setButtonVisible(ButtonView& view, bool visible, bool focusable) {
