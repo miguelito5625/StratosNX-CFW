@@ -789,7 +789,7 @@ int main(int argc, char *argv[]) {
         u64 kHeld = input_locked ? 0 : padGetButtons(&pad);
         u64 kUp   = input_locked ? 0 : rawUp;
 
-        /* En alerta modal de error: permitir cerrar con A, B, (+) o toque en pantalla */
+        /* En alerta modal de error: permitir cerrar con A, B o toque en pantalla */
         if (slot_phase == SLOT_ANIM_ERROR_MODAL) {
             HidTouchScreenState err_touch;
             bool tapped = false;
@@ -799,7 +799,7 @@ int main(int argc, char *argv[]) {
             } else {
                 prev_touched = false;
             }
-            if ((rawDown & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) || tapped) {
+            if ((rawDown & (HidNpadButton_A | HidNpadButton_B)) || tapped) {
                 ui.error_modal_active   = false;
                 ui.error_modal_alpha    = 0.0f;
                 ui.error_modal_title[0] = '\0';
@@ -809,7 +809,7 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        /* En ventana de detalles del juego: [A] Lanzar/Expulsar, [Y] Mover, [B]/[↓]/toque fuera Cerrar */
+        /* En ventana de detalles del juego: [A] Lanzar/Expulsar, [Y] Mover, [B]/[+]/[↓]/toque fuera Cerrar */
         bool details_trigger_primary = false;
         bool details_trigger_move    = false;
         if (slot_phase == SLOT_ANIM_DETAILS_MODAL) {
@@ -829,7 +829,7 @@ int main(int argc, char *argv[]) {
             } else {
                 prev_touched = false;
             }
-            if ((rawDown & (HidNpadButton_B | HidNpadButton_Down | HidNpadButton_StickLDown)) || tap_close) {
+            if ((rawDown & (HidNpadButton_B | HidNpadButton_Plus | HidNpadButton_Down | HidNpadButton_StickLDown)) || tap_close) {
                 slot_phase  = SLOT_ANIM_DETAILS_MODAL_OUT;
                 slot_anim_t = 0.0f;
             } else if ((rawDown & HidNpadButton_A) || tap_launch) {
@@ -902,11 +902,10 @@ int main(int argc, char *argv[]) {
         bool trigger_rescan  = false;
         bool trigger_details = false;
         bool trigger_theme   = false;
-        bool trigger_exit    = false;
 
-        /* Boton (+) Salir (unica salida explicita; boton B NUNCA cierra la aplicacion) */
+        /* Boton (+) Detalles del juego (NINGUN boton cierra la app; se cierra desde el Menu HOME) */
         if (kDown & HidNpadButton_Plus) {
-            trigger_exit = true;
+            trigger_details = true;
         }
 
         /* Boton (-) Alternar Tema Claro / Oscuro */
@@ -1105,9 +1104,6 @@ int main(int argc, char *argv[]) {
                     case VGC_V2_HIT_BTN_THEME:
                         trigger_theme = true;
                         break;
-                    case VGC_V2_HIT_BTN_EXIT:
-                        trigger_exit = true;
-                        break;
                     case VGC_V2_HIT_FILTER_ALL:
                         applyFilterMode(&catalog, &ui, VGC_V2_FILTER_ALL, &hold_dir, &hold_timer, &hold_repeat, &overlay_timer);
                         break;
@@ -1194,10 +1190,6 @@ int main(int argc, char *argv[]) {
         if (slot_phase == SLOT_ANIM_IDLE && ui.filtered_count > 0) {
             recordSelectionForPersistence(&catalog, &ui, &user_prefs,
                                           &prefs_save_dirty, &prefs_save_delay);
-        }
-
-        if (trigger_exit) {
-            break;
         }
 
         /* Sincronizar estado de seleccion montada / boton dinamico (A) Lanzar <-> (A) Expulsar */
@@ -1505,11 +1497,11 @@ int main(int argc, char *argv[]) {
                 }
             }
         } else if (slot_phase == SLOT_ANIM_DETAILS_MODAL) {
-            slot_anim_t += dt / 0.18f;
+            slot_anim_t += dt / 0.11f;
             if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
             ui.details_modal_alpha = easeOutCubic(slot_anim_t);
         } else if (slot_phase == SLOT_ANIM_DETAILS_MODAL_OUT) {
-            slot_anim_t += dt / 0.16f;
+            slot_anim_t += dt / 0.10f;
             if (slot_anim_t > 1.0f) slot_anim_t = 1.0f;
             ui.details_modal_alpha = 1.0f - easeOutCubic(slot_anim_t);
             if (slot_anim_t >= 1.0f) {

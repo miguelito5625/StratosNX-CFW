@@ -382,6 +382,17 @@ typedef struct {
     float     overlay_cached_theme;
     char      overlay_cached_msg[256];
 
+    /* Cache pre-renderizado del modal de Detalles del juego (apertura instantanea 60 FPS + texto 1:1 nitido) */
+    uint32_t *details_cache;
+    int       details_w;
+    int       details_h;
+    int       details_x0;
+    int       details_y0;
+    int       details_cached_game;
+    bool      details_cached_mounted;
+    bool      details_cached_usb;
+    float     details_cached_theme;
+
     /* Buffers 1/4 de escala para desenfoque suave (glassmorphism) en modales */
     uint32_t *blur_a;
     uint32_t *blur_b;
@@ -511,7 +522,6 @@ typedef enum {
     VGC_V2_HIT_BTN_RESCAN,
     VGC_V2_HIT_BTN_DETAILS,
     VGC_V2_HIT_BTN_THEME,
-    VGC_V2_HIT_BTN_EXIT,
     VGC_V2_HIT_DETAILS_LAUNCH,
     VGC_V2_HIT_DETAILS_MOVE,
     VGC_V2_HIT_DETAILS_CLOSE,
