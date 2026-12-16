@@ -47,19 +47,24 @@ typedef struct {
     uint32_t theme_pill_icon_sun;
     uint32_t theme_pill_icon_moon;
 
-    /* Barra inferior de acciones (footer pill) */
+    /* Barra inferior de acciones (footer dock) */
     uint32_t footer_shadow;
     uint32_t footer_bg_top;
     uint32_t footer_bg_bot;
     uint32_t footer_border;
+    uint32_t footer_divider;
+    uint32_t footer_btn_bg;
     uint32_t footer_icon;
     uint32_t footer_text;
+    uint32_t footer_muted;
+    uint32_t shelf_hint;
 
-    /* Flechas de navegacion estilo Wii */
+    /* Flechas de navegacion minimalistas */
     uint32_t arrow_shadow;
     uint32_t arrow_fill_top;
     uint32_t arrow_fill_bot;
     uint32_t arrow_border;
+    uint32_t arrow_chevron;
 
     /* Ranura/dock retroiluminada */
     uint32_t dock_shadow;
@@ -232,6 +237,11 @@ typedef struct {
     int       cart_upd_w;
     int       cart_upd_h;
 
+    /* Sprite pre-renderizado del badge cian "● INSERTADO" para cartuchos laterales montados */
+    uint32_t *cart_ins_badge;
+    int       cart_ins_w;
+    int       cart_ins_h;
+
     /* Cache de mini-pildoras Nextendo ("● N") en esquina superior derecha de cartuchos activos */
     struct {
         int       count;
@@ -266,16 +276,27 @@ typedef struct {
     char      meta_cached_ver[32];
     char      meta_cached_latest_ver[32];
 
-    /* Sprites pre-renderizados del boton (A) en la pildora inferior: Lanzar vs Expulsar (Claro y Oscuro) */
-    uint32_t *footer_launch_light;
-    uint32_t *footer_eject_light;
-    uint32_t *footer_launch_dark;
-    uint32_t *footer_eject_dark;
+    /* Rectangulo tactil calculado del chip (i) de detalles en coordenadas de framebuffer */
+    float     info_btn_x0;
+    float     info_btn_y0;
+    float     info_btn_x1;
+    float     info_btn_y1;
+    bool      info_btn_valid;
+
+    /* Cache dinamico del Action Dock inferior: (A) Lanzar/Expulsar | (Y) Mover | (X) Actualizar | (+) Salir */
+    uint32_t *footer_cache;
     int       footer_x0;
     int       footer_y0;
     int       footer_w;
     int       footer_h;
-    int       footer_cached_mode; /* -1=none, 0=Lanzar, 1=Expulsar */
+    int       footer_used_x0;
+    int       footer_used_x1;
+    int       footer_used_y0;
+    int       footer_used_y1;
+    int       footer_cached_mode;    /* -1=dirty, 0=Lanzar, 1=Expulsar */
+    bool      footer_cached_has_game;
+    bool      footer_cached_usb;
+    float     footer_cached_theme;
 
     /* Sprites pre-renderizados de la ranura/dock retroiluminada (fondo detras + bisel frontal Claro/Oscuro) */
     uint32_t *dock_back_spr;
@@ -310,8 +331,12 @@ typedef struct {
     int       topbar_used_y0;
     int       topbar_used_y1;
     int       topbar_cached_filter;
+    float     topbar_cached_filter_pos;
     int       topbar_cached_sel;
     int       topbar_cached_count;
+    int       topbar_cached_total;
+    int       topbar_cached_sd_cnt;
+    int       topbar_cached_usb_cnt;
     bool      topbar_cached_usb_conn;
     float     topbar_cached_theme;
 
@@ -382,6 +407,7 @@ typedef struct {
     int             clock_min;       /* Minuto local (0..59) */
     int             clock_sec;       /* Segundo local (0..59) */
     VgcV2FilterMode filter_mode;     /* Filtro activo: Todos / microSD / USB */
+    float           filter_anim_pos; /* Posicion animada continua del indicador de filtro (0.0 .. 2.0) */
     int             filtered_indices[VGC_V2_MAX_GAMES]; /* Indices reales en catalog->games[] */
     int             filtered_count;  /* Cantidad de juegos visibles bajo el filtro activo */
     bool            usb_connected;   /* true si hay un volumen USB NTFS/exFAT montado y accesible */
@@ -432,7 +458,14 @@ typedef struct {
     bool            transfer_sd_to_usb;      /* true: microSD -> USB, false: USB -> microSD */
     bool            transfer_verifying;      /* true durante fflush/fsync/verificacion/renombrado */
     bool            transfer_cancelling;     /* true tras pulsar [B] Cancelar */
+    uint64_t        transfer_bytes_copied;   /* Bytes copiados actuales para telemetria */
+    uint64_t        transfer_bytes_total;    /* Total de bytes a transferir para telemetria */
     char            transfer_modal_title[256];
+
+    /* Ventana flotante moderna de detalles del juego ([↑] o toque en chip (i)) */
+    bool            details_modal_active;
+    float           details_modal_alpha;     /* 0..1 desvanecimiento suave entrada/salida */
+    int             details_modal_game_idx;  /* Indice real en catalog->games[] */
 
     /* Secuencia de animacion de entrada de la interfaz principal */
     bool            intro_active;         /* true mientras corre fade-in base / stagger / focus */
@@ -474,10 +507,14 @@ typedef enum {
     VGC_V2_HIT_CENTER_CART,
     VGC_V2_HIT_SIDE_CART,
     VGC_V2_HIT_BTN_LAUNCH,
-    VGC_V2_HIT_BTN_BACK,
     VGC_V2_HIT_BTN_MOVE,
+    VGC_V2_HIT_BTN_RESCAN,
+    VGC_V2_HIT_BTN_DETAILS,
     VGC_V2_HIT_BTN_THEME,
     VGC_V2_HIT_BTN_EXIT,
+    VGC_V2_HIT_DETAILS_LAUNCH,
+    VGC_V2_HIT_DETAILS_MOVE,
+    VGC_V2_HIT_DETAILS_CLOSE,
     VGC_V2_HIT_TRANSFER_CANCEL,
     VGC_V2_HIT_CONFIRM_OK,
     VGC_V2_HIT_CONFIRM_CANCEL,
