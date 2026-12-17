@@ -16,6 +16,11 @@
 - **Direct USB Execution (XCI & Homebrew/Ports):** Stream `.xci` titles from the `games/` folder and launch homebrew/NRO apps directly from a `switch/` folder in the root of any USB storage device—ideal for running large ports from USB without filling up your microSD card.
 - **Live System HUD:** Top bar displaying microSD & USB storage usage, Wi-Fi/battery status, clock/date, Switch-style user selector, and `Update`, `DLC`, and file size badges.
 - **Version Tracking & Compatibility:** Update alerts via `versions_db.tsv`, compressed NACP support (HOS 20+), and tested compatibility on **Horizon OS 23.0.1** with **Atmosphère 1.12.3** (basic support up to **HOS 23.6.0**).
+- **Enhanced StratosNX Bootmenu:**
+  - **HDMI Video Output:** Native video output to external displays/TVs when docked.
+  - **Hardware Button Navigation:** Full menu navigation and selection using the **Volume (+/-)** and **Power** buttons.
+  - **Bluetooth Controller Support:** Wireless navigation using **Joy-Con** or **Pro Controller** over Bluetooth.
+  - **Built-in emuNAND (emuMMC) Creation:** Create an emuMMC directly from the bootmenu. *(Requirement: an unallocated partition of at least **10 GB** on the microSD card).*
 
 ---
 
@@ -24,6 +29,10 @@
 | Virtual Slot Insertion | Installed Apps | NRO Apps |
 | :---: | :---: | :---: |
 | ![Virtual Slot](screenshots/image%20(2).jpg) | ![Installed Apps](screenshots/image%20(3).jpg) | ![NRO Apps](screenshots/image%20(4).jpg) |
+
+| StratosNX Bootmenu — emuMMC Creation |
+| :---: |
+| ![Bootmenu - emuMMC Creation](screenshots/image%20(5).jpg) |
 
 ---
 

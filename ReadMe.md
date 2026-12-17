@@ -16,6 +16,11 @@
 - **Soporte USB directo (XCI y Homebrew/Ports):** Lectura de archivos `.xci` desde la carpeta `games/` y ejecución directa de aplicaciones homebrew/NRO ubicadas en una carpeta `switch/` en la raíz de cualquier almacenamiento USB, ideal para ejecutar ports pesados desde USB sin llenar la microSD.
 - **Información en tiempo real:** Barra superior con espacio libre/usado en microSD y USB, estado de red y batería, reloj/fecha, selector de usuario estilo Switch HOME y badges de `Update`, `DLC` y tamaño.
 - **Base de versiones y compatibilidad:** Avisos de actualización mediante `versions_db.tsv`, soporte para cabeceras NACP comprimidas (HOS 20+) y compatibilidad probada en **Horizon OS 23.0.1** con **Atmosphère 1.12.3** (soporte base hasta **HOS 23.6.0**).
+- **Bootmenu StratosNX mejorado:**
+  - **Salida de video por HDMI:** Visualización directa del menú de arranque en pantalla externa/TV al estar en el dock.
+  - **Control con botones físicos:** Navegación y selección completas mediante los botones de **Volumen (+/-)** y **Power**.
+  - **Control inalámbrico por Bluetooth:** Soporte para moverse por el menú utilizando **Joy-Con** o **Pro Controller** conectados por Bluetooth.
+  - **Creación de emuNAND (emuMMC) integrada:** Permite crear la emuMMC directamente desde el bootmenu. *(Requisito: contar con una partición sin asignar de al menos **10 GB** en la microSD).*
 
 ---
 
@@ -24,6 +29,10 @@
 | Inserción en ranura virtual | Apps instaladas | Apps NRO |
 | :---: | :---: | :---: |
 | ![Ranura virtual](screenshots/image%20(2).jpg) | ![Apps instaladas](screenshots/image%20(3).jpg) | ![Apps NRO](screenshots/image%20(4).jpg) |
+
+| Bootmenu StratosNX — Creación de emuMMC |
+| :---: |
+| ![Bootmenu - Creación de emuMMC](screenshots/image%20(5).jpg) |
 
 ---
 
