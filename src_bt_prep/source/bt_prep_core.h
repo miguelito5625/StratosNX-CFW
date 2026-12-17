@@ -11,6 +11,8 @@
 #include <switch.h>
 
 #define BT_PREP_MAX_CONTROLLERS 32
+#define BT_PREP_LOG_MAX_LINES   64
+#define BT_PREP_LOG_LINE_LEN    112
 
 typedef enum _BtStepStatus {
     BT_STEP_PENDING = 0,
@@ -75,10 +77,15 @@ typedef struct _BtPrepResult {
     char         hcd_msg[192];
     char         hcd_diag[192];
 
-    /* Modal summary text */
+    /* Modal / minimalist summary text */
     char         summary_title[96];
     char         summary_body[320];
     char         summary_hint[220];
+    char         error_brief[192];
+
+    /* In-memory mirror of diagnostic log lines for the [Y] technical panel */
+    uint32_t     log_count;
+    char         log_lines[BT_PREP_LOG_MAX_LINES][BT_PREP_LOG_LINE_LEN];
 } BtPrepResult;
 
 typedef struct _BtPrepWorker {

@@ -69,12 +69,17 @@ typedef struct __attribute__((packed)) {
     uint8_t   hashes[0x60];
 } nso_hdr_t;
 
-/* Simple diagnostic logger */
+/* Simple diagnostic logger (file + in-memory mirror for technical panel) */
 typedef struct {
-    FILE *fp;
+    FILE         *fp;
+    BtPrepResult *res_mem;
+    BtPrepWorker *worker;
 } DiagLog;
 
-static void diag_open(DiagLog *d) {
+static void diag_open(DiagLog *d, BtPrepResult *res_mem, BtPrepWorker *worker) {
+    memset(d, 0, sizeof(*d));
+    d->res_mem = res_mem;
+    d->worker  = worker;
     d->fp = fopen(DIAG_LOG_PATH, "wb");
     if (d->fp) {
         fprintf(d->fp, "=== StratosBTPrep v2.0 Diagnostic Log ===\n");
@@ -82,13 +87,35 @@ static void diag_open(DiagLog *d) {
 }
 
 static void diag_printf(DiagLog *d, const char *fmt, ...) {
-    if (!d || !d->fp) return;
+    if (!d) return;
+    char line[BT_PREP_LOG_LINE_LEN];
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(d->fp, fmt, ap);
-    fprintf(d->fp, "\n");
-    fflush(d->fp);
+    vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
+
+    if (d->fp) {
+        fprintf(d->fp, "%s\n", line);
+        fflush(d->fp);
+    }
+
+    if (d->res_mem) {
+        if (d->res_mem->log_count < BT_PREP_LOG_MAX_LINES) {
+            snprintf(d->res_mem->log_lines[d->res_mem->log_count], BT_PREP_LOG_LINE_LEN, "%s", line);
+            d->res_mem->log_count++;
+        } else {
+            memmove(&d->res_mem->log_lines[0], &d->res_mem->log_lines[1],
+                    (BT_PREP_LOG_MAX_LINES - 1) * BT_PREP_LOG_LINE_LEN);
+            snprintf(d->res_mem->log_lines[BT_PREP_LOG_MAX_LINES - 1], BT_PREP_LOG_LINE_LEN, "%s", line);
+        }
+
+        if (d->worker) {
+            mutexLock(&d->worker->lock);
+            d->worker->result.log_count = d->res_mem->log_count;
+            memcpy(d->worker->result.log_lines, d->res_mem->log_lines, sizeof(d->res_mem->log_lines));
+            mutexUnlock(&d->worker->lock);
+        }
+    }
 }
 
 static void diag_close(DiagLog *d) {
@@ -1124,7 +1151,7 @@ static void prep_thread_fn(void *arg) {
 
     mkdir_p(STRATOS_BT_DIR);
     DiagLog diag;
-    diag_open(&diag);
+    diag_open(&diag, &r, w);
     diag_printf(&diag, "Run #%u force_hcd=%u silent=%u", next_run, force_hcd ? 1u : 0u, silent_init ? 1u : 0u);
 
     /* Step 1 */
@@ -1178,6 +1205,9 @@ static void prep_thread_fn(void *arg) {
                  r.switch_count, r.valid_key_count, r.hcd_size);
         snprintf(r.summary_hint, sizeof(r.summary_hint),
                  "Ya puedes reiniciar al Boot Menu de StratosNX y pulsar un botón en tu Joy-Con o Pro Controller.");
+        snprintf(r.error_brief, sizeof(r.error_brief),
+                 "Todo listo: %u controles Nintendo sincronizados y firmware verificado.",
+                 r.switch_count);
     } else if (r.ready_basic) {
         snprintf(r.summary_title, sizeof(r.summary_title),
                  "Listo con aviso (Sincronización #%u)", r.run_count);
@@ -1186,6 +1216,9 @@ static void prep_thread_fn(void *arg) {
                  r.switch_count);
         snprintf(r.summary_hint, sizeof(r.summary_hint),
                  "%s", r.hcd_diag[0] ? r.hcd_diag : "Stage 2 intentará arrancar el BCM4356 en modo ROM.");
+        snprintf(r.error_brief, sizeof(r.error_brief),
+                 "Controles (%u) y MAC listos, pero no se pudo extraer el firmware .hcd (usará modo ROM).",
+                 r.switch_count);
     } else {
         snprintf(r.summary_title, sizeof(r.summary_title),
                  "Ocurrió un error (Sincronización #%u)", r.run_count);
@@ -1193,6 +1226,23 @@ static void prep_thread_fn(void *arg) {
                  "Al menos un paso crítico falló. Revisa las tarjetas en rojo/ámbar y el registro StratosNX/bt/prep_diag.log.");
         snprintf(r.summary_hint, sizeof(r.summary_hint),
                  "Verifica que estés en Atmosphère con controles emparejados y espacio libre en microSD.");
+        if (r.ini_status == BT_STEP_ERROR && r.ini_msg[0]) {
+            snprintf(r.error_brief, sizeof(r.error_brief), "%s", r.ini_msg);
+        } else if (r.bd_status == BT_STEP_ERROR && r.bd_msg[0]) {
+            snprintf(r.error_brief, sizeof(r.error_brief), "%s", r.bd_msg);
+        } else if (r.db_status == BT_STEP_ERROR && r.db_msg[0]) {
+            snprintf(r.error_brief, sizeof(r.error_brief), "%s", r.db_msg);
+        } else if (r.hcd_status == BT_STEP_ERROR && r.hcd_msg[0]) {
+            snprintf(r.error_brief, sizeof(r.error_brief), "%s", r.hcd_msg);
+        } else if (!r.host_info_saved) {
+            snprintf(r.error_brief, sizeof(r.error_brief),
+                     "No se pudo guardar host_info.bin en la microSD.");
+        } else if (r.db_status == BT_STEP_WARN && r.db_msg[0]) {
+            snprintf(r.error_brief, sizeof(r.error_brief), "%s", r.db_msg);
+        } else {
+            snprintf(r.error_brief, sizeof(r.error_brief),
+                     "Un paso crítico falló. Pulsa Y para revisar los detalles técnicos.");
+        }
     }
 
     diag_printf(&diag, "DONE: all_ok=%u ready_basic=%u has_error=%u",

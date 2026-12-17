@@ -1,10 +1,13 @@
 /*
  * StratosBTPrep v2.0 - StratosNX Boot Menu Bluetooth Preparation Utility
  *
- * Uses SDL2 + SDL2_ttf (Switch system font), universal controller input
- * (padInitializeAny: Handheld, Joy-Con, Pro Controller on any player slot),
- * touchscreen support, animated step progress, and clear Success/Warning/Error
- * result popups.
+ * Minimalist, modern 60 FPS SDL2 + SDL2_ttf interface:
+ *  - [A]   Execute full Bluetooth preparation with smooth progress & result animations
+ *  - [Y]   Show / hide secondary technical panel (steps, controllers, live logs)
+ *  - [+]   Exit application cleanly
+ *  - [X]   (In technical panel) Force BCM4356 firmware (.hcd) re-extraction
+ *  - [L/R] (In technical panel) Switch between Status/Controllers and Diagnostic Logs
+ *  - Touch Tap central orb to start, bottom hints or technical panel controls
  *
  * License: GNU GPLv2
  */
@@ -30,11 +33,13 @@ int main(int argc, char **argv) {
     padInitializeAny(&pad);
     hidInitializeTouchScreen();
 
-    BtPrepUi *ui = (BtPrepUi *)calloc(1, sizeof(BtPrepUi));
+    BtPrepUi     *ui     = (BtPrepUi *)calloc(1, sizeof(BtPrepUi));
     BtPrepWorker *worker = (BtPrepWorker *)calloc(1, sizeof(BtPrepWorker));
-    if (!ui || !worker) {
+    BtPrepResult *snap   = (BtPrepResult *)calloc(1, sizeof(BtPrepResult));
+    if (!ui || !worker || !snap) {
         free(ui);
         free(worker);
+        free(snap);
         plExit();
         return 1;
     }
@@ -42,19 +47,15 @@ int main(int argc, char **argv) {
     if (!bt_prep_ui_init(ui)) {
         free(ui);
         free(worker);
+        free(snap);
         plExit();
         return 1;
     }
 
     bt_prep_worker_init(worker);
 
-    /* Run an automatic initial check silently on startup (shows toast when done) */
-    bt_prep_start(worker, false, true);
-
-    BtPrepResult snap;
-    memset(&snap, 0, sizeof(snap));
     bool prev_touch = false;
-    int last_tx = 0, last_ty = 0;
+    int  last_tx = 0, last_ty = 0;
     bool exit_requested = false;
 
     while (appletMainLoop() && !exit_requested) {
@@ -68,26 +69,14 @@ int main(int argc, char **argv) {
         bool was_silent = false;
 
         bt_prep_poll(worker, &is_busy, &busy_step, busy_stage, sizeof(busy_stage),
-                     &just_finished, &was_silent, &snap);
+                     &just_finished, &was_silent, snap);
+        (void)was_silent;
 
         if (just_finished) {
-            if (was_silent) {
-                if (snap.all_ok) {
-                    bt_prep_ui_show_toast(ui, "Verificación inicial OK (4/4) — Pulsa [A] para sincronizar de nuevo",
-                                          false, false, 4500u);
-                } else if (snap.ready_basic) {
-                    bt_prep_ui_show_toast(ui, "Controles y MAC listos (sin .hcd) — Pulsa [A] o [Y] para detalles",
-                                          true, false, 5000u);
-                } else {
-                    bt_prep_ui_open_result_modal(ui);
-                }
-            } else {
-                /* User explicitly pressed [A] or [Y]: ALWAYS open clear graphical result modal! */
-                bt_prep_ui_open_result_modal(ui);
-            }
+            bt_prep_ui_notify_finished(ui, snap);
         }
 
-        /* Handle Touchscreen tap on finger release */
+        /* Handle touchscreen tap on finger release */
         BtUiAction touch_act = BT_ACT_NONE;
         HidTouchScreenState tstate;
         memset(&tstate, 0, sizeof(tstate));
@@ -100,46 +89,64 @@ int main(int argc, char **argv) {
             touch_act = bt_prep_ui_hit_test(ui, is_busy, last_tx, last_ty);
         }
 
-        if (!is_busy) {
-            if (ui->show_modal) {
-                if ((kDown & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) ||
-                    touch_act == BT_ACT_DISMISS_MODAL) {
-                    ui->show_modal = false;
-                }
+        /* [+] Exit application */
+        if ((kDown & HidNpadButton_Plus) || touch_act == BT_ACT_EXIT) {
+            exit_requested = true;
+        }
+        /* [Y] Toggle secondary technical panel (works anytime, even during execution) */
+        else if ((kDown & HidNpadButton_Y) || touch_act == BT_ACT_TOGGLE_PANEL) {
+            bt_prep_ui_toggle_panel(ui);
+        }
+        /* [B] Conveniently closes technical panel when open */
+        else if (ui->show_tech_panel && (kDown & HidNpadButton_B)) {
+            bt_prep_ui_set_panel_open(ui, false);
+        }
+        /* Technical panel tab switching & scrolling */
+        else if (ui->show_tech_panel &&
+                 ((kDown & (HidNpadButton_L | HidNpadButton_AnyLeft)) || touch_act == BT_ACT_PANEL_TAB_STATUS)) {
+            ui->panel_tab = 0;
+        } else if (ui->show_tech_panel &&
+                   ((kDown & (HidNpadButton_R | HidNpadButton_AnyRight)) || touch_act == BT_ACT_PANEL_TAB_LOGS)) {
+            ui->panel_tab = 1;
+        } else if (ui->show_tech_panel && (kDown & HidNpadButton_AnyUp)) {
+            if (ui->panel_tab == 0) {
+                if (ui->ctrl_scroll > 0) ui->ctrl_scroll--;
             } else {
-                if ((kDown & HidNpadButton_Plus) || touch_act == BT_ACT_EXIT) {
-                    exit_requested = true;
-                } else if (kDown & HidNpadButton_AnyUp) {
-                    ui->selected_btn = (ui->selected_btn + 2) % 3;
-                } else if (kDown & HidNpadButton_AnyDown) {
-                    ui->selected_btn = (ui->selected_btn + 1) % 3;
-                } else if ((kDown & HidNpadButton_Y) || touch_act == BT_ACT_FORCE_HCD) {
-                    ui->selected_btn = 1;
-                    bt_prep_start(worker, true, false);
-                } else if (touch_act == BT_ACT_RUN_SYNC) {
-                    ui->selected_btn = 0;
-                    bt_prep_start(worker, false, false);
-                } else if (kDown & HidNpadButton_A) {
-                    if (ui->selected_btn == 0) {
-                        bt_prep_start(worker, false, false);
-                    } else if (ui->selected_btn == 1) {
-                        bt_prep_start(worker, true, false);
-                    } else if (ui->selected_btn == 2) {
-                        exit_requested = true;
-                    }
-                } else if (kDown & HidNpadButton_L) {
-                    if (ui->ctrl_scroll > 0) ui->ctrl_scroll--;
-                } else if (kDown & HidNpadButton_R) {
-                    if (ui->ctrl_scroll + 5 < (int)snap.total_entries) ui->ctrl_scroll++;
+                ui->log_follow_tail = false;
+                if (ui->log_scroll > 0) ui->log_scroll--;
+            }
+        } else if (ui->show_tech_panel && (kDown & HidNpadButton_AnyDown)) {
+            if (ui->panel_tab == 0) {
+                if (ui->ctrl_scroll + 5 < (int)snap->total_entries) ui->ctrl_scroll++;
+            } else {
+                int max_scroll = (int)snap->log_count - 20;
+                if (max_scroll < 0) max_scroll = 0;
+                if (ui->log_scroll < max_scroll) {
+                    ui->log_scroll++;
+                    if (ui->log_scroll >= max_scroll) ui->log_follow_tail = true;
                 }
             }
         }
+        /* [A] Execute full Bluetooth preparation */
+        else if (!is_busy && ((kDown & HidNpadButton_A) || touch_act == BT_ACT_RUN_SYNC)) {
+            if (bt_prep_start(worker, false, false)) {
+                bt_prep_ui_notify_start(ui);
+            }
+        }
+        /* [X] (Technical panel) Force BCM4356 firmware (.hcd) extraction */
+        else if (!is_busy && ui->show_tech_panel &&
+                 ((kDown & HidNpadButton_X) || touch_act == BT_ACT_FORCE_HCD)) {
+            if (bt_prep_start(worker, true, false)) {
+                bt_prep_ui_notify_start(ui);
+            }
+        }
 
-        bt_prep_ui_render(ui, &snap, is_busy, busy_step, busy_stage);
+        bt_prep_ui_render(ui, snap, is_busy, busy_step, busy_stage);
     }
 
     bt_prep_worker_exit(worker);
     bt_prep_ui_exit(ui);
+    free(snap);
     free(worker);
     free(ui);
     plExit();
