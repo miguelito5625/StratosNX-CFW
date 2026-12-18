@@ -258,6 +258,7 @@ bool XciFlowActivity::onCreate() {
     m_artCache.start(&m_xci, fontBold);
     m_artCache.prefetch(activeList(), activeSel(),
                         m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    m_jingles.start([this]() { return ensureNextendoNetworkReady(); });
 
     // Load user profiles & avatars asynchronously on core 1 (never stalls HOME return)
     m_usersJob = std::async(std::launch::async, []() {
@@ -287,6 +288,7 @@ void XciFlowActivity::onDestroy() {
     bluetooth::Finalize();
     m_slotParticles.clear();
     m_artCache.stop();
+    m_jingles.stop(m_audio);
 
     if (m_mountJob.valid()) m_mountJob.wait();
     if (m_ejectJob.valid()) m_ejectJob.wait();
@@ -438,6 +440,7 @@ bool XciFlowActivity::wantsFullRate() const {
     if (m_actionCooldown > 0.f) return true;
     if (m_slotParticles.hasActive() || m_slotImpactFlash > 0.004f) return true;
     if (m_topBar.isAnimating()) return true;
+    if (m_jingles.isHudVisible()) return true;
     if (m_toastTimer > 0.f) return true;
     if (m_userPickerOpen && (m_userPickerClosing || m_userPickerAnim < 0.999f)) return true;
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
@@ -946,6 +949,7 @@ void XciFlowActivity::switchCategory(int delta) {
 void XciFlowActivity::setCategory(Category cat) {
     if (cat == m_category || isBusy()) return;
     m_category = cat;
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("tab_transition");
 
     if (cat == Category::Cartridges) {
@@ -982,6 +986,9 @@ void XciFlowActivity::selectIndex(int idx, bool playSfx) {
         if (clamped != m_slotCartIndex) {
             m_insertImpactFired = false;
         }
+        // Exclusively during cartridge navigation: immediately stop previous jingle and play new one
+        m_jingles.onNavigateToCartridge(
+            JingleManager::resolveBaseTitleId(list[static_cast<std::size_t>(clamped)]), m_audio);
     }
     if (playSfx) m_audio.play("navigation");
     m_artCache.prefetch(list, clamped,
@@ -1016,6 +1023,7 @@ void XciFlowActivity::beginMount(const cards::Game& g) {
     m_mountingPath = g.xciPath;
     m_mountResultReady = false;
     m_mountResult = {};
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("activation");
 
     const std::string path = g.xciPath;
@@ -1060,6 +1068,7 @@ void XciFlowActivity::beginEject(const std::string& thenMountPath) {
     m_pendingMountPath = thenMountPath;
     m_ejectResultReady = false;
     m_ejectStatus.clear();
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("hide_modal");
 
     m_ejectJob = std::async(std::launch::async, [this]() {
@@ -1247,6 +1256,7 @@ void XciFlowActivity::openUserPicker(const std::string& subtitle, std::function<
     m_userPickerClosing = false;
     m_userPickerConfirmPending = false;
     m_userPickerAnim = 0.f;
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
     app().requestRedraw();
 }
@@ -1285,6 +1295,7 @@ void XciFlowActivity::launchMountedCartridge(const cards::Game& g) {
     if (isTitleRunning(tid)) {
         m_state = FlowState::Launching;
         m_nextendoStop.store(true, std::memory_order_relaxed);
+        m_jingles.stopPlayback(m_audio);
         m_audio.play("launch_game");
         m_launcher.resumeApplication();
         return;
@@ -1312,6 +1323,7 @@ void XciFlowActivity::launchMountedCartridgeWithUser(const cards::Game& g, Accou
 #ifdef SWITCHU_MENU
     m_state = FlowState::Launching;
     m_nextendoStop.store(true, std::memory_order_relaxed);
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("launch_game");
     saveViewState();
     AppletLauncher::restoreHbmenu();
@@ -1616,6 +1628,7 @@ void XciFlowActivity::openQuickMenu() {
 
     m_overlaySel = 0;
     m_overlayOpen = true;
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
     app().requestRedraw();
 }
@@ -1803,6 +1816,7 @@ void XciFlowActivity::openConsoleSettings() {
     clearTransientInputState();
     m_settings->show();
     focusManager().setFocus(m_settings.get());
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
     app().requestRedraw();
 }
@@ -1822,6 +1836,7 @@ void XciFlowActivity::openConfirmClose(std::uint64_t /*runningTid*/, const std::
     m_overlayItems.push_back({"Cancelar", [this]() { closeOverlay(); }, false});
     m_overlaySel = 0;
     m_overlayOpen = true;
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
     app().requestRedraw();
 }
@@ -1842,6 +1857,7 @@ void XciFlowActivity::openConfirmCloseOnly(std::uint64_t /*runningTid*/, const s
     m_overlayItems.push_back({"Cancelar", [this]() { closeOverlay(); }, false});
     m_overlaySel = 0;
     m_overlayOpen = true;
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
     app().requestRedraw();
 }
@@ -2054,6 +2070,7 @@ void XciFlowActivity::pumpDaemon() {
             case M::SleepSequence:
                 m_asleep = true;
                 if (bluetooth::IsDiscovering()) bluetooth::StopDiscovery();
+                m_jingles.stopPlayback(m_audio);
                 m_audio.pause();
                 break;
             case M::WakeUp:
@@ -2102,6 +2119,12 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     if (m_audioStarted) m_audio.update();
+    if (m_jingles.update(clampedDt, m_audio)) {
+        app().requestRedraw();
+    }
+    if (m_initialScansStarted && m_sysStatus.wifiConnected && !m_lists[0].empty() && !isBusy()) {
+        m_jingles.syncForCartridges(m_lists[0], true, false);
+    }
     if (m_introAlpha < 1.f) {
         m_introAlpha = std::min(1.f, m_introAlpha + clampedDt * 6.0f);
     }
@@ -2201,6 +2224,9 @@ void XciFlowActivity::onUpdate(float dt) {
         if (m_category == Category::Cartridges) {
             m_artCache.prefetch(m_lists[0], m_sel[0], ArtStyle::Cartridge);
         }
+        if (m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+            m_jingles.syncForCartridges(m_lists[0], true, m_xciScanWasForced);
+        }
         app().requestRedraw();
     }
 
@@ -2244,6 +2270,9 @@ void XciFlowActivity::onUpdate(float dt) {
             rebuildFilteredInstalled();
             if (m_category == Category::Cartridges) {
                 m_artCache.prefetch(m_lists[0], m_sel[0], ArtStyle::Cartridge);
+            }
+            if (m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+                m_jingles.syncForCartridges(m_lists[0], true, false);
             }
             app().requestRedraw();
         }
@@ -3041,6 +3070,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     }
 
     drawToast(r);
+    m_jingles.drawDownloadHud(r, &m_tabFont, &m_subFont, m_time, m_introAlpha);
     drawOverlay(r);
     drawUserPicker(r);
     if (m_settings && m_settings->isActive()) {

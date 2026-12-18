@@ -15,6 +15,7 @@
 #include "vgc_v2_audio.h"
 #include "vgc_v2_render.h"
 #include "vgc_v2_forwarder.h"
+#include "vgc_v2_jingles.h"
 #include "vgc_v2_nextendo.h"
 
 typedef enum {
@@ -315,7 +316,21 @@ static void onProgressUpdate(const char *msg, void *userdata) {
     presentFrame(rc);
 }
 
-static void stepSelection(VgcV2UiState *ui, int count, int delta) {
+static void playSelectedGameJingle(const VgcV2Catalog *cat, const VgcV2UiState *ui) {
+    if (!cat || !ui || ui->filtered_count <= 0 ||
+        ui->selected_idx < 0 || ui->selected_idx >= ui->filtered_count) {
+        vgcV2AudioStopJingle();
+        return;
+    }
+    int ridx = ui->filtered_indices[ui->selected_idx];
+    if (ridx < 0 || ridx >= cat->count) {
+        vgcV2AudioStopJingle();
+        return;
+    }
+    vgcV2AudioPlayJingle(vgcV2JingleResolveBaseTid(&cat->games[ridx]));
+}
+
+static void stepSelection(const VgcV2Catalog *cat, VgcV2UiState *ui, int count, int delta) {
     if (count <= 1 || delta == 0) return;
     int prev = ui->selected_idx;
     int next = (prev + delta) % count;
@@ -324,6 +339,7 @@ static void stepSelection(VgcV2UiState *ui, int count, int delta) {
 
     if (next != prev) {
         vgcV2AudioPlayNavTick();
+        playSelectedGameJingle(cat, ui);
     }
 
     if (delta < 0) ui->arrow_flash_l = 1.0f;
@@ -411,6 +427,7 @@ static void applyFilterMode(const VgcV2Catalog *cat, VgcV2UiState *ui, VgcV2Filt
 
     ui->filter_mode = mode;
     rebuildFilteredCatalog(cat, ui, cur_path);
+    vgcV2AudioStopJingle();
     ui->overlay_msg = NULL;
     ui->overlay_is_err = false;
     if (overlay_timer) *overlay_timer = 0.0f;
@@ -478,6 +495,10 @@ int main(int argc, char *argv[]) {
     VgcV2NextendoClient nextendo;
     vgcV2NextendoInit(&nextendo);
 
+    /* Inicializar descargador incremental en segundo plano de sonidos personalizados por juego */
+    VgcV2JinglesManager jingles;
+    vgcV2JinglesInit(&jingles);
+
     /* Cargar preferencias persistentes (tema + ultima posicion) ANTES de renderizar el primer frame */
     VgcV2UserPrefs user_prefs;
     vgcV2LoadUserPrefs(&user_prefs);
@@ -504,6 +525,7 @@ int main(int argc, char *argv[]) {
     vgcV2CatalogRescan(&catalog, false, onProgressUpdate, &rc);
     vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
     vgcV2BakeAllCartridges(&catalog);
+    vgcV2JinglesSyncCatalog(&jingles, &catalog, nextendo.wifi_connected, false);
 
     ui.filter_mode     = VGC_V2_FILTER_ALL;
     ui.filter_anim_pos = (float)ui.filter_mode;
@@ -698,6 +720,7 @@ int main(int argc, char *argv[]) {
 
         /* Si la app estuvo suspendida en segundo plano (tras volver al Menu Home), resincronizar estado montado */
         if (raw_dt > 0.5f && slot_phase == SLOT_ANIM_IDLE) {
+            vgcV2AudioStopJingle();
             VgcV2MountedState mst;
             if (vgcV2ReadMountedState(&mst)) {
                 ui.mounted_title_id = mst.title_id;
@@ -756,6 +779,7 @@ int main(int argc, char *argv[]) {
                 }
                 rebuildFilteredCatalog(&catalog, &ui, prev_path);
                 syncMountedSelectionFlags(&catalog, &ui);
+                vgcV2JinglesSyncCatalog(&jingles, &catalog, nextendo.wifi_connected, false);
                 ui.overlay_msg    = NULL;
                 ui.overlay_is_err = false;
                 overlay_timer     = 0.0f;
@@ -777,6 +801,10 @@ int main(int argc, char *argv[]) {
             if (vgcV2NextendoUpdate(&nextendo, ui.time_sec, dt, allow_nx_poll)) {
                 vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
             }
+            if (nextendo.wifi_connected && catalog.count > 0) {
+                vgcV2JinglesSyncCatalog(&jingles, &catalog, true, false);
+            }
+            vgcV2JinglesUpdate(&jingles, dt, nextendo.wifi_connected, &ui.jingle_hud);
         }
 
         /* Drenar buffers de audio liberados (no bloqueante) */
@@ -964,13 +992,13 @@ int main(int argc, char *argv[]) {
         }
         if ((kUp & HidNpadButton_ZL) && !zl_used_with_x && ui.filtered_count > 1) {
             int jump = (ui.filtered_count >= 5) ? 5 : 1;
-            stepSelection(&ui, ui.filtered_count, -jump);
+            stepSelection(&catalog, &ui, ui.filtered_count, -jump);
             ui.overlay_msg = NULL;
             overlay_timer = 0.0f;
         }
         if ((kDown & HidNpadButton_ZR) && ui.filtered_count > 1) {
             int jump = (ui.filtered_count >= 5) ? 5 : 1;
-            stepSelection(&ui, ui.filtered_count, +jump);
+            stepSelection(&catalog, &ui, ui.filtered_count, +jump);
             ui.overlay_msg = NULL;
             overlay_timer = 0.0f;
         }
@@ -983,14 +1011,14 @@ int main(int argc, char *argv[]) {
 
         if (!input_locked && ui.filtered_count > 1) {
             if (left_down) {
-                stepSelection(&ui, ui.filtered_count, -1);
+                stepSelection(&catalog, &ui, ui.filtered_count, -1);
                 hold_dir = -1;
                 hold_timer = 0.0f;
                 hold_repeat = 0.0f;
                 ui.overlay_msg = NULL;
                 overlay_timer = 0.0f;
             } else if (right_down) {
-                stepSelection(&ui, ui.filtered_count, +1);
+                stepSelection(&catalog, &ui, ui.filtered_count, +1);
                 hold_dir = +1;
                 hold_timer = 0.0f;
                 hold_repeat = 0.0f;
@@ -1004,7 +1032,7 @@ int main(int argc, char *argv[]) {
                     hold_repeat += dt;
                     if (hold_repeat >= step_iv) {
                         hold_repeat -= step_iv;
-                        stepSelection(&ui, ui.filtered_count, -1);
+                        stepSelection(&catalog, &ui, ui.filtered_count, -1);
                     }
                 }
             } else if (right_held && !left_held) {
@@ -1015,7 +1043,7 @@ int main(int argc, char *argv[]) {
                     hold_repeat += dt;
                     if (hold_repeat >= step_iv) {
                         hold_repeat -= step_iv;
-                        stepSelection(&ui, ui.filtered_count, +1);
+                        stepSelection(&catalog, &ui, ui.filtered_count, +1);
                     }
                 }
             } else {
@@ -1048,13 +1076,13 @@ int main(int argc, char *argv[]) {
                     const float step_px = 96.0f;
                     while (touch_drag_acc <= -step_px) {
                         touch_drag_acc += step_px;
-                        stepSelection(&ui, ui.filtered_count, +1);
+                        stepSelection(&catalog, &ui, ui.filtered_count, +1);
                         ui.overlay_msg = NULL;
                         overlay_timer = 0.0f;
                     }
                     while (touch_drag_acc >= step_px) {
                         touch_drag_acc -= step_px;
-                        stepSelection(&ui, ui.filtered_count, -1);
+                        stepSelection(&catalog, &ui, ui.filtered_count, -1);
                         ui.overlay_msg = NULL;
                         overlay_timer = 0.0f;
                     }
@@ -1069,12 +1097,12 @@ int main(int argc, char *argv[]) {
                                                   touch_start_x, touch_start_y, &hit_idx);
                 switch (act) {
                     case VGC_V2_HIT_ARROW_LEFT:
-                        stepSelection(&ui, ui.filtered_count, -1);
+                        stepSelection(&catalog, &ui, ui.filtered_count, -1);
                         ui.overlay_msg = NULL;
                         overlay_timer = 0.0f;
                         break;
                     case VGC_V2_HIT_ARROW_RIGHT:
-                        stepSelection(&ui, ui.filtered_count, +1);
+                        stepSelection(&catalog, &ui, ui.filtered_count, +1);
                         ui.overlay_msg = NULL;
                         overlay_timer = 0.0f;
                         break;
@@ -1083,6 +1111,7 @@ int main(int argc, char *argv[]) {
                             if (ui.selected_idx != hit_idx) {
                                 ui.selected_idx = hit_idx;
                                 vgcV2AudioPlayNavTick();
+                                playSelectedGameJingle(&catalog, &ui);
                             }
                             ui.overlay_msg = NULL;
                             overlay_timer = 0.0f;
@@ -1134,11 +1163,13 @@ int main(int argc, char *argv[]) {
 
         /* Accion [X] Actualizar (boton fisico X o toque en el Action Dock) */
         if (trigger_rescan && slot_phase == SLOT_ANIM_IDLE) {
+            vgcV2AudioStopJingle();
             bool force_refresh = (kHeld & HidNpadButton_ZL) != 0;
             onProgressUpdate(force_refresh ? "Actualizando portadas..." : "Re-escaneando microSD y USB...", &rc);
             vgcV2CatalogRescan(&catalog, force_refresh, onProgressUpdate, &rc);
             vgcV2NextendoApplyToCatalog(&nextendo.table, &catalog);
             vgcV2NextendoTriggerRefresh(&nextendo, ui.time_sec);
+            vgcV2JinglesSyncCatalog(&jingles, &catalog, nextendo.wifi_connected, true);
             vgcV2BakeAllCartridges(&catalog);
             ui.usb_connected = vgcV2CanAccessUsb(&catalog);
             if (!ui.usb_connected && ui.filter_mode == VGC_V2_FILTER_USB) {
@@ -1202,6 +1233,7 @@ int main(int argc, char *argv[]) {
             ui.filtered_count > 0 && ui.selected_idx >= 0 && ui.selected_idx < ui.filtered_count) {
             int real_idx = ui.filtered_indices[ui.selected_idx];
             if (real_idx >= 0 && real_idx < catalog.count) {
+                vgcV2AudioStopJingle();
                 ui.anim_pos               = (float)ui.selected_idx;
                 ui.overlay_msg            = NULL;
                 ui.overlay_is_err         = false;
@@ -1220,6 +1252,7 @@ int main(int argc, char *argv[]) {
             int real_idx = ui.filtered_indices[ui.selected_idx];
             if (real_idx >= 0 && real_idx < catalog.count) {
                 const VgcV2GameEntry *sel = &catalog.games[real_idx];
+                vgcV2AudioStopJingle();
                 ui.anim_pos               = (float)ui.selected_idx;
                 ui.overlay_msg            = NULL;
                 ui.overlay_is_err         = false;
@@ -1283,6 +1316,7 @@ int main(int argc, char *argv[]) {
             int real_idx = ui.filtered_indices[ui.selected_idx];
             if (real_idx >= 0 && real_idx < catalog.count) {
                 const VgcV2GameEntry *sel = &catalog.games[real_idx];
+                vgcV2AudioStopJingle();
                 ui.anim_pos = (float)ui.selected_idx;
 
                 if (ui.selected_is_mounted) {
@@ -1659,7 +1693,9 @@ int main(int argc, char *argv[]) {
     }
     endTransferSystemLocks(&move_locks);
     finishAsyncIoThread(&io_thread, &io_thread_active);
+    vgcV2JinglesShutdown(&jingles);
     vgcV2NextendoShutdown(&nextendo);
+    vgcV2NetShutdown();
     vgcLog("[XCI-APP-V2] Cerrando StratosNX XCI Loader v2.");
 
     vgcV2AudioExit();

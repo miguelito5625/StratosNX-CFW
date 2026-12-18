@@ -1,23 +1,37 @@
 /*
- * vgc_v2_audio.h — Motor de efectos de sonido ligeros (no bloqueantes) para XCI Loader NX.
- * Utiliza libnx audout (48 kHz, estereo, PCM 16-bit) con buffers pre-sintetizados en RAM.
+ * vgc_v2_audio.h — Motor de audio no bloqueante para XCI Loader NX V2.
+ * Mezcla en tiempo real sobre libnx audout (48 kHz, estereo, PCM 16-bit):
+ *   - Voz 1: efecto tactil "tic" de navegacion pre-sintetizado en RAM.
+ *   - Voz 2: sonido personalizado (.ogg Vorbis) del juego seleccionado al navegar,
+ *            con corte inmediato sin superposicion y cache LRU en RAM.
  */
 #ifndef VGC_V2_AUDIO_H
 #define VGC_V2_AUDIO_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
-/* Inicializa audout y pre-sintetiza el efecto digital suave tipo "tic" de navegacion.
- * Si el servicio de audio no esta disponible, falla silenciosamente sin afectar la app. */
+/* Inicializa audout, el mezclador de baja latencia y el decodificador asincrono OGG. */
 bool vgcV2AudioInit(void);
 
-/* Libera buffers liberados por audout sin bloquear (opcional llamar en el bucle principal). */
+/* Mantiene compatibilidad con el bucle principal (no bloqueante). */
 void vgcV2AudioPoll(void);
 
 /* Reproduce el efecto "tic" de navegacion de forma instantanea y no bloqueante. */
 void vgcV2AudioPlayNavTick(void);
 
-/* Detiene audout y libera los buffers alineados. */
+/* Reproduce el sonido personalizado del juego (BaseTitleID) durante la navegacion.
+ * Detiene inmediatamente cualquier sonido de juego anterior para evitar superposiciones.
+ * Si el archivo .ogg no existe localmente, simplemente silencia la voz anterior sin error. */
+void vgcV2AudioPlayJingle(uint64_t base_title_id);
+
+/* Detiene inmediatamente cualquier sonido de juego en reproduccion y cancela decodificaciones pendientes. */
+void vgcV2AudioStopJingle(void);
+
+/* Notifica que se descargo/actualizo el .ogg de un juego para invalidar misses/cache previos. */
+void vgcV2AudioNotifyJingleUpdated(uint64_t base_title_id);
+
+/* Detiene hilos, audout y libera toda la memoria de audio. */
 void vgcV2AudioExit(void);
 
 #endif /* VGC_V2_AUDIO_H */

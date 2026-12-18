@@ -514,6 +514,42 @@ static long httpGetNextendo(VgcV2NextendoClient *cli, CURL *curl, const char *pa
     return status;
 }
 
+#ifdef __SWITCH__
+static Mutex g_net_mutex;
+static bool  g_net_initialized = false;
+
+bool vgcV2NetEnsureInit(void) {
+    mutexLock(&g_net_mutex);
+    if (!g_net_initialized) {
+        SocketInitConfig cfg = *socketGetDefaultInitConfig();
+        cfg.num_bsd_sessions = 6;
+        if (R_SUCCEEDED(socketInitialize(&cfg))) {
+            if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
+                g_net_initialized = true;
+            } else {
+                socketExit();
+            }
+        }
+    }
+    bool ok = g_net_initialized;
+    mutexUnlock(&g_net_mutex);
+    return ok;
+}
+
+void vgcV2NetShutdown(void) {
+    mutexLock(&g_net_mutex);
+    if (g_net_initialized) {
+        curl_global_cleanup();
+        socketExit();
+        g_net_initialized = false;
+    }
+    mutexUnlock(&g_net_mutex);
+}
+#else
+bool vgcV2NetEnsureInit(void) { return false; }
+void vgcV2NetShutdown(void) {}
+#endif
+
 static void nextendoWorkerFunc(void *arg) {
     VgcV2NextendoClient *cli = (VgcV2NextendoClient *)arg;
     if (!cli) return;
@@ -522,15 +558,7 @@ static void nextendoWorkerFunc(void *arg) {
     bool any = false;
 
     if (!cli->net_started) {
-        SocketInitConfig cfg = *socketGetDefaultInitConfig();
-        cfg.num_bsd_sessions = 4;
-        if (R_SUCCEEDED(socketInitialize(&cfg))) {
-            if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
-                cli->net_started = true;
-            } else {
-                socketExit();
-            }
-        }
+        cli->net_started = vgcV2NetEnsureInit();
     }
 
     if (cli->net_started && __atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
@@ -729,11 +757,7 @@ void vgcV2NextendoShutdown(VgcV2NextendoClient *cli) {
         threadClose(&cli->worker_thread);
         cli->worker_active = false;
     }
-    if (cli->net_started) {
-        curl_global_cleanup();
-        socketExit();
-        cli->net_started = false;
-    }
+    cli->net_started = false;
     if (cli->nifm_ready) {
         nifmExit();
         cli->nifm_ready = false;

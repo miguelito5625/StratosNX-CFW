@@ -5293,6 +5293,173 @@ static void drawDetailsModal(VgcV2Renderer *r, uint32_t *bb, uint32_t stride_px,
 }
 
 /* -------------------------------------------------------------------------- */
+/* HUD compacto en esquina superior izquierda: animacion de ondas + barras individuales por juego */
+static void drawJingleDownloadHud(uint32_t *bb, uint32_t stride_px, int W, int H, float S,
+                                  float time_sec, float theme_t, const ThemePalette *pal,
+                                  const VgcV2JingleHudSnapshot *hud) {
+    if (!hud || !hud->visible || hud->alpha <= 0.005f || hud->vis_count <= 0) return;
+
+    const float a = clampf(hud->alpha, 0.0f, 1.0f);
+    const int vis = clampi(hud->vis_count, 1, VGC_V2_JINGLE_HUD_MAX_ROWS);
+
+    const float slide_y = (1.0f - a) * -8.0f * S;
+    const float card_x  = 22.0f * S;
+    const float card_y  = 100.0f * S + slide_y;
+    const float card_w  = 282.0f * S;
+    const float hdr_h   = 32.0f * S;
+    const float row_h   = 31.0f * S;
+    const float pad_b   = 9.0f * S;
+    const float card_h  = hdr_h + (float)vis * row_h + pad_b;
+    const float card_r  = 12.0f * S;
+
+    /* Fondo glassmorphism adaptado suavemente al tema Claro/Oscuro */
+    uint32_t bg_top = scaleAlpha(pal->storage_bg_top, a);
+    uint32_t bg_bot = scaleAlpha(pal->storage_bg_bot, a);
+    uint32_t brd    = hud->active
+        ? RGBA8(34, 196, 255, (uint8_t)(210.0f * a))
+        : ((hud->error_count > 0 && hud->completed_count == 0)
+            ? RGBA8(242, 92, 86, (uint8_t)(210.0f * a))
+            : RGBA8(48, 224, 134, (uint8_t)(210.0f * a)));
+
+    drawPillOuterGlow(bb, stride_px, W, H, card_x, card_y, card_w, card_h, card_r,
+                      3.0f * S, 10.0f * S,
+                      colR(pal->storage_shadow), colG(pal->storage_shadow), colB(pal->storage_shadow),
+                      (float)colA(pal->storage_shadow) * a, false);
+    fillRoundedRectAA(bb, stride_px, W, H, card_x, card_y, card_w, card_h, card_r, bg_top, bg_bot, false);
+    strokeRoundedRectAA(bb, stride_px, W, H, card_x, card_y, card_w, card_h, card_r, 1.3f * S, brd, false);
+
+    /* Animacion de 4 barras de ecualizador en la esquina superior izquierda de la tarjeta */
+    const float eq_x0   = card_x + 12.0f * S;
+    const float eq_bot  = card_y + 22.0f * S;
+    for (int b = 0; b < 4; b++) {
+        float phase = time_sec * 7.2f + (float)b * 1.15f;
+        float bh = hud->active
+            ? (4.5f + 9.0f * (0.5f + 0.5f * sinf(phase))) * S
+            : ((b == 1 || b == 2) ? 9.0f : 5.5f) * S;
+        uint32_t bcol = hud->active
+            ? RGBA8(28, 206, 255, (uint8_t)(245.0f * a))
+            : RGBA8(48, 224, 134, (uint8_t)(245.0f * a));
+        fillRoundedRectAA(bb, stride_px, W, H,
+                          eq_x0 + (float)b * 4.5f * S, eq_bot - bh, 2.8f * S, bh, 1.4f * S,
+                          bcol, bcol, false);
+    }
+
+    /* Encabezado: titulo + contador X/N */
+    const char *hdr_txt = hud->active
+        ? "Descargando sonidos"
+        : ((hud->completed_count > 0) ? "Sonidos listos" : "Sin descarga");
+    const float hdr_sc = 0.78f * S;
+    drawTextBuffer(bb, stride_px, W, H, &g_font_badge_b,
+                   card_x + 35.0f * S, card_y + 20.5f * S,
+                   hdr_txt, scaleAlpha(pal->storage_text_on, a), hdr_sc, 0.0f, false);
+
+    char cnt_buf[24];
+    int done_sum = hud->completed_count + hud->error_count;
+    if (done_sum > hud->total_count) done_sum = hud->total_count;
+    snprintf(cnt_buf, sizeof(cnt_buf), "%d/%d", done_sum, hud->total_count);
+    const float cnt_sc = 0.74f * S;
+    float cnt_w = measureTextScaled(&g_font_badge_b, cnt_buf, cnt_sc, 0.0f);
+    uint32_t cnt_col = (theme_t > 0.5f)
+        ? RGBA8(130, 222, 255, (uint8_t)(240.0f * a))
+        : RGBA8(16, 138, 224, (uint8_t)(240.0f * a));
+    drawTextBuffer(bb, stride_px, W, H, &g_font_badge_b,
+                   card_x + card_w - 12.0f * S - cnt_w, card_y + 20.5f * S,
+                   cnt_buf, cnt_col, cnt_sc, 0.0f, false);
+
+    /* Separador sutil */
+    fillRoundedRectAA(bb, stride_px, W, H,
+                      card_x + 10.0f * S, card_y + hdr_h - 1.5f * S,
+                      card_w - 20.0f * S, 1.0f * S, 0.5f * S,
+                      scaleAlpha(pal->storage_divider, a), scaleAlpha(pal->storage_divider, a), false);
+
+    /* Filas individuales: nombre del juego + estado + barra de progreso por archivo */
+    const float pad_x   = 12.0f * S;
+    const float bar_w   = card_w - pad_x * 2.0f;
+    const float bar_h   = 5.5f * S;
+    const float bar_r   = bar_h * 0.5f;
+    const float name_sc = 0.72f * S;
+    const float stat_sc = 0.68f * S;
+
+    for (int i = 0; i < vis; i++) {
+        const VgcV2JingleHudRow *row = &hud->rows[i];
+        float ry = card_y + hdr_h + (float)i * row_h;
+
+        float st_w = measureTextScaled(&g_font_badge, row->status_text, stat_sc, 0.0f);
+        float max_name_w = bar_w - st_w - 8.0f * S;
+        if (max_name_w < 54.0f * S) max_name_w = 54.0f * S;
+
+        /* Truncado limpio UTF-8 para el nombre del juego */
+        char fit_name[72];
+        snprintf(fit_name, sizeof(fit_name), "%s", row->game_name);
+        if (measureTextScaled(&g_font_badge, fit_name, name_sc, 0.0f) > max_name_w) {
+            size_t len = strlen(fit_name);
+            while (len > 3) {
+                while (len > 0 && ((unsigned char)fit_name[len - 1] & 0xC0u) == 0x80u) len--;
+                if (len > 0) len--;
+                fit_name[len] = '\0';
+                char probe[76];
+                snprintf(probe, sizeof(probe), "%s...", fit_name);
+                if (measureTextScaled(&g_font_badge, probe, name_sc, 0.0f) <= max_name_w) {
+                    snprintf(fit_name, sizeof(fit_name), "%.71s", probe);
+                    break;
+                }
+            }
+        }
+
+        uint32_t name_col = (row->status == VGC_JINGLE_STATUS_DOWNLOADING)
+            ? scaleAlpha(pal->storage_text_on, a)
+            : scaleAlpha(pal->storage_text_off, a);
+        drawTextBuffer(bb, stride_px, W, H, &g_font_badge,
+                       card_x + pad_x, ry + 13.5f * S, fit_name, name_col, name_sc, 0.0f, false);
+
+        uint32_t st_col = scaleAlpha(pal->storage_text_off, a);
+        if (row->status == VGC_JINGLE_STATUS_DOWNLOADING) {
+            st_col = (theme_t > 0.5f)
+                ? RGBA8(82, 220, 255, (uint8_t)(248.0f * a))
+                : RGBA8(10, 134, 224, (uint8_t)(248.0f * a));
+        } else if (row->status == VGC_JINGLE_STATUS_DONE) {
+            st_col = (theme_t > 0.5f)
+                ? RGBA8(74, 236, 146, (uint8_t)(248.0f * a))
+                : RGBA8(22, 162, 86, (uint8_t)(248.0f * a));
+        } else if (row->status == VGC_JINGLE_STATUS_ERROR) {
+            st_col = RGBA8(240, 88, 82, (uint8_t)(245.0f * a));
+        }
+        drawTextBuffer(bb, stride_px, W, H, &g_font_badge,
+                       card_x + card_w - pad_x - st_w, ry + 13.5f * S,
+                       row->status_text, st_col, stat_sc, 0.0f, false);
+
+        /* Pista y barra de progreso individual */
+        float by = ry + 19.5f * S;
+        fillRoundedRectAA(bb, stride_px, W, H, card_x + pad_x, by, bar_w, bar_h, bar_r,
+                          scaleAlpha(pal->storage_track_on_top, a),
+                          scaleAlpha(pal->storage_track_on_bot, a), false);
+
+        float prog = clampf(row->progress, 0.0f, 1.0f);
+        if (row->status == VGC_JINGLE_STATUS_DOWNLOADING && prog < 0.04f) {
+            float pw = bar_w * 0.24f;
+            float px = card_x + pad_x + (bar_w - pw) * (0.5f + 0.5f * sinf(time_sec * 4.5f));
+            fillRoundedRectAA(bb, stride_px, W, H, px, by, pw, bar_h, bar_r,
+                              RGBA8(42, 206, 255, (uint8_t)(220.0f * a)),
+                              RGBA8(14, 152, 242, (uint8_t)(220.0f * a)), false);
+        } else if (prog > 0.005f || row->status == VGC_JINGLE_STATUS_ERROR) {
+            float fw = (row->status == VGC_JINGLE_STATUS_ERROR)
+                ? fmaxf(bar_h, bar_w * fmaxf(prog, 0.18f))
+                : clampf(bar_w * prog, bar_h, bar_w);
+            uint32_t f_top = RGBA8(44, 212, 255, (uint8_t)(248.0f * a));
+            uint32_t f_bot = RGBA8(14, 156, 244, (uint8_t)(248.0f * a));
+            if (row->status == VGC_JINGLE_STATUS_DONE) {
+                f_top = RGBA8(62, 232, 138, (uint8_t)(248.0f * a));
+                f_bot = RGBA8(28, 192, 104, (uint8_t)(248.0f * a));
+            } else if (row->status == VGC_JINGLE_STATUS_ERROR) {
+                f_top = RGBA8(244, 96, 90, (uint8_t)(240.0f * a));
+                f_bot = RGBA8(210, 56, 54, (uint8_t)(240.0f * a));
+            }
+            fillRoundedRectAA(bb, stride_px, W, H, card_x + pad_x, by, fw, bar_h, bar_r,
+                              f_top, f_bot, false);
+        }
+    }
+}
+
 void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                       const VgcV2Catalog *cat, const VgcV2UiState *ui) {
     if (!r || !r->bg_cache_light || !r->bg_cache_dark || !r->backbuf || !fb || !ui) return;
@@ -5892,6 +6059,11 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
         }
         blitRgbaSpriteRect(bb, bb_stride, W, H, r->overlay_cache, r->overlay_w, r->overlay_h,
                            r->overlay_x0, r->overlay_y0, 0, 0, r->overlay_w - 1, r->overlay_h - 1);
+    }
+
+    /* 6a. HUD compacto en esquina superior izquierda: descarga de sonidos personalizados por juego */
+    if (ui->jingle_hud.visible && ui->jingle_hud.alpha > 0.005f) {
+        drawJingleDownloadHud(bb, bb_stride, W, H, S, ui->time_sec, theme_t, &pal, &ui->jingle_hud);
     }
 
     /* 6b. Modern Floating Action Dock cacheado: (A) Lanzar/Expulsar | (Y) Mover | (X) Actualizar | (+) Salir */

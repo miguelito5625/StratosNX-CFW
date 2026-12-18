@@ -347,6 +347,7 @@ bool Audio::start() {
 
 void Audio::opened() {
     Mix_AllocateChannels(8);
+    Mix_ReserveChannels(1); // Channel 0 dedicated exclusively to cartridge jingles (never overlaps UI SFX)
     m_open = true;
     Mix_Volume(-1, MIX_MAX_VOLUME * m_soundVolume / 100);
     Mix_HookMusicFinished(onTrackEnded);
@@ -392,6 +393,11 @@ void Audio::stop() {
     Mix_SetPostMix(nullptr, nullptr);
     Mix_HaltMusic();
     Mix_HaltChannel(-1);
+    if (m_jingleChunk) {
+        Mix_FreeChunk(m_jingleChunk);
+        m_jingleChunk = nullptr;
+    }
+    m_jinglePcm.reset();
     if (m_current) Mix_FreeMusic(m_current);
     m_current = nullptr;
     m_trackData.clear();
@@ -531,6 +537,37 @@ void Audio::play(const char* sound) {
         }
 }
 
+void Audio::playJinglePcm(std::shared_ptr<std::vector<std::uint8_t>> pcmBuf) {
+    if (!m_open) return;
+    // Immediately halt channel 0 so no two jingles ever overlap or queue behind each other.
+    Mix_HaltChannel(0);
+    if (m_jingleChunk) {
+        Mix_FreeChunk(m_jingleChunk);
+        m_jingleChunk = nullptr;
+    }
+    m_jinglePcm.reset();
+    if (!m_sounds || !pcmBuf || pcmBuf->empty()) return;
+
+    m_jinglePcm = std::move(pcmBuf);
+    m_jingleChunk = Mix_QuickLoad_RAW(m_jinglePcm->data(), static_cast<Uint32>(m_jinglePcm->size()));
+    if (!m_jingleChunk) {
+        m_jinglePcm.reset();
+        return;
+    }
+    Mix_Volume(0, MIX_MAX_VOLUME * m_soundVolume / 100);
+    Mix_PlayChannel(0, m_jingleChunk, 0);
+}
+
+void Audio::stopJingle() {
+    if (!m_open) return;
+    Mix_HaltChannel(0);
+    if (m_jingleChunk) {
+        Mix_FreeChunk(m_jingleChunk);
+        m_jingleChunk = nullptr;
+    }
+    m_jinglePcm.reset();
+}
+
 void Audio::fadeOut(int ms) {
     m_music = false; // the fade's end isn't a song ending: no next song during a launch (setMusic brings it back)
     if (m_open && m_isPlaying) Mix_FadeOutMusic(ms);
@@ -576,7 +613,10 @@ void Audio::playTrack(size_t index) {
 
 void Audio::pause() {
     m_sysPaused = true;
-    if (m_open) Mix_PauseMusic();
+    if (m_open) {
+        Mix_PauseMusic();
+        Mix_HaltChannel(0);
+    }
 }
 
 void Audio::resume() {

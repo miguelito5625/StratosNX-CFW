@@ -69,4 +69,8 @@ bool vgcV2NextendoLookup(const VgcV2NextendoTable *tbl, uint64_t title_id, int *
 /* Aplica los conteos actuales de Nextendo a todas las entradas del catalogo */
 void vgcV2NextendoApplyToCatalog(const VgcV2NextendoTable *tbl, VgcV2Catalog *cat);
 
+/* Inicializacion/cierre seguro compartido de red (sockets + libcurl) entre Nextendo y Jingles */
+bool vgcV2NetEnsureInit(void);
+void vgcV2NetShutdown(void);
+
 #endif /* VGC_V2_NEXTENDO_H */

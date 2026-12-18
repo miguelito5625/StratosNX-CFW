@@ -4,6 +4,7 @@
 #include "CartridgeArt.hpp"
 #include "CartridgeSlotView.hpp"
 #include "FlowCarousel.hpp"
+#include "JingleManager.hpp"
 #include "Library.hpp"
 #include "TopCategoryBar.hpp"
 #include "XciManager.hpp"
@@ -219,6 +220,7 @@ private:
     CartridgeArtCache m_artCache;
     cards::XciManager m_xci;
     cards::Audio m_audio;
+    JingleManager m_jingles;
 
     nxui::Font m_tabFont;
     nxui::Font m_titleFont;

@@ -1,5 +1,7 @@
 #pragma once
+#include <cstdint>
 #include <future>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +26,11 @@ public:
     std::string trackName() const;      // what's playing, by its title ("" = nothing)
     void setSounds(bool on, int volume = -1);
     void play(const char* sound);       // "navigation", "activation", "launch_game", ...
+    // Dedicated single-voice channel (channel 0) for cartridge navigation jingles.
+    // pcmBuf must be 44100 Hz 16-bit signed stereo PCM; replaces any previous jingle immediately.
+    void playJinglePcm(std::shared_ptr<std::vector<std::uint8_t>> pcmBuf);
+    void stopJingle();
+    bool isOpen() const { return m_open; }
     void fadeOut(int ms);               // before launching something
     void pause();                       // the console sleeps / an applet opens
     void resume();
@@ -67,6 +74,8 @@ private:
     };
     std::future<Loaded> m_infoJob;
     std::vector<std::pair<std::string, Mix_Chunk*>> m_chunks;
+    std::shared_ptr<std::vector<std::uint8_t>> m_jinglePcm;
+    Mix_Chunk* m_jingleChunk = nullptr;
 };
 
 } // namespace cards

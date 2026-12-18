@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "vgc_v2_data.h"
+#include "vgc_v2_jingles.h"
 
 #define VGC_V2_DESIGN_W    1280
 #define VGC_V2_DESIGN_H    720
@@ -487,6 +488,9 @@ typedef struct {
     /* Sistema de temas (Claro <-> Oscuro) con interpolacion fluida 60 FPS */
     VgcV2ThemeMode  theme_mode;           /* Tema logico objetivo: LIGHT o DARK */
     float           theme_blend;          /* Factor visual animado: 0.0f = Claro, 1.0f = Oscuro */
+
+    /* HUD compacto en esquina superior izquierda para descarga de sonidos personalizados */
+    VgcV2JingleHudSnapshot jingle_hud;
 } VgcV2UiState;
 
 /* Constantes de ritmo de la animacion escalonada de cartuchos (izquierda -> derecha) */
