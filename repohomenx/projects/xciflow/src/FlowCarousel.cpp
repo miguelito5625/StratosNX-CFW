@@ -238,12 +238,20 @@ void FlowCarousel::draw(nxui::Renderer& r,
     layoutCtx.screenW = screenW;
     layoutCtx.screenH = screenH;
 
-    const float halfW = (params.style == ArtStyle::Cartridge) ? kCartHalfW : kIconHalf;
-    const float halfH = (params.style == ArtStyle::Cartridge) ? kCartHalfH : kIconHalf;
-    const float cornerRad = (params.style == ArtStyle::Cartridge) ? 20.f : 24.f;
+    const float halfW = (params.style == ArtStyle::Cartridge)
+        ? kCartHalfW
+        : ((params.style == ArtStyle::BoxCase) ? kBoxHalfW : kIconHalf);
+    const float halfH = (params.style == ArtStyle::Cartridge)
+        ? kCartHalfH
+        : ((params.style == ArtStyle::BoxCase) ? kBoxHalfH : kIconHalf);
+    const float cornerRad = (params.style == ArtStyle::Cartridge)
+        ? 20.f
+        : ((params.style == ArtStyle::BoxCase) ? 14.f : 24.f);
+    const bool isCartCategory = (params.style == ArtStyle::Cartridge || params.style == ArtStyle::BoxCase);
+    const LayoutManager::ArtSwapEffect artFx = layoutManager.evaluateArtSwapEffect(isCartCategory);
 
-    // Render any USB-disconnecting ghost cartridges sliding downward + fading out
-    if (hasExiting && params.style == ArtStyle::Cartridge) {
+    // Render any USB-disconnecting ghost cartridges/boxes sliding downward + fading out
+    if (hasExiting && isCartCategory) {
         const auto& exList = *params.exitingItems;
         std::vector<std::size_t> exOrder;
         exOrder.reserve(exList.size());
@@ -278,7 +286,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
 
             const Mat4 mvp = Mat4::multiply(vp, modelBase);
             float texFade = 0.f;
-            const nxui::Texture* tex = artCache.find(ex.id, ArtStyle::Cartridge, params.nowSec, texFade);
+            const nxui::Texture* tex = artCache.find(ex.id, params.style, params.nowSec, texFade);
             if (!tex || texFade < 0.99f) {
                 const nxui::Color phL(0.13f * pose.shadeL, 0.14f * pose.shadeL, 0.17f * pose.shadeL, a);
                 const nxui::Color phR(0.13f * pose.shadeR, 0.14f * pose.shadeR, 0.17f * pose.shadeR, a);
@@ -311,7 +319,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
                std::abs(static_cast<float>(b) - params.scroll);
     });
 
-    const bool showSlot = (params.style == ArtStyle::Cartridge) &&
+    const bool showSlot = isCartCategory &&
                           (slotStrength > 0.008f) &&
                           (params.slotVis > 0.005f) &&
                           (params.slotCartIndex >= 0 && params.slotCartIndex < n);
@@ -339,10 +347,10 @@ void FlowCarousel::draw(nxui::Renderer& r,
     for (int idx : drawOrder) {
         const float d = static_cast<float>(idx) - params.scroll;
         const bool isCenter = (idx == params.focusIndex && std::abs(d) < 0.65f);
-        const bool isSlotCart = (params.style == ArtStyle::Cartridge) &&
+        const bool isSlotCart = isCartCategory &&
                                 (idx == params.slotCartIndex) &&
                                 (params.insertDepth > 0.0005f || showSlot);
-        const bool isMountedCart = (params.style == ArtStyle::Cartridge) && (idx == params.mountedIndex);
+        const bool isMountedCart = isCartCategory && (idx == params.mountedIndex);
         const bool isRunning = (idx == params.runningIndex);
 
         // Pass 1 of slot: render back recessed bay & ambient floor glow behind the slot cartridge
@@ -355,9 +363,147 @@ void FlowCarousel::draw(nxui::Renderer& r,
             static_cast<std::size_t>(idx) < params.enterProgress->size()) {
             layoutManager.applyEnterAnimation(pose, (*params.enterProgress)[static_cast<std::size_t>(idx)]);
         }
+        if (artFx.active) {
+            pose.rotYDeg += artFx.flipRotYDeg;
+            pose.scale *= artFx.scaleMul;
+            pose.alpha *= artFx.alphaMul;
+        }
         if (pose.alpha <= 0.01f || pose.scale <= 0.01f) continue;
 
         const float a = pose.alpha * params.alpha;
+
+        // Special BoxFlow INSERTADO animation:
+        //   1. Center Switch case opens smoothly into left cover leaf + right translucent interior tray
+        //   2. Game cartridge extracts from the interior holder and descends into the luminous virtual slot
+        const bool openBoxInsert = (params.style == ArtStyle::BoxCase) &&
+                                   isSlotCart &&
+                                   (params.insertDepth > 0.005f) &&
+                                   (slotStrength > 0.10f) &&
+                                   !artFx.active;
+        if (openBoxInsert) {
+            auto smoothRangeLocal = [](float e0, float e1, float x) {
+                const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+                return t * t * (3.f - 2.f * t);
+            };
+            const float openT = std::clamp(params.insertDepth, 0.f, 1.f);
+            const float openPhase = smoothRangeLocal(0.0f, 0.46f, openT);
+            const float extractPhase = smoothRangeLocal(0.24f, 1.0f, openT);
+            const float midPhase = smoothRangeLocal(0.0f, 0.46f, extractPhase);
+            const float seatPhase = smoothRangeLocal(0.42f, 1.0f, extractPhase);
+
+            const cards::Game& item = items[static_cast<std::size_t>(idx)];
+            float boxTexFade = 0.f;
+            const nxui::Texture* boxTex = artCache.find(item.id, ArtStyle::BoxCase, params.nowSec, boxTexFade);
+            const nxui::Texture* interiorTex = artCache.getBoxInteriorTexture(r.gpu(), r);
+
+            const float boxScale = pose.scale * (1.0f - 0.18f * openPhase);
+            const float boxY = pose.y + 48.f * openPhase;
+            const float boxZ = pose.z - 68.f * openPhase;
+            const float leafOffsetX = kBoxHalfW * boxScale * 0.96f * openPhase;
+
+            // Central translucent spine hinge connecting the two opened case halves
+            if (openPhase > 0.06f) {
+                const Mat4 spineModel = Mat4::multiply(
+                    Mat4::translate(pose.x, boxY, boxZ - 6.f),
+                    Mat4::scale(boxScale, boxScale, 1.f));
+                const Mat4 spineMvp = Mat4::multiply(vp, spineModel);
+                r.drawQuad3D(nullptr, spineMvp.m, 11.f, kBoxHalfH * 0.97f, 4.f,
+                             nxui::Color(0.14f, 0.17f, 0.23f, 0.88f * openPhase * a));
+            }
+
+            // Right leaf: translucent interior tray with molded cartridge holder (empty once extracted)
+            const float rightX = pose.x + leafOffsetX;
+            const float rightRotY = -22.f * openPhase;
+            if (openPhase > 0.04f) {
+                const Mat4 rightModel = Mat4::multiply(
+                    Mat4::translate(rightX, boxY, boxZ),
+                    Mat4::multiply(Mat4::rotateY(rightRotY), Mat4::scale(boxScale, boxScale, 1.f)));
+                const Mat4 rightMvp = Mat4::multiply(vp, rightModel);
+                const float ra = a * std::clamp(openPhase * 1.45f, 0.f, 1.f);
+                if (interiorTex) {
+                    r.drawQuad3D(interiorTex, rightMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
+                                 nxui::Color(0.95f, 0.97f, 1.0f, ra),
+                                 nxui::Color(0.76f, 0.80f, 0.86f, ra));
+                } else {
+                    r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
+                                 nxui::Color(0.11f, 0.14f, 0.19f, 0.92f * ra));
+                }
+                r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
+                             slotAcc.withAlpha(0.36f * ra), 1.8f);
+            }
+
+            // Left leaf: front retail box cover angled gracefully to the left
+            {
+                const float leftX = pose.x - leafOffsetX;
+                const float leftRotY = +22.f * openPhase;
+                const Mat4 leftModel = Mat4::multiply(
+                    Mat4::translate(leftX, boxY, boxZ),
+                    Mat4::multiply(Mat4::rotateY(leftRotY), Mat4::scale(boxScale, boxScale, 1.f)));
+                const Mat4 leftMvp = Mat4::multiply(vp, leftModel);
+                if (!boxTex || boxTexFade < 0.99f) {
+                    r.drawQuad3D(nullptr, leftMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
+                                 nxui::Color(0.13f, 0.15f, 0.19f, a));
+                }
+                if (boxTex) {
+                    r.drawQuad3D(boxTex, leftMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
+                                 nxui::Color(0.84f, 0.86f, 0.90f, a * boxTexFade),
+                                 nxui::Color(1.0f, 1.0f, 1.0f, a * boxTexFade));
+                }
+                r.drawQuad3D(nullptr, leftMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
+                             slotAcc.withAlpha(0.44f * a), 2.0f);
+            }
+
+            // Extracted cartridge emerging from the right interior tray and descending into the virtual slot
+            const float cartAlpha = a * smoothRangeLocal(0.06f, 0.28f, openT);
+            if (cartAlpha > 0.01f) {
+                const float startX = rightX + 4.f * boxScale;
+                const float startY = boxY - 14.f * boxScale;
+                const float startZ = boxZ + 8.f;
+                const float startScale = 0.36f * boxScale;
+
+                const float cartX = startX + (0.f - startX) * midPhase;
+                const float cartY = startY + ((kBaseY + 12.f) - startY) * midPhase
+                                  + (descentDeltaY - 12.f) * seatPhase;
+                const float cartZ = startZ + (0.f - startZ) * midPhase;
+                const float cartScale = startScale + (kInsertScale - startScale) * midPhase;
+                const float cartRotY = rightRotY * (1.f - midPhase);
+
+                const bool clipCart = showSlot && (seatPhase > 0.01f);
+                if (clipCart) {
+                    const float clipBottomY = slotLayout.cutY + (screenH - slotLayout.cutY) * (1.f - slotStrength);
+                    r.pushClipRect({0.f, 0.f, screenW, clipBottomY});
+                }
+
+                const Mat4 cartModel = Mat4::multiply(
+                    Mat4::translate(cartX, cartY, cartZ),
+                    Mat4::multiply(Mat4::rotateY(cartRotY), Mat4::scale(cartScale, cartScale, 1.f)));
+                const Mat4 cartMvp = Mat4::multiply(vp, cartModel);
+
+                float cartTexFade = 0.f;
+                const nxui::Texture* cartTex = artCache.find(item.id, ArtStyle::Cartridge, params.nowSec, cartTexFade);
+                if (!cartTex || cartTexFade < 0.99f) {
+                    r.drawQuad3D(nullptr, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
+                                 nxui::Color(0.13f, 0.14f, 0.18f, cartAlpha));
+                }
+                if (cartTex) {
+                    r.drawQuad3D(cartTex, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
+                                 nxui::Color(1.f, 1.f, 1.f, cartAlpha * cartTexFade));
+                }
+                r.drawQuad3D(nullptr, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
+                             slotAcc.withAlpha(0.68f * cartAlpha), 2.4f);
+
+                if (clipCart) {
+                    r.popClipRect();
+                }
+            }
+
+            // Pass 2 of slot: render glowing front rim & "● INSERTADO" OVER the clipped cartridge
+            if (showSlot && !slotDrawn) {
+                slotView.drawFront(r, slotDraw);
+                slotDrawn = true;
+            }
+            continue;
+        }
 
         // Hardware scissor clip applied smoothly ONLY while CoverFlow slot is active.
         // During layout transition away from CoverFlow, the clip line glides smoothly off-screen.
@@ -474,6 +620,11 @@ void FlowCarousel::draw(nxui::Renderer& r,
                         localY = (224.f - cy_px) * kTexToLocalY;
                         bHalfW = pillW_px * 0.5f * kTexToLocalX;
                         bHalfH = kPillH_px * 0.5f * kTexToLocalY;
+                    } else if (params.style == ArtStyle::BoxCase) {
+                        bHalfH = 13.5f;
+                        bHalfW = std::min(54.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
+                        localX = halfW - 12.f - bHalfW;
+                        localY = halfH - 14.f - bHalfH;
                     } else {
                         bHalfH = 14.0f;
                         bHalfW = std::min(56.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
@@ -563,7 +714,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
     }
 
     // Draw pooled luminous insertion burst particles above the slot rim / cartridge
-    if (params.style == ArtStyle::Cartridge && params.particles && params.particles->hasActive()) {
+    if (isCartCategory && params.particles && params.particles->hasActive()) {
         params.particles->draw(r, params.glowTex, params.alpha);
     }
 

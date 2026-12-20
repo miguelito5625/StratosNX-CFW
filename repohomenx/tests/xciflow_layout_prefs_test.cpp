@@ -83,27 +83,46 @@ public:
 
 void testDefaultAndCycleX() {
     xciflow::LayoutManager mgr;
-    assert(mgr.count() == 2);
+    assert(mgr.count() == 3);
     assert(mgr.activeIndex() == 0);
     assert(std::string(mgr.activeId()) == "coverflow");
+    assert(mgr.activeCartridgeArtStyle() == xciflow::ArtStyle::Cartridge);
     assert(!mgr.isTransitioning());
 
-    // Pressing X cycles to Bottom Row
+    // Pressing X cycles Cartridges -> Boxes (Box Flow) with flip/scale/fade art transition
     assert(mgr.cycleNext(true));
     assert(mgr.activeIndex() == 1);
-    assert(std::string(mgr.activeId()) == "bottom_row");
+    assert(std::string(mgr.activeId()) == "boxflow");
+    assert(mgr.activeCartridgeArtStyle() == xciflow::ArtStyle::BoxCase);
     assert(mgr.isTransitioning());
-
+    // First half of art swap renders outgoing Cartridge with flip/scale-down
+    assert(mgr.renderCartridgeArtStyle() == xciflow::ArtStyle::Cartridge);
+    {
+        const auto fxStart = mgr.evaluateArtSwapEffect(true);
+        assert(fxStart.active);
+        const auto fxApp = mgr.evaluateArtSwapEffect(false);
+        assert(!fxApp.active);
+    }
+    // Step past midpoint -> switches smoothly to BoxCase
+    for (int f = 0; f < 14; ++f) mgr.update(1.f / 60.f);
+    assert(mgr.renderCartridgeArtStyle() == xciflow::ArtStyle::BoxCase);
     // Complete transition
     for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
     assert(!mgr.isTransitioning());
+    assert(!mgr.evaluateArtSwapEffect(true).active);
 
-    // Pressing X again cycles cleanly back to default CoverFlow
+    // Pressing X again cycles Boxes -> Bottom Row
+    assert(mgr.cycleNext(true));
+    assert(mgr.activeIndex() == 2);
+    assert(std::string(mgr.activeId()) == "bottom_row");
+    assert(mgr.activeCartridgeArtStyle() == xciflow::ArtStyle::Cartridge);
+    for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
+    assert(!mgr.isTransitioning());
+
+    // Pressing X again wraps cleanly back to default Cartridges (CoverFlow)
     assert(mgr.cycleNext(true));
     assert(mgr.activeIndex() == 0);
     assert(std::string(mgr.activeId()) == "coverflow");
-    assert(mgr.isTransitioning());
-
     for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
     assert(!mgr.isTransitioning());
 
@@ -131,7 +150,7 @@ void testSmoothBidirectionalTransitionsAndMidFlightInterrupt() {
     assert(cfSide1.rotYDeg < -35.f);
 
     // 1. Forward transition CoverFlow -> BottomRow
-    assert(mgr.cycleNext(true));
+    assert(mgr.setActiveById("bottom_row", true));
     // Immediately at t=0, pose must match starting CoverFlow pose with zero snap!
     assert(maxPoseDiff(mgr.evaluatePose(0.f, ctx, false), cfCenter) < 1e-4f);
     assert(maxPoseDiff(mgr.evaluatePose(1.f, ctx, false), cfSide1) < 1e-4f);
@@ -173,14 +192,14 @@ void testSmoothBidirectionalTransitionsAndMidFlightInterrupt() {
     assert(brCenter.reflectionAlpha > 0.1f);
 
     // 2. Reverse transition BottomRow -> CoverFlow with mid-flight interruption!
-    assert(mgr.cycleNext(true));
+    assert(mgr.setActiveById("coverflow", true));
     for (int f = 0; f < 10; ++f) mgr.update(1.f / 60.f);
     assert(mgr.isTransitioning());
     const xciflow::LayoutPose midBeforeInterrupt = mgr.evaluatePose(1.f, ctx, false);
     const xciflow::LayoutVisualStyle midVisBefore = mgr.evaluateVisualStyle(xciflow::ArtStyle::Cartridge);
 
     // Interrupt mid-transition back to BottomRow -> must be C0 continuous (zero jump!)
-    assert(mgr.cycleNext(true));
+    assert(mgr.setActiveById("bottom_row", true));
     const xciflow::LayoutPose midAfterInterrupt = mgr.evaluatePose(1.f, ctx, false);
     const xciflow::LayoutVisualStyle midVisAfter = mgr.evaluateVisualStyle(xciflow::ArtStyle::Cartridge);
     assert(maxPoseDiff(midBeforeInterrupt, midAfterInterrupt) < 1e-3f);
@@ -192,7 +211,7 @@ void testSmoothBidirectionalTransitionsAndMidFlightInterrupt() {
     assert(maxPoseDiff(mgr.evaluatePose(0.f, ctx, false), brCenter) < 1e-4f);
 
     // Complete clean reverse back to CoverFlow
-    assert(mgr.cycleNext(true));
+    assert(mgr.setActiveById("coverflow", true));
     for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
     assert(!mgr.isTransitioning());
     assert(maxPoseDiff(mgr.evaluatePose(0.f, ctx, false), cfCenter) < 1e-4f);
@@ -248,17 +267,17 @@ void testLargeLibraryNavigationAndHitTesting() {
 void testExtensibilityThirdLayout() {
     xciflow::LayoutManager mgr;
     assert(mgr.registerLayout(std::make_unique<MockArcFanLayout>()));
-    assert(mgr.count() == 3);
+    assert(mgr.count() == 4);
     // Rejects duplicate IDs cleanly
     assert(!mgr.registerLayout(std::make_unique<MockArcFanLayout>()));
-    assert(mgr.count() == 3);
+    assert(mgr.count() == 4);
 
-    // Cycle 0 -> 1 -> 2 -> 0
+    // Cycle 0 (coverflow) -> 1 (boxflow) -> 2 (bottom_row) -> 3 (mock_arc_fan) -> 0
     assert(std::string(mgr.activeId()) == "coverflow");
     assert(mgr.cycleNext(true));
-    assert(std::string(mgr.activeId()) == "bottom_row");
+    assert(std::string(mgr.activeId()) == "boxflow");
 
-    // Interrupt mid-flight from 0->1 directly to 2 (3-way simultaneous blend!)
+    // Interrupt mid-flight from 0->1 directly to 3 (multi-way simultaneous blend!)
     xciflow::LayoutContext ctx{};
     ctx.style = xciflow::ArtStyle::Cartridge;
     ctx.itemCount = 10;
@@ -267,10 +286,10 @@ void testExtensibilityThirdLayout() {
     for (int f = 0; f < 10; ++f) mgr.update(1.f / 60.f);
     const xciflow::LayoutPose before3Way = mgr.evaluatePose(2.f, ctx, false);
 
-    assert(mgr.cycleNext(true));
+    assert(mgr.setActiveById("mock_arc_fan", true));
     assert(std::string(mgr.activeId()) == "mock_arc_fan");
     const xciflow::LayoutPose after3Way = mgr.evaluatePose(2.f, ctx, false);
-    assert(maxPoseDiff(before3Way, after3Way) < 1e-3f); // C0 continuous across 3 layouts!
+    assert(maxPoseDiff(before3Way, after3Way) < 1e-3f); // C0 continuous across multiple layouts!
 
     for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
     assert(!mgr.isTransitioning());
@@ -300,12 +319,12 @@ void testPersistentPrefsDefaultsAndRoundTrip() {
     assert(legacyPrefs.layoutId == "coverflow");
     assert(legacyPrefs.sel[0] == 4 && legacyPrefs.sel[1] == 2 && legacyPrefs.sel[2] == 7);
 
-    // 3. Disabling cartridge sounds + switching to bottom_row persists across restart
+    // 3. Disabling cartridge sounds + switching to boxflow persists across restart
     xciflow::XciFlowPrefs saved{};
     saved.category = 0;
     saved.nextendoEnabled = true;
     saved.cartridgeSoundsEnabled = false;
-    saved.layoutId = "bottom_row";
+    saved.layoutId = "boxflow";
     saved.sel = {9, 3, 1};
 
     const std::string dumped = xciflow::serializeXciFlowPrefs(saved);
@@ -313,7 +332,7 @@ void testPersistentPrefsDefaultsAndRoundTrip() {
     assert(reloaded.category == 0);
     assert(reloaded.nextendoEnabled == true);
     assert(reloaded.cartridgeSoundsEnabled == false);
-    assert(reloaded.layoutId == "bottom_row");
+    assert(reloaded.layoutId == "boxflow");
     assert(reloaded.sel[0] == 9 && reloaded.sel[1] == 3 && reloaded.sel[2] == 1);
     std::cout << "[PASS] testPersistentPrefsDefaultsAndRoundTrip\n";
 }

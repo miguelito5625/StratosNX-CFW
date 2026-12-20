@@ -258,8 +258,7 @@ bool XciFlowActivity::onCreate() {
 
     // Start background texture compositor and prefetch visible window immediately
     m_artCache.start(&m_xci, fontBold);
-    m_artCache.prefetch(activeList(), activeSel(),
-                        m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    prefetchActiveArt();
     m_bannerCache.start(&m_xci, [this]() { return ensureNextendoNetworkReady(); });
     requestBannerForFocused();
     m_jingles.setEnabled(m_cartridgeSoundsEnabled, m_audio);
@@ -353,6 +352,7 @@ void XciFlowActivity::clearTransientInputState() {
     m_touchDragging = false;
     m_touchOnSettingsBtn = false;
     m_touchOnActionBtn = false;
+    m_touchOnViewHint = false;
     m_rDown = false;
     m_rConsumed = false;
 }
@@ -390,9 +390,10 @@ nxui::Color XciFlowActivity::resolveSlotAccentTarget() const {
         int idx = (m_slotCartIndex >= 0 && m_slotCartIndex < static_cast<int>(m_lists[0].size()))
             ? m_slotCartIndex
             : std::clamp(activeSel(), 0, static_cast<int>(m_lists[0].size()) - 1);
+        const std::uint64_t itemId = m_lists[0][static_cast<std::size_t>(idx)].id;
         nxui::Color extracted;
-        if (m_artCache.findAccentColor(m_lists[0][static_cast<std::size_t>(idx)].id,
-                                       ArtStyle::Cartridge, extracted)) {
+        if (m_artCache.findAccentColor(itemId, activeArtStyle(), extracted) ||
+            m_artCache.findAccentColor(itemId, ArtStyle::Cartridge, extracted)) {
             return nxui::Color(extracted.r, extracted.g, extracted.b, 1.f);
         }
         if (idx == activeSel() && m_glowCurrent.a > 0.08f) {
@@ -990,10 +991,34 @@ void XciFlowActivity::setCategory(Category cat) {
         snapSlotState(false, findMountedCartridgeIndex());
     }
 
-    m_artCache.prefetch(activeList(), activeSel(),
-                        m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    prefetchActiveArt();
     requestBannerForFocused();
     app().requestRedraw();
+}
+
+ArtStyle XciFlowActivity::activeArtStyle() const {
+    if (m_category == Category::Cartridges) {
+        return m_layoutManager.activeCartridgeArtStyle();
+    }
+    return ArtStyle::SquareIcon;
+}
+
+ArtStyle XciFlowActivity::renderArtStyle() const {
+    if (m_category == Category::Cartridges) {
+        return m_layoutManager.renderCartridgeArtStyle();
+    }
+    return ArtStyle::SquareIcon;
+}
+
+void XciFlowActivity::prefetchActiveArt() {
+    const auto& list = activeList();
+    if (list.empty()) return;
+    const ArtStyle primary = activeArtStyle();
+    m_artCache.prefetch(list, activeSel(), primary);
+    // In Box Flow mode, also keep the underlying cartridge texture ready for open-box insertion
+    if (m_category == Category::Cartridges && primary == ArtStyle::BoxCase) {
+        m_artCache.prefetch(list, activeSel(), ArtStyle::Cartridge);
+    }
 }
 
 void XciFlowActivity::selectIndex(int idx, bool playSfx) {
@@ -1017,15 +1042,13 @@ void XciFlowActivity::selectIndex(int idx, bool playSfx) {
         }
     }
     if (playSfx) m_audio.play("navigation");
-    m_artCache.prefetch(list, clamped,
-                        m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    prefetchActiveArt();
     requestBannerForFocused();
     app().requestRedraw();
 }
 
 void XciFlowActivity::requestBannerForFocused() {
-    const ArtStyle style = (m_category == Category::Cartridges)
-        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const ArtStyle style = activeArtStyle();
     const LayoutVisualStyle activeVis = m_layoutManager.activeLayout().visualStyle(style);
     const LayoutVisualStyle blendVis = m_layoutManager.evaluateVisualStyle(style);
     if (activeVis.bannerOpacity <= 0.01f && blendVis.bannerOpacity <= 0.01f) return;
@@ -1039,6 +1062,7 @@ void XciFlowActivity::cycleCartridgeLayout() {
     if (isBusy() || m_layoutManager.count() <= 1) return;
     if (!m_layoutManager.cycleNext(/*animate=*/true)) return;
     m_audio.play("tab_transition");
+    prefetchActiveArt();
     requestBannerForFocused();
     saveViewState();
     showToast(std::string("Vista: ") + m_layoutManager.activeDisplayName(), false, 1.8f);
@@ -2313,6 +2337,7 @@ void XciFlowActivity::onUpdate(float dt) {
         m_hasUsbBaseline = true;
         if (m_xciScanWasForced) {
             m_artCache.invalidateStyle(ArtStyle::Cartridge);
+            m_artCache.invalidateStyle(ArtStyle::BoxCase);
         } else {
             // Keep covers already loaded from control_cache; only re-bake placeholders!
             m_artCache.invalidateFallbackCartridges();
@@ -2320,7 +2345,7 @@ void XciFlowActivity::onUpdate(float dt) {
         syncMountedCartridgeState(/*focusIfMounted=*/m_state == FlowState::Idle);
         rebuildFilteredInstalled();
         if (m_category == Category::Cartridges) {
-            m_artCache.prefetch(m_lists[0], m_sel[0], ArtStyle::Cartridge);
+            prefetchActiveArt();
         }
         requestBannerForFocused();
         if (m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
@@ -2369,7 +2394,7 @@ void XciFlowActivity::onUpdate(float dt) {
             syncMountedCartridgeState(false);
             rebuildFilteredInstalled();
             if (m_category == Category::Cartridges) {
-                m_artCache.prefetch(m_lists[0], m_sel[0], ArtStyle::Cartridge);
+                prefetchActiveArt();
                 requestBannerForFocused();
             }
             if (m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
@@ -2604,10 +2629,11 @@ void XciFlowActivity::onUpdate(float dt) {
 
     // 4b. Smooth ambient glow color interpolation toward focused item's dominant cover accent
     if (const cards::Game* cur = focusedItem()) {
-        const ArtStyle style = (m_category == Category::Cartridges)
-            ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+        const ArtStyle style = activeArtStyle();
         nxui::Color accent;
-        if (m_artCache.findAccentColor(cur->id, style, accent)) {
+        if (m_artCache.findAccentColor(cur->id, style, accent) ||
+            (m_category == Category::Cartridges &&
+             m_artCache.findAccentColor(cur->id, ArtStyle::Cartridge, accent))) {
             m_glowTarget = nxui::Color(accent.r, accent.g, accent.b, 1.f);
         } else if (m_glowTarget.a < 0.01f) {
             m_glowTarget = nxui::Color(0.16f, 0.56f, 0.90f, 0.45f);
@@ -2767,19 +2793,26 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     // Touch controls
-    const ArtStyle activeStyle = (m_category == Category::Cartridges)
-        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const ArtStyle activeStyle = activeArtStyle();
     const LayoutVisualStyle activeVis = m_layoutManager.evaluateVisualStyle(activeStyle);
+    auto hitViewHint = [this](float tx, float ty) {
+        if (m_viewHintRect.width <= 0.f || m_viewHintRect.height <= 0.f) return false;
+        const nxui::Rect pad{m_viewHintRect.x - 8.f, m_viewHintRect.y - 8.f,
+                             m_viewHintRect.width + 16.f, m_viewHintRect.height + 16.f};
+        return pad.contains(tx, ty);
+    };
 
     if (in.touchDown()) {
         const float tx = in.touchX();
         const float ty = in.touchY();
         m_touchOnSettingsBtn = m_topBar.hitTestSettings(tx, ty);
         m_touchOnActionBtn = !m_touchOnSettingsBtn && m_topBar.hitTestAction(tx, ty);
-        m_touchOnCarousel = !m_touchOnSettingsBtn && !m_touchOnActionBtn && (ty > 140.f && ty < 712.f);
+        m_touchOnViewHint = !m_touchOnSettingsBtn && !m_touchOnActionBtn && hitViewHint(tx, ty);
+        m_touchOnCarousel = !m_touchOnSettingsBtn && !m_touchOnActionBtn && !m_touchOnViewHint &&
+                            (ty > 140.f && ty < 712.f);
         m_touchDragging = false;
         m_touchStartScroll = activeScroll();
-        if (m_touchOnSettingsBtn || m_touchOnActionBtn) {
+        if (m_touchOnSettingsBtn || m_touchOnActionBtn || m_touchOnViewHint) {
             app().requestRedraw();
         }
     }
@@ -2792,6 +2825,12 @@ void XciFlowActivity::onUpdate(float dt) {
     if (in.isTouching() && m_touchOnActionBtn) {
         if (!m_topBar.hitTestAction(in.touchX(), in.touchY())) {
             m_touchOnActionBtn = false;
+            app().requestRedraw();
+        }
+    }
+    if (in.isTouching() && m_touchOnViewHint) {
+        if (!hitViewHint(in.touchX(), in.touchY())) {
+            m_touchOnViewHint = false;
             app().requestRedraw();
         }
     }
@@ -2811,8 +2850,10 @@ void XciFlowActivity::onUpdate(float dt) {
         const float ty = in.touchY();
         const bool wasSettingsPressed = m_touchOnSettingsBtn;
         const bool wasActionPressed = m_touchOnActionBtn;
+        const bool wasViewHintPressed = m_touchOnViewHint;
         m_touchOnSettingsBtn = false;
         m_touchOnActionBtn = false;
+        m_touchOnViewHint = false;
         if (wasSettingsPressed) {
             m_touchOnCarousel = false;
             m_touchDragging = false;
@@ -2829,6 +2870,15 @@ void XciFlowActivity::onUpdate(float dt) {
             if (m_topBar.hitTestAction(tx, ty)) {
                 if (m_rDown) m_rConsumed = true;
                 activateFocusedItem(in.isHeld(B::R));
+                return;
+            }
+        } else if (wasViewHintPressed) {
+            m_touchOnCarousel = false;
+            m_touchDragging = false;
+            app().requestRedraw();
+            if (hitViewHint(tx, ty)) {
+                if (m_rDown) m_rConsumed = true;
+                cycleCartridgeLayout();
                 return;
             }
         } else if (m_touchDragging) {
@@ -2906,6 +2956,56 @@ void XciFlowActivity::drawEmptyState(nxui::Renderer& r) {
     const nxui::Vec2 hsz = m_subFont.measure(hint);
     r.drawText(hint, {(1280.f - hsz.x * 0.85f) * 0.5f, 418.f}, &m_subFont,
                nxui::Color(0.45f, 0.50f, 0.58f, 0.85f * m_introAlpha), 0.85f);
+}
+
+void XciFlowActivity::drawViewModeHint(nxui::Renderer& r) {
+    m_viewHintRect = {};
+    if (m_layoutManager.count() <= 1 || m_introAlpha <= 0.02f) return;
+
+    const float alpha = m_introAlpha;
+    const ArtStyle style = activeArtStyle();
+    const float heroT = std::clamp(m_layoutManager.evaluateVisualStyle(style).heroAlignT, 0.f, 1.f);
+
+    const std::string label = std::string("Vista: ") + m_layoutManager.activeDisplayName();
+    constexpr float kTextScale = 0.76f;
+    const nxui::Vec2 lsz = m_subFont.measure(label);
+    const float textW = lsz.x * kTextScale;
+
+    constexpr float kPillH  = 32.f;
+    constexpr float kPillR  = kPillH * 0.5f;
+    constexpr float kPadL   = 9.f;
+    constexpr float kBadgeD = 20.f;
+    constexpr float kGap    = 8.f;
+    constexpr float kPadR   = 14.f;
+    const float pillW = kPadL + kBadgeD + kGap + textW + kPadR;
+
+    const float pillX = 1280.f - 24.f - pillW;
+    // Bottom-right in CoverFlow/BoxFlow; smoothly lifts above the bottom strip in BottomRow
+    const float pillY = 674.f + (404.f - 674.f) * heroT;
+    const nxui::Rect pill{pillX, pillY, pillW, kPillH};
+    m_viewHintRect = pill;
+
+    const bool pressed = m_touchOnViewHint;
+    const nxui::Color bgCol = pressed
+        ? nxui::Color(0.11f, 0.42f, 0.64f, 0.96f * alpha)
+        : nxui::Color(0.055f, 0.082f, 0.125f, 0.88f * alpha);
+    const nxui::Color borderCol = pressed
+        ? nxui::Color(0.58f, 0.93f, 1.0f, 0.98f * alpha)
+        : nxui::Color(0.24f, 0.56f, 0.78f, 0.72f * alpha);
+
+    r.drawRoundedRect(pill, bgCol, kPillR);
+    r.drawRoundedRectOutline(pill, borderCol, kPillR, pressed ? 1.8f : 1.3f);
+
+    const float cy = pillY + kPillH * 0.5f;
+    const float bx = pillX + kPadL + kBadgeD * 0.5f;
+    r.drawCircle({bx, cy}, kBadgeD * 0.5f, nxui::Color(0.95f, 0.97f, 1.0f, 0.96f * alpha), 20);
+    const float xScale = 0.64f;
+    const nxui::Vec2 xsz = m_tabFont.measure("X");
+    r.drawText("X", {bx - xsz.x * xScale * 0.5f, cy - xsz.y * xScale * 0.5f},
+               &m_tabFont, nxui::Color(0.05f, 0.08f, 0.14f, alpha), xScale);
+
+    r.drawText(label, {pillX + kPadL + kBadgeD + kGap, cy - lsz.y * kTextScale * 0.5f},
+               &m_subFont, nxui::Color(0.90f, 0.95f, 1.0f, 0.95f * alpha), kTextScale);
 }
 
 void XciFlowActivity::drawToast(nxui::Renderer& r) {
@@ -3127,8 +3227,8 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     const auto& list = activeList();
     const int mountedIdx = findMountedCartridgeIndex();
     const int runningInstalledIdx = (m_category == Category::InstalledApps) ? findRunningInstalledIndex() : -1;
-    const ArtStyle activeStyle = (m_category == Category::Cartridges)
-        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const ArtStyle activeStyle = activeArtStyle();
+    const ArtStyle drawStyle = renderArtStyle();
     const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(activeStyle);
 
     TopCategoryBar::DrawParams hdr{};
@@ -3234,7 +3334,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         drawEmptyState(r);
     } else {
         FlowCarousel::RenderParams params;
-        params.style = activeStyle;
+        params.style = drawStyle;
         params.scroll = activeScroll();
         params.focusIndex = activeSel();
         params.mountedIndex = (m_category == Category::Cartridges) ? mountedIdx : -1;
@@ -3259,6 +3359,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         m_carousel.draw(r, list, m_artCache, m_slotView, m_layoutManager, params);
     }
 
+    drawViewModeHint(r);
     drawToast(r);
     m_jingles.drawDownloadHud(r, &m_tabFont, &m_subFont, m_time, m_introAlpha);
     drawOverlay(r);

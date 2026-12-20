@@ -6,8 +6,10 @@
 namespace xciflow {
 
 LayoutManager::LayoutManager() {
-    // Register default layout first (index 0 = classic 3D CoverFlow), followed by Bottom Row.
+    // Register default layout first (0 = Cartridges 3D CoverFlow),
+    // followed by Box Flow (1 = Official Switch Boxes) and Bottom Row (2 = Bottom strip + Banner).
     registerLayout(std::make_unique<CoverFlowLayout>());
+    registerLayout(std::make_unique<BoxFlowLayout>());
     registerLayout(std::make_unique<BottomRowLayout>());
     m_activeIndex = 0;
 }
@@ -39,6 +41,44 @@ const char* LayoutManager::activeId() const {
 const char* LayoutManager::activeDisplayName() const {
     if (m_layouts.empty()) return "";
     return m_layouts[m_activeIndex]->displayName();
+}
+
+ArtStyle LayoutManager::activeCartridgeArtStyle() const {
+    if (m_layouts.empty()) return ArtStyle::Cartridge;
+    return m_layouts[m_activeIndex]->cartridgeArtStyle();
+}
+
+ArtStyle LayoutManager::renderCartridgeArtStyle() const {
+    if (m_layouts.empty()) return ArtStyle::Cartridge;
+    if (m_transitioning && m_artSwitching && m_transitionT < 0.5f) {
+        return m_fromArtStyle;
+    }
+    return m_layouts[m_activeIndex]->cartridgeArtStyle();
+}
+
+LayoutManager::ArtSwapEffect LayoutManager::evaluateArtSwapEffect(bool isCartridgeCategory) const {
+    ArtSwapEffect fx{};
+    if (!isCartridgeCategory || !m_transitioning || !m_artSwitching) return fx;
+    fx.active = true;
+
+    const float t = std::clamp(m_transitionT, 0.f, 1.f);
+    if (t < 0.5f) {
+        // Outgoing half: ease-out scale back (1.0 -> 0.90), gentle fade-out & horizontal flip (0 -> +82 deg)
+        const float u = t * 2.f;
+        const float e = 1.f - (1.f - u) * (1.f - u);
+        fx.flipRotYDeg = 82.f * e;
+        fx.scaleMul = 1.0f - 0.10f * e;
+        fx.alphaMul = std::clamp(1.0f - 0.88f * e, 0.08f, 1.0f);
+    } else {
+        // Incoming half: ease-out flip in (-82 -> 0 deg), scale-up (0.90 -> 1.0) & fade-in
+        const float u = (t - 0.5f) * 2.f;
+        const float inv = 1.f - u;
+        const float e = 1.f - inv * inv * inv;
+        fx.flipRotYDeg = -82.f * (1.f - e);
+        fx.scaleMul = 0.90f + 0.10f * e;
+        fx.alphaMul = std::clamp(0.12f + 0.88f * e, 0.08f, 1.0f);
+    }
+    return fx;
 }
 
 float LayoutManager::easeInOutCubic(float t) {
@@ -97,8 +137,13 @@ bool LayoutManager::setActiveByIndex(std::size_t idx, bool animate) {
         m_layers.clear();
         m_transitioning = false;
         m_transitionT = 1.f;
+        m_artSwitching = false;
+        m_fromArtStyle = m_layouts[m_activeIndex]->cartridgeArtStyle();
         return true;
     }
+
+    const ArtStyle prevVisibleArt = renderCartridgeArtStyle();
+    const ArtStyle nextTargetArt = m_layouts[idx]->cartridgeArtStyle();
 
     // Snapshot current effective layer weights so interrupting any transition mid-flight
     // produces 100% C0-continuous motion with zero snap or jump.
@@ -119,8 +164,13 @@ bool LayoutManager::setActiveByIndex(std::size_t idx, bool animate) {
         m_layers.clear();
         m_transitioning = false;
         m_transitionT = 1.f;
+        m_artSwitching = false;
+        m_fromArtStyle = nextTargetArt;
         return true;
     }
+
+    m_fromArtStyle = prevVisibleArt;
+    m_artSwitching = (prevVisibleArt != nextTargetArt);
 
     const float baseDur = std::max(0.12f, m_layouts[m_activeIndex]->transitionDurationSec());
     // Scale remaining duration proportionally when reversing mid-transition so speed feels natural
@@ -155,6 +205,8 @@ bool LayoutManager::update(float dt) {
     if (m_transitionT >= 1.f) {
         m_transitionT = 1.f;
         m_transitioning = false;
+        m_artSwitching = false;
+        m_fromArtStyle = activeCartridgeArtStyle();
         m_layers.clear();
         return false;
     }

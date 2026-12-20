@@ -126,6 +126,9 @@ private:
     void requestBannerForFocused();
     void setCartridgeSoundsEnabled(bool enabled);
     void activateFocusedItem(bool titleOverride = false);
+    ArtStyle activeArtStyle() const;
+    ArtStyle renderArtStyle() const;
+    void prefetchActiveArt();
 
     // Data loading & XCI operations
     void startInitialScans();
@@ -192,6 +195,7 @@ private:
     void drawOverlay(nxui::Renderer& r);
     void drawBackground(nxui::Renderer& r);
     void drawToast(nxui::Renderer& r);
+    void drawViewModeHint(nxui::Renderer& r);
     void drawEmptyState(nxui::Renderer& r);
     void showToast(const std::string& msg, bool isError = false, float durationSec = 3.2f);
 
@@ -290,6 +294,8 @@ private:
     bool m_touchDragging = false;
     bool m_touchOnSettingsBtn = false;
     bool m_touchOnActionBtn = false;
+    bool m_touchOnViewHint = false;
+    nxui::Rect m_viewHintRect{};
     float m_touchStartScroll = 0.f;
 
     // Background async jobs

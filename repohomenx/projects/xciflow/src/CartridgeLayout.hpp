@@ -16,6 +16,8 @@ inline constexpr float kFovYDeg        = 40.f;
 inline constexpr float kBaseY          = -48.f;
 inline constexpr float kCartHalfW      = 142.f;
 inline constexpr float kCartHalfH      = 198.f;
+inline constexpr float kBoxHalfW       = 128.f;
+inline constexpr float kBoxHalfH       = 208.f;
 inline constexpr float kIconHalf       = 142.f;
 inline constexpr float kInsertScale    = 0.97f;
 inline constexpr float kSubmergedRatio = 0.47f;
@@ -91,6 +93,9 @@ public:
     // Localized display name shown in brief UI feedback when cycling layouts.
     virtual const char* displayName() const = 0;
 
+    // Preferred visual art style when displaying the Cartridges category.
+    virtual ArtStyle cartridgeArtStyle() const { return ArtStyle::Cartridge; }
+
     // Computes item 3D pose & visual parameters at continuous relative offset d = (index - scroll).
     virtual LayoutPose computePose(float d, const LayoutContext& ctx, bool isSlotItem) const = 0;
 
@@ -115,7 +120,28 @@ public:
     static constexpr const char* kId = "coverflow";
 
     const char* id() const override { return kId; }
-    const char* displayName() const override { return "CoverFlow 3D"; }
+    const char* displayName() const override { return "Cartuchos"; }
+    ArtStyle cartridgeArtStyle() const override { return ArtStyle::Cartridge; }
+
+    LayoutPose computePose(float d, const LayoutContext& ctx, bool isSlotItem) const override;
+    void applyEnterAnimation(LayoutPose& pose, float enterProgress01) const override;
+    void applyExitAnimation(LayoutPose& pose, float exitProgress01) const override;
+    LayoutVisualStyle visualStyle(ArtStyle style) const override;
+    int hitTest(float x, float y, const LayoutContext& ctx) const override;
+    int hitTestArrow(float x, float y, ArtStyle style) const override;
+};
+
+// Box Flow layout: 3D CoverFlow carousel of official Nintendo Switch retail game cases.
+// When a game is mounted/inserted, the center case opens smoothly to the sides while its
+// cartridge exits the interior tray and seats into the luminous virtual slot below.
+class BoxFlowLayout final : public ICartridgeLayout {
+public:
+    static constexpr const char* kId = "boxflow";
+
+    const char* id() const override { return kId; }
+    const char* displayName() const override { return "Cajas"; }
+    ArtStyle cartridgeArtStyle() const override { return ArtStyle::BoxCase; }
+    float transitionDurationSec() const override { return 0.36f; }
 
     LayoutPose computePose(float d, const LayoutContext& ctx, bool isSlotItem) const override;
     void applyEnterAnimation(LayoutPose& pose, float enterProgress01) const override;

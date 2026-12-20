@@ -557,6 +557,203 @@ std::vector<std::uint8_t> bakeCartridgeTexture(const cards::Game& g,
     return out;
 }
 
+// Composes an official Nintendo Switch retail box case (280x454, ~105:170 physical ratio).
+// When vertical box art is available (.box/.grid/.coverme), it fills the clear plastic sleeve;
+// otherwise, it composes the game's square cover/icon inside an official Switch box template.
+std::vector<std::uint8_t> bakeBoxCaseTexture(const cards::Game& g,
+                                             const std::vector<std::uint8_t>& coverRgba,
+                                             int coverW, int coverH,
+                                             bool isVerticalBoxArt,
+                                             const nxui::Color& accent,
+                                             TTF_Font* fontSmall,
+                                             TTF_Font* fontSwitch,
+                                             TTF_Font* fontCode,
+                                             TTF_Font* fontFallback) {
+    constexpr int W = CartridgeArtCache::kBoxW;
+    constexpr int H = CartridgeArtCache::kBoxH;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 0);
+
+    // 1. Translucent clear polycarbonate outer shell of Nintendo Switch case
+    fillRoundedRect(out.data(), W, H, 1.5f, 1.5f, W - 3.f, H - 3.f, 18.f, 28, 32, 40, 248);
+    // Subtle left spine plastic bevel highlight
+    fillRoundedRect(out.data(), W, H, 3.f, 6.f, 8.f, H - 12.f, 4.f, 70, 78, 92, 110);
+
+    // 2. Inner printed insert sleeve area
+    constexpr float artX = 11.f;
+    constexpr float artY = 9.f;
+    constexpr float artW = W - 19.f;  // 261
+    constexpr float artH = H - 18.f;  // 436
+    constexpr float artR = 11.f;
+
+    if (isVerticalBoxArt && !coverRgba.empty() && coverW > 0 && coverH > 0) {
+        const float scale = std::max(artW / static_cast<float>(coverW), artH / static_cast<float>(coverH));
+        const float drawW = coverW * scale;
+        const float drawH = coverH * scale;
+        const float drawX = artX + (artW - drawW) * 0.5f;
+        const float drawY = artY + (artH - drawH) * 0.5f;
+        blitScaledRounded(out.data(), W, H, coverRgba.data(), coverW, coverH,
+                          drawX, drawY, drawW, drawH,
+                          artX, artY, artW, artH, artR);
+    } else {
+        // Official Switch box template fallback using dominant color + centered square cover/icon
+        const float ar = std::clamp(accent.r, 0.08f, 0.95f);
+        const float ag = std::clamp(accent.g, 0.08f, 0.95f);
+        const float ab = std::clamp(accent.b, 0.08f, 0.95f);
+
+        for (int py = static_cast<int>(artY); py < static_cast<int>(artY + artH); ++py) {
+            const float vt = static_cast<float>(py - artY) / artH;
+            const float boost = (1.f - vt) * 0.34f + 0.07f;
+            const std::uint8_t cr = clampU8(static_cast<int>(16.f + ar * 210.f * boost));
+            const std::uint8_t cg = clampU8(static_cast<int>(20.f + ag * 210.f * boost));
+            const std::uint8_t cb = clampU8(static_cast<int>(30.f + ab * 210.f * boost));
+            for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
+                const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
+                                             py + 0.5f - (artY + artH * 0.5f),
+                                             artW * 0.5f, artH * 0.5f, artR);
+                if (d > 0.75f) continue;
+                const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+                blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4,
+                           cr, cg, cb, static_cast<std::uint8_t>(std::lround(255.f * cov)));
+            }
+        }
+
+        // Official top-left Nintendo Switch red square badge + subtle top red header accent
+        constexpr float kHeaderH = 66.f;
+        for (int py = static_cast<int>(artY); py < static_cast<int>(artY + kHeaderH); ++py) {
+            for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
+                const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
+                                             py + 0.5f - (artY + artH * 0.5f),
+                                             artW * 0.5f, artH * 0.5f, artR);
+                if (d > 0.75f) continue;
+                const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+                blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4,
+                           226, 12, 24, static_cast<std::uint8_t>(std::lround(255.f * cov)));
+            }
+        }
+        drawSwitchLogo(out.data(), W, H, artX + 20.f, artY + 14.f, 38.f);
+        drawTextRgba(out.data(), W, H, fontSmall, "N I N T E N D O", artX + 68.f, artY + 24.f, 255, 255, 255, 245, true);
+        drawTextRgba(out.data(), W, H, fontSwitch, "SWITCH", artX + 66.f, artY + 45.f, 255, 255, 255, 255, true);
+
+        // Centered square game cover art with crisp shadow & subtle glossy frame
+        constexpr float kCoverSz = 228.f;
+        const float cx0 = artX + (artW - kCoverSz) * 0.5f;
+        const float cy0 = artY + kHeaderH + 26.f;
+        fillRoundedRect(out.data(), W, H, cx0 - 3.f, cy0 + 4.f, kCoverSz + 6.f, kCoverSz + 6.f, 14.f, 6, 8, 12, 160);
+        if (!coverRgba.empty() && coverW > 0 && coverH > 0) {
+            const float scale = std::max(kCoverSz / static_cast<float>(coverW), kCoverSz / static_cast<float>(coverH));
+            const float drawW = coverW * scale;
+            const float drawH = coverH * scale;
+            blitScaledRounded(out.data(), W, H, coverRgba.data(), coverW, coverH,
+                              cx0 + (kCoverSz - drawW) * 0.5f, cy0 + (kCoverSz - drawH) * 0.5f, drawW, drawH,
+                              cx0, cy0, kCoverSz, kCoverSz, 12.f);
+            strokeRoundedRect(out.data(), W, H, cx0, cy0, kCoverSz, kCoverSz, 12.f, 1.8f, 235, 244, 255, 110);
+        } else {
+            fillRoundedRect(out.data(), W, H, cx0, cy0, kCoverSz, kCoverSz, 12.f, 26, 32, 46, 235);
+            strokeRoundedRect(out.data(), W, H, cx0, cy0, kCoverSz, kCoverSz, 12.f, 1.6f, 120, 145, 185, 120);
+        }
+
+        // Clean title footer band beneath cover art
+        std::string label = g.name.empty() ? "Nintendo Switch" : g.name;
+        if (label.size() > 24) label = label.substr(0, 22) + "..";
+        drawTextRgba(out.data(), W, H, fontFallback, label,
+                     artX + artW * 0.5f + 1.f, cy0 + kCoverSz + 35.f, 4, 6, 10, 190);
+        drawTextRgba(out.data(), W, H, fontFallback, label,
+                     artX + artW * 0.5f, cy0 + kCoverSz + 34.f, 244, 248, 255, 248);
+
+        // Subtle publisher/code line at bottom
+        drawTextRgba(out.data(), W, H, fontCode, buildCartCode(g),
+                     artX + artW * 0.5f, artY + artH - 28.f, 186, 198, 214, 200);
+    }
+
+    // 3. Subtle diagonal clear-plastic sleeve reflection sheen across top-left
+    for (int py = static_cast<int>(artY); py < static_cast<int>(artY + artH * 0.55f); ++py) {
+        const float vy = static_cast<float>(py - artY) / (artH * 0.55f);
+        for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
+            const float vx = static_cast<float>(px - artX) / artW;
+            const float diag = 1.f - (vx * 0.72f + vy * 0.68f);
+            if (diag <= 0.f) continue;
+            const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
+                                         py + 0.5f - (artY + artH * 0.5f),
+                                         artW * 0.5f, artH * 0.5f, artR);
+            if (d > 0.f) continue;
+            const std::uint8_t sheenA = static_cast<std::uint8_t>(std::lround(diag * diag * 36.f));
+            if (sheenA > 0) {
+                blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4, 255, 255, 255, sheenA);
+            }
+        }
+    }
+
+    // 4. Minimalist microSD / USB badge in bottom-right corner of case
+    drawStorageBadge(out.data(), W, H, artX + artW - 34.f, artY + artH - 32.f, g.xciIsUsb);
+
+    // 5. Crisp translucent polycarbonate outer rim highlight
+    strokeRoundedRect(out.data(), W, H, 2.0f, 2.0f, W - 4.f, H - 4.f, 17.5f, 2.2f, 145, 162, 186, 165);
+    strokeRoundedRect(out.data(), W, H, 4.0f, 4.0f, W - 8.f, H - 8.f, 15.5f, 1.0f, 22, 26, 34, 180);
+
+    return out;
+}
+
+// Generates the translucent right-hand interior of an opened Nintendo Switch case
+// complete with booklet clips and the molded recessed game-card holder tray.
+std::vector<std::uint8_t> bakeBoxInteriorTexture() {
+    constexpr int W = CartridgeArtCache::kBoxW;
+    constexpr int H = CartridgeArtCache::kBoxH;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 0);
+
+    // Translucent smoke-polycarbonate inner shell
+    fillRoundedRect(out.data(), W, H, 2.f, 2.f, W - 4.f, H - 4.f, 18.f, 26, 32, 42, 232);
+    // Subtle vertical lighting gradient for realistic molded plastic depth
+    for (int py = 4; py < H - 4; ++py) {
+        const float t = static_cast<float>(py) / static_cast<float>(H);
+        const int delta = static_cast<int>(std::lround((0.45f - t) * 16.f));
+        for (int px = 4; px < W - 4; ++px) {
+            std::uint8_t* p = out.data() + (static_cast<std::size_t>(py) * W + px) * 4;
+            if (p[3] < 180) continue;
+            p[0] = clampU8(p[0] + delta);
+            p[1] = clampU8(p[1] + delta);
+            p[2] = clampU8(p[2] + delta + 2);
+        }
+    }
+
+    // Recessed inner tray frame
+    fillRoundedRect(out.data(), W, H, 14.f, 16.f, W - 28.f, H - 32.f, 12.f, 18, 22, 30, 215);
+    strokeRoundedRect(out.data(), W, H, 14.f, 16.f, W - 28.f, H - 32.f, 12.f, 1.6f, 92, 108, 130, 125);
+
+    // Subtle molded inner structural ribs at top
+    fillRoundedRect(out.data(), W, H, 38.f, 34.f, W - 76.f, 6.f, 3.f, 44, 54, 70, 130);
+    fillRoundedRect(out.data(), W, H, 54.f, 48.f, W - 108.f, 4.f, 2.f, 36, 44, 58, 120);
+
+    // Molded left-edge booklet retention tabs (signature Switch case detail)
+    fillRoundedRect(out.data(), W, H, 16.f, 118.f, 16.f, 44.f, 5.f, 52, 62, 78, 170);
+    fillRoundedRect(out.data(), W, H, 16.f, 294.f, 16.f, 44.f, 5.f, 52, 62, 78, 170);
+
+    // Molded central-lower Switch cartridge holder cavity (empty bay when cartridge is extracted)
+    constexpr float kBayW = 114.f;
+    constexpr float kBayH = 160.f;
+    const float bayX = (W - kBayW) * 0.5f + 6.f;
+    const float bayY = H * 0.54f - kBayH * 0.5f;
+
+    // Outer raised plastic bezel around cartridge holder
+    fillRoundedRect(out.data(), W, H, bayX - 8.f, bayY - 8.f, kBayW + 16.f, kBayH + 16.f, 14.f, 42, 50, 64, 210);
+    strokeRoundedRect(out.data(), W, H, bayX - 8.f, bayY - 8.f, kBayW + 16.f, kBayH + 16.f, 14.f, 1.6f, 118, 136, 162, 145);
+
+    // Deep recessed empty cartridge slot bay
+    fillRoundedRect(out.data(), W, H, bayX, bayY, kBayW, kBayH, 10.f, 10, 13, 19, 240);
+    strokeRoundedRect(out.data(), W, H, bayX, bayY, kBayW, kBayH, 10.f, 1.4f, 68, 82, 102, 150);
+
+    // Top & bottom snap-retention clips inside the empty cartridge tray
+    fillRoundedRect(out.data(), W, H, bayX + kBayW * 0.5f - 18.f, bayY - 3.f, 36.f, 9.f, 4.f, 76, 90, 112, 220);
+    fillRoundedRect(out.data(), W, H, bayX + kBayW * 0.5f - 18.f, bayY + kBayH - 6.f, 36.f, 9.f, 4.f, 76, 90, 112, 220);
+
+    // Semicircular thumb-extraction cutout on the right side of the bay
+    fillCircle(out.data(), W, H, bayX + kBayW + 2.f, bayY + kBayH * 0.5f, 15.f, 12, 15, 22, 235);
+    strokeRoundedRect(out.data(), W, H, bayX + 16.f, bayY + 24.f, kBayW - 32.f, kBayH - 48.f, 6.f, 1.0f, 36, 44, 58, 110);
+
+    // Outer rim highlights
+    strokeRoundedRect(out.data(), W, H, 2.0f, 2.0f, W - 4.f, H - 4.f, 17.5f, 2.2f, 138, 156, 182, 175);
+    return out;
+}
+
 std::vector<std::uint8_t> bakeSquareIconTexture(const cards::Game& g, TTF_Font* fontFallback) {
     constexpr int S = CartridgeArtCache::kIconSize;
     const std::vector<std::uint8_t> encoded = cards::gameIcon(g);
@@ -626,6 +823,7 @@ void CartridgeArtCache::stop() {
     }
     m_entries.clear();
     m_nextendoBadges.clear();
+    m_boxInteriorTex.reset();
     if (m_badgeFont) {
         TTF_CloseFont(m_badgeFont);
         m_badgeFont = nullptr;
@@ -719,6 +917,20 @@ const nxui::Texture* CartridgeArtCache::getNextendoBadge(nxui::GpuDevice& gpu, n
     return ptr;
 }
 
+const nxui::Texture* CartridgeArtCache::getBoxInteriorTexture(nxui::GpuDevice& gpu, nxui::Renderer& ren) {
+    if (m_boxInteriorTex && m_boxInteriorTex->valid()) {
+        return m_boxInteriorTex.get();
+    }
+    const std::vector<std::uint8_t> rgba = bakeBoxInteriorTexture();
+    auto tex = std::make_unique<nxui::Texture>();
+    if (!tex->loadFromPixels(gpu, ren, rgba.data(), kBoxW, kBoxH)) {
+        return nullptr;
+    }
+    m_boxInteriorTex = std::move(tex);
+    nxui::Texture::noteUploaded();
+    return m_boxInteriorTex.get();
+}
+
 void CartridgeArtCache::invalidateStyle(ArtStyle style) {
     m_gen.fetch_add(1, std::memory_order_acq_rel);
     {
@@ -738,7 +950,8 @@ void CartridgeArtCache::invalidateStyle(ArtStyle style) {
 
 void CartridgeArtCache::invalidateFallbackCartridges() {
     for (auto it = m_entries.begin(); it != m_entries.end();) {
-        if (it->first.style == ArtStyle::Cartridge && !it->second.hasRealCover) {
+        if ((it->first.style == ArtStyle::Cartridge || it->first.style == ArtStyle::BoxCase) &&
+            !it->second.hasRealCover) {
             m_vramUsed = (m_vramUsed >= it->second.bytes) ? (m_vramUsed - it->second.bytes) : 0;
             it = m_entries.erase(it);
         } else {
@@ -995,12 +1208,35 @@ void CartridgeArtCache::workerLoop() {
         done.style = job.style;
         done.gen = job.gen;
 
-        if (job.style == ArtStyle::Cartridge) {
+        if (job.style == ArtStyle::Cartridge || job.style == ArtStyle::BoxCase) {
             std::vector<std::uint8_t> coverRgba;
             int cw = 0, ch = 0;
+            bool gotCover = false;
+            bool isVerticalBoxArt = false;
+
+            // For BoxCase mode, prefer official vertical box cover art cached on SD first
+            if (job.style == ArtStyle::BoxCase && job.game.xciTitleId != 0) {
+                const std::string hex = cards::idText(job.game.xciTitleId & ~0xFFFULL);
+                const std::string boxCandidates[] = {
+                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".coverme",
+                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".grid",
+                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".box",
+                    std::string("sdmc:/switch/xci_loader/boxart/") + hex + ".jpg",
+                    std::string("sdmc:/switch/xci_loader/boxart/") + hex + ".png",
+                };
+                for (const std::string& p : boxCandidates) {
+                    if (loadJpegCoverFromFile(p, coverRgba, cw, ch) && cw > 0 && ch > 0) {
+                        gotCover = true;
+                        isVerticalBoxArt = (static_cast<float>(ch) / static_cast<float>(cw)) >= 1.15f;
+                        break;
+                    }
+                }
+            }
 
             // 1. In-memory catalog cover (non-blocking try_to_lock)
-            bool gotCover = (m_xci && m_xci->copyCoverRgba(job.game.xciPath, coverRgba, cw, ch));
+            if (!gotCover) {
+                gotCover = (m_xci && m_xci->copyCoverRgba(job.game.xciPath, coverRgba, cw, ch));
+            }
 
             // 2. O(1) direct VGCB microSD cover cache via persisted coverKey (raw 256x256 RGBA, zero USB I/O)
             if (!gotCover && job.game.xciCoverKey != 0) {
@@ -1043,14 +1279,23 @@ void CartridgeArtCache::workerLoop() {
                 gotCover = loadJpegCoverFromFile(customJpg, coverRgba, cw, ch);
             }
 
-            done.rgba = bakeCartridgeTexture(job.game, coverRgba, cw, ch,
-                                             fontSmall, fontSwitch, fontCode, fontFallback);
-            done.w = kCartW;
-            done.h = kCartH;
-            done.hasRealCover = gotCover;
-            done.accentColor = (gotCover && !coverRgba.empty())
+            const nxui::Color extractedAccent = (gotCover && !coverRgba.empty())
                 ? extractDominantAccentColor(coverRgba.data(), cw, ch)
                 : nxui::Color(0.16f, 0.56f, 0.90f, 1.f);
+
+            if (job.style == ArtStyle::BoxCase) {
+                done.rgba = bakeBoxCaseTexture(job.game, coverRgba, cw, ch, isVerticalBoxArt,
+                                               extractedAccent, fontSmall, fontSwitch, fontCode, fontFallback);
+                done.w = kBoxW;
+                done.h = kBoxH;
+            } else {
+                done.rgba = bakeCartridgeTexture(job.game, coverRgba, cw, ch,
+                                                 fontSmall, fontSwitch, fontCode, fontFallback);
+                done.w = kCartW;
+                done.h = kCartH;
+            }
+            done.hasRealCover = gotCover;
+            done.accentColor = extractedAccent;
         } else {
             done.rgba = bakeSquareIconTexture(job.game, fontFallback);
             done.w = kIconSize;

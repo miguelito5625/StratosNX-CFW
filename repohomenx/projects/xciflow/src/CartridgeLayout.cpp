@@ -183,6 +183,109 @@ int CoverFlowLayout::hitTestArrow(float x, float y, ArtStyle /*style*/) const {
 }
 
 // ===========================================================================
+// BoxFlowLayout (3D CoverFlow of official Nintendo Switch retail boxes)
+// ===========================================================================
+
+LayoutPose BoxFlowLayout::computePose(float d, const LayoutContext& ctx, bool /*isSlotItem*/) const {
+    LayoutPose p{};
+    const float ad = std::abs(d);
+    const float sign = (d < 0.f) ? -1.f : 1.f;
+    const float sideMix = smoothstep(0.f, 1.0f, ad);
+
+    if (ctx.style == ArtStyle::BoxCase || ctx.style == ArtStyle::Cartridge) {
+        // Centered box slightly larger & elevated; side boxes angled smoothly toward center
+        constexpr float kBaseGap   = 226.f;
+        constexpr float kExtraStep = 130.f;
+        p.x = (ad <= 1.f) ? (d * kBaseGap)
+                          : (sign * (kBaseGap + (ad - 1.f) * kExtraStep));
+        p.y = layout_metrics::kBaseY + 12.f * (1.f - sideMix);
+        p.z = 22.f * (1.f - sideMix) - 185.f * sideMix - 74.f * std::max(0.f, ad - 1.f);
+        p.rotYDeg = -sign * (44.f * sideMix + 6.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
+        p.scale = 1.02f - 0.17f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
+    } else {
+        constexpr float kBaseGap   = 278.f;
+        constexpr float kExtraStep = 162.f;
+        p.x = (ad <= 1.f) ? (d * kBaseGap)
+                          : (sign * (kBaseGap + (ad - 1.f) * kExtraStep));
+        p.y = layout_metrics::kBaseY;
+        p.z = -185.f * sideMix - 78.f * std::max(0.f, ad - 1.f);
+        p.rotYDeg = -sign * (40.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
+        p.scale = 1.0f - 0.14f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
+    }
+
+    // Directional depth shading: side boxes gently darkened for crisp 3D depth
+    const float baseShade = std::clamp(1.0f - 0.18f * sideMix - 0.10f * std::max(0.f, ad - 1.f), 0.30f, 1.0f);
+    if (ad < 0.05f) {
+        p.shadeL = p.shadeR = 1.0f;
+    } else if (d < 0.f) {
+        p.shadeL = baseShade * 0.78f;
+        p.shadeR = baseShade * 1.00f;
+    } else {
+        p.shadeL = baseShade * 1.00f;
+        p.shadeR = baseShade * 0.78f;
+    }
+
+    p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.65f) * 0.65f, 0.f, 1.f);
+    p.focusHighlight = 0.f;
+    p.pointerStrength = 0.f;
+    p.reflectionAlpha = 0.f;
+    p.thicknessEdge = 1.f;
+    return p;
+}
+
+void BoxFlowLayout::applyEnterAnimation(LayoutPose& pose, float enterProgress01) const {
+    const float ep = std::clamp(enterProgress01, 0.f, 1.f);
+    if (ep >= 0.999f) return;
+    const float ee = easeOutCubic(ep);
+    pose.y -= 195.f * (1.f - ee);
+    pose.scale *= (0.90f + 0.10f * ee);
+    pose.alpha *= std::clamp(ep * 1.45f, 0.f, 1.f);
+}
+
+void BoxFlowLayout::applyExitAnimation(LayoutPose& pose, float exitProgress01) const {
+    const float p = std::clamp(exitProgress01, 0.f, 1.f);
+    const float ei = easeInCubic(p);
+    pose.y -= 195.f * ei;
+    pose.z -= 22.f * ei;
+    pose.scale *= (1.0f - 0.10f * ei);
+    pose.alpha *= (1.0f - std::clamp(p * 1.15f, 0.f, 1.f));
+}
+
+LayoutVisualStyle BoxFlowLayout::visualStyle(ArtStyle /*style*/) const {
+    LayoutVisualStyle s{};
+    s.bannerOpacity      = 0.f;
+    s.ambientGlowOpacity = 1.f;
+    s.heroAlignT         = 0.f;
+    s.slotStrength       = 1.f;
+    s.arrowY             = 405.f;
+    s.arrowMarginX       = 32.f;
+    s.chevronArrowMix    = 0.f;
+    s.dragPixelsPerItem  = 220.f;
+    s.visibleHalfSpan    = 4.6f;
+    s.visibleRadius      = 5;
+    s.impactOriginY      = 600.f;
+    s.impactCartWidth    = 264.f;
+    return s;
+}
+
+int BoxFlowLayout::hitTest(float x, float y, const LayoutContext& ctx) const {
+    if (ctx.itemCount <= 0 || y < 185.f || y > 625.f) return -1;
+    const int center = std::clamp(static_cast<int>(std::lround(ctx.scroll)), 0, ctx.itemCount - 1);
+    const float centerHalfW = (ctx.style == ArtStyle::SquareIcon) ? 142.f : 132.f;
+    if (std::abs(x - 640.f) <= centerHalfW) return center;
+    const float step = (ctx.style == ArtStyle::SquareIcon) ? 165.f : 138.f;
+    const float delta = (x - 640.f) / step;
+    return std::clamp(static_cast<int>(std::lround(ctx.scroll + delta)), 0, ctx.itemCount - 1);
+}
+
+int BoxFlowLayout::hitTestArrow(float x, float y, ArtStyle /*style*/) const {
+    if (y < 340.f || y > 470.f) return 0;
+    if (x <= 72.f) return -1;
+    if (x >= 1208.f) return +1;
+    return 0;
+}
+
+// ===========================================================================
 // BottomRowLayout (Single horizontal bottom strip + full-screen game banner)
 // ===========================================================================
 

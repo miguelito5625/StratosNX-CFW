@@ -25,8 +25,20 @@ public:
     std::size_t activeIndex() const { return m_activeIndex; }
     const ICartridgeLayout& activeLayout() const;
     const ICartridgeLayout* layoutAt(std::size_t idx) const;
+    // Smooth visual morph applied during transitions that swap cartridge art (e.g. Cartridge <-> BoxCase):
+    // outgoing art scales back (1.0 -> 0.90), fades out, and flips horizontally; incoming art flips in.
+    struct ArtSwapEffect {
+        float flipRotYDeg = 0.f;
+        float scaleMul = 1.f;
+        float alphaMul = 1.f;
+        bool active = false;
+    };
+
     const char* activeId() const;
     const char* activeDisplayName() const;
+    ArtStyle activeCartridgeArtStyle() const;
+    ArtStyle renderCartridgeArtStyle() const;
+    ArtSwapEffect evaluateArtSwapEffect(bool isCartridgeCategory) const;
 
     // Switches to a target layout by index or stable ID.
     // Preserves external selection/scroll state (LayoutManager owns only layout geometry).
@@ -73,6 +85,8 @@ private:
     bool m_transitioning = false;
     float m_transitionT = 1.f;
     float m_transitionDur = 0.42f;
+    ArtStyle m_fromArtStyle = ArtStyle::Cartridge;
+    bool m_artSwitching = false;
 };
 
 } // namespace xciflow
