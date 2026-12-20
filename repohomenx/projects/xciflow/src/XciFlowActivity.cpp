@@ -481,6 +481,9 @@ bool XciFlowActivity::wantsFullRate() const {
     if (m_layoutManager.isTransitioning()) return true;
     if (m_wiiView.isAnimating()) return true;
     if (m_bannerCache.isAnimating()) return true;
+    if (m_overlayWarmupTimer > 0.f) return true;
+    if (m_tabFont.maintenanceRequested() || m_titleFont.maintenanceRequested() ||
+        m_subFont.maintenanceRequested() || m_menuFont.maintenanceRequested()) return true;
     if (m_jingles.isHudVisible()) return true;
     if (m_boxArt.isHudVisible()) return true;
     if (m_toastTimer > 0.f) return true;
@@ -528,7 +531,7 @@ void XciFlowActivity::loadViewState() {
         if (!m_layoutManager.setActiveById(prefs.layoutId, /*animate=*/false)) {
             m_layoutManager.setActiveByIndex(0, /*animate=*/false);
         }
-        m_wiiView.setZoomLevel(prefs.wiiZoom);
+        m_wiiView.setDarkMode(prefs.wiiDarkMode, /*animate=*/false);
         for (int i = 0; i < kCatCount; ++i) {
             const int n = static_cast<int>(m_lists[static_cast<std::size_t>(i)].size());
             const int s = (n > 0) ? std::clamp(prefs.sel[static_cast<std::size_t>(i)], 0, n - 1) : 0;
@@ -545,7 +548,7 @@ void XciFlowActivity::saveViewState() const {
         prefs.nextendoEnabled = m_nextendoEnabled;
         prefs.cartridgeSoundsEnabled = m_cartridgeSoundsEnabled;
         prefs.layoutId = m_layoutManager.activeId();
-        prefs.wiiZoom = m_wiiView.zoomLevel();
+        prefs.wiiDarkMode = m_wiiView.isDarkMode();
         prefs.sel = {m_sel[0], m_sel[1], m_sel[2]};
         cards::writeLater(kViewStateFile, serializeXciFlowPrefs(prefs));
     } catch (...) {}
@@ -1123,6 +1126,7 @@ void XciFlowActivity::cycleCartridgeLayout() {
     m_audio.play("tab_transition");
     if (isWiiChannelMode()) {
         m_wiiView.syncSelection(activeSel(), static_cast<int>(activeList().size()), false);
+        m_wiiView.triggerEntranceAnim();
     }
     prefetchActiveArt();
     requestBannerForFocused();
@@ -1134,14 +1138,35 @@ void XciFlowActivity::cycleCartridgeLayout() {
     app().requestRedraw();
 }
 
-int XciFlowActivity::countPendingWiiNotifications() const {
-    int count = 0;
-    for (const auto& list : m_lists) {
-        for (const auto& g : list) {
-            if (g.xciHasAvailableUpdate && !g.xciLatestVersion.empty()) ++count;
-        }
+void XciFlowActivity::maintainFontCaches(bool force) {
+#ifdef __SWITCH__
+    const std::uint64_t now = armGetSystemTick();
+    const bool cooling = !force && m_lastFontTrimTick != 0 &&
+        armTicksToNs(now - m_lastFontTrimTick) < 1'500'000'000ULL;
+#else
+    const std::uint64_t now = 1;
+    const bool cooling = false;
+#endif
+    bool trimmedAny = false;
+    auto checkFont = [&](nxui::Font& f) {
+        const float scale2 = f.pixelScale() * f.pixelScale();
+        const std::size_t triggerBytes = static_cast<std::size_t>(
+            static_cast<float>((2u << 20) + (512u << 10)) * scale2);
+        const bool need = force
+            ? (f.maintenanceRequested() || f.cacheEntryCount() > 92 || f.cacheBytes() > triggerBytes)
+            : (f.maintenanceRequested() || (!cooling && (f.cacheEntryCount() > 118 || f.cacheBytes() > triggerBytes)));
+        if (!need) return;
+        f.trimCache(84, 2u << 20);
+        trimmedAny = true;
+    };
+    checkFont(m_tabFont);
+    checkFont(m_titleFont);
+    checkFont(m_subFont);
+    checkFont(m_menuFont);
+    if (trimmedAny) {
+        m_lastFontTrimTick = now;
+        app().requestRedraw();
     }
-    return count;
 }
 
 void XciFlowActivity::moveWiiGridSelection(int dCol, int dRow) {
@@ -1495,6 +1520,7 @@ void XciFlowActivity::saveSelectedUserPreference(AccountUid uid) const {
 }
 
 void XciFlowActivity::openUserPicker(const std::string& subtitle, std::function<void(AccountUid)> onPicked) {
+    maintainFontCaches(true);
     ensureUsersLoaded();
     if (m_users.empty()) {
         if (onPicked) onPicked(defaultUserUid());
@@ -1792,10 +1818,15 @@ void XciFlowActivity::saveFrontendAndPromptReboot(const char* styleId, const cha
         showToast("Tema guardado. Reinicia la consola para aplicarlo.");
     }, false});
     m_overlaySel = 0;
+    maintainFontCaches(true);
+    m_overlayWarmupTimer = 0.45f;
     m_overlayOpen = true;
 }
 
 void XciFlowActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
+    // Trim font caches proactively so every option label rasterizes cleanly without hitting the 144-entry cap
+    maintainFontCaches(true);
+    m_overlayWarmupTimer = 0.45f;
     m_overlayTitle = "XCIFlow";
     m_overlayItems.clear();
     const std::string profLabel = m_selectedUserName.empty()
@@ -2111,6 +2142,8 @@ void XciFlowActivity::openConfirmClose(std::uint64_t /*runningTid*/, const std::
     }, true});
     m_overlayItems.push_back({"Cancelar", [this]() { closeOverlay(); }, false});
     m_overlaySel = 0;
+    maintainFontCaches(true);
+    m_overlayWarmupTimer = 0.45f;
     m_overlayOpen = true;
     m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
@@ -2132,6 +2165,8 @@ void XciFlowActivity::openConfirmCloseOnly(std::uint64_t /*runningTid*/, const s
     }, true});
     m_overlayItems.push_back({"Cancelar", [this]() { closeOverlay(); }, false});
     m_overlaySel = 0;
+    maintainFontCaches(true);
+    m_overlayWarmupTimer = 0.45f;
     m_overlayOpen = true;
     m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
@@ -2436,6 +2471,8 @@ void XciFlowActivity::onUpdate(float dt) {
     }
     if (m_actionCooldown > 0.f) m_actionCooldown = std::max(0.f, m_actionCooldown - clampedDt);
     if (m_toastTimer > 0.f) m_toastTimer = std::max(0.f, m_toastTimer - clampedDt);
+    if (m_overlayWarmupTimer > 0.f) m_overlayWarmupTimer = std::max(0.f, m_overlayWarmupTimer - clampedDt);
+    maintainFontCaches(false);
 
     m_clockTimer += clampedDt;
     if (m_clockTimer >= 0.35f) {
@@ -3196,6 +3233,15 @@ void XciFlowActivity::updateWiiChannelInput(float dt) {
             openQuickMenu();
             return;
         }
+        if (in.isDown(B::Minus)) {
+            if (m_rDown) m_rConsumed = true;
+            const bool dark = m_wiiView.toggleDarkMode();
+            saveViewState();
+            m_audio.play(dark ? "select" : "back");
+            showToast(dark ? "Modo Canales: Oscuro" : "Modo Canales: Claro", false, 1.5f);
+            app().requestRedraw();
+            return;
+        }
         if (!m_wiiView.isChannelInteractive()) {
             return;
         }
@@ -3421,15 +3467,10 @@ void XciFlowActivity::updateWiiChannelInput(float dt) {
 
     if (in.isDown(B::Minus)) {
         if (m_rDown) m_rConsumed = true;
-        const int nextZoom = (m_wiiView.zoomLevel() + 1) % 3;
-        m_wiiView.setZoomLevel(nextZoom);
-        m_wiiView.syncSelection(activeSel(), n, false);
-        prefetchActiveArt();
+        const bool dark = m_wiiView.toggleDarkMode();
         saveViewState();
-        m_audio.play("navigation");
-        char zbuf[32]{};
-        std::snprintf(zbuf, sizeof(zbuf), "Cuadrícula: %dx%d", m_wiiView.gridCols(), m_wiiView.gridRows());
-        showToast(zbuf, false, 1.5f);
+        m_audio.play(dark ? "select" : "back");
+        showToast(dark ? "Modo Canales: Oscuro" : "Modo Canales: Claro", false, 1.5f);
         app().requestRedraw();
         return;
     }
@@ -3479,30 +3520,19 @@ void XciFlowActivity::updateWiiChannelInput(float dt) {
                 if (hit.index >= 0) setCategory(static_cast<Category>(hit.index));
                 return;
             case WiiChannelView::GridHitKind::Settings:
-            case WiiChannelView::GridHitKind::Mail:
                 openQuickMenu();
                 return;
             case WiiChannelView::GridHitKind::ModeSwitch:
                 cycleCartridgeLayout();
                 return;
-            case WiiChannelView::GridHitKind::ZoomOut:
-                if (m_wiiView.stepZoom(-1)) {
-                    m_wiiView.syncSelection(activeSel(), n, false);
-                    prefetchActiveArt();
-                    saveViewState();
-                    m_audio.play("navigation");
-                    app().requestRedraw();
-                }
+            case WiiChannelView::GridHitKind::ThemeToggle: {
+                const bool dark = m_wiiView.toggleDarkMode();
+                saveViewState();
+                m_audio.play(dark ? "select" : "back");
+                showToast(dark ? "Modo Canales: Oscuro" : "Modo Canales: Claro", false, 1.5f);
+                app().requestRedraw();
                 return;
-            case WiiChannelView::GridHitKind::ZoomIn:
-                if (m_wiiView.stepZoom(+1)) {
-                    m_wiiView.syncSelection(activeSel(), n, false);
-                    prefetchActiveArt();
-                    saveViewState();
-                    m_audio.play("navigation");
-                    app().requestRedraw();
-                }
-                return;
+            }
             case WiiChannelView::GridHitKind::PagePrev:
                 flipWiiPage(-1);
                 return;
@@ -3792,11 +3822,12 @@ void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
         }
 
         const nxui::Color col = sel ? nxui::Color(1.f, 1.f, 1.f, 1.f)
-                              : (opt.danger ? nxui::Color(1.f, 0.56f, 0.56f, 0.95f)
-                                            : nxui::Color(0.86f, 0.89f, 0.94f, 0.94f));
-        const nxui::Vec2 lsz = m_subFont.measure(opt.label);
-        r.drawText(opt.label, {row.x + 20.f, row.y + (row.height - lsz.y * 0.92f) * 0.5f},
-                   &m_subFont, col, 0.92f);
+                              : (opt.danger ? nxui::Color(1.f, 0.62f, 0.62f, 0.98f)
+                                            : nxui::Color(0.94f, 0.96f, 1.00f, 0.98f));
+        constexpr float labelScale = 0.86f;
+        const nxui::Vec2 lsz = m_menuFont.measure(opt.label);
+        r.drawText(opt.label, {row.x + 20.f, row.y + (row.height - lsz.y * labelScale) * 0.5f},
+                   &m_menuFont, col, labelScale);
 
         // Sleek visual ON/OFF toggle switch pill on right side of toggle rows
         if (opt.isToggle) {
@@ -3823,13 +3854,13 @@ void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
             r.drawCircle({knobCx, knobCy}, knobR, nxui::Color(0.98f, 0.99f, 1.0f, 1.0f), 18);
 
             const char* stateTxt = opt.toggleOn ? "ON" : "OFF";
-            const float stScale = 0.78f;
-            const nxui::Vec2 stSz = m_subFont.measure(stateTxt);
+            const float stScale = 0.72f;
+            const nxui::Vec2 stSz = m_menuFont.measure(stateTxt);
             const nxui::Color stCol = opt.toggleOn
-                ? nxui::Color(0.92f, 0.98f, 1.0f, 0.96f)
-                : nxui::Color(0.62f, 0.66f, 0.74f, 0.92f);
+                ? nxui::Color(0.92f, 0.98f, 1.0f, 0.98f)
+                : nxui::Color(0.72f, 0.76f, 0.84f, 0.95f);
             r.drawText(stateTxt, {swX - 10.f - stSz.x * stScale, row.y + (row.height - stSz.y * stScale) * 0.5f},
-                       &m_subFont, stCol, stScale);
+                       &m_menuFont, stCol, stScale);
         }
     }
 }
@@ -4011,7 +4042,6 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         wp.nowSec = m_time;
         wp.viewMix = wiiMix;
         wp.introAlpha = m_introAlpha;
-        wp.pendingNotifications = countPendingWiiNotifications();
 
         m_wiiView.draw(r, list, m_artCache, m_bannerCache, &m_tabFont, &m_titleFont, &m_subFont, wp);
     }

@@ -138,7 +138,7 @@ private:
     void moveWiiGridSelection(int dCol, int dRow);
     void flipWiiPage(int deltaPage);
     void stepFullScreenChannel(int delta);
-    int countPendingWiiNotifications() const;
+    void maintainFontCaches(bool force = false);
 
     // Data loading & XCI operations
     void startInitialScans();
@@ -346,6 +346,8 @@ private:
     std::string m_overlayTitle;
     std::vector<QuickOption> m_overlayItems;
     int m_overlaySel = 0;
+    float m_overlayWarmupTimer = 0.f;
+    std::uint64_t m_lastFontTrimTick = 0;
 
     // Visual Nintendo Switch style User Picker overlay (with smooth zoom + fade animation)
     bool m_userPickerOpen = false;

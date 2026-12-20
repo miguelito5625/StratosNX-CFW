@@ -442,13 +442,13 @@ void testPersistentPrefsDefaultsAndRoundTrip() {
     assert(legacyPrefs.layoutId == "coverflow");
     assert(legacyPrefs.sel[0] == 4 && legacyPrefs.sel[1] == 2 && legacyPrefs.sel[2] == 7);
 
-    // 3. Disabling cartridge sounds + switching to wii_channels & custom zoom persists across restart
+    // 3. Disabling cartridge sounds + switching to wii_channels & dark mode persists across restart
     xciflow::XciFlowPrefs saved{};
     saved.category = 0;
     saved.nextendoEnabled = true;
     saved.cartridgeSoundsEnabled = false;
     saved.layoutId = "wii_channels";
-    saved.wiiZoom = 2;
+    saved.wiiDarkMode = true;
     saved.sel = {9, 3, 1};
 
     const std::string dumped = xciflow::serializeXciFlowPrefs(saved);
@@ -457,7 +457,7 @@ void testPersistentPrefsDefaultsAndRoundTrip() {
     assert(reloaded.nextendoEnabled == true);
     assert(reloaded.cartridgeSoundsEnabled == false);
     assert(reloaded.layoutId == "wii_channels");
-    assert(reloaded.wiiZoom == 2);
+    assert(reloaded.wiiDarkMode == true);
     assert(reloaded.sel[0] == 9 && reloaded.sel[1] == 3 && reloaded.sel[2] == 1);
     std::cout << "[PASS] testPersistentPrefsDefaultsAndRoundTrip\n";
 }

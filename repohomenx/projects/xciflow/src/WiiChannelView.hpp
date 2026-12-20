@@ -23,13 +23,18 @@ namespace xciflow {
 // and touch hit-tester — fully decoupled from FlowCarousel / CoverFlowView.
 //
 // Features:
-//   - Light minimalist Wii aesthetic with subtle horizontal scanlines & rounded metallic TV frames
-//   - Configurable grid zoom defaulting to classic 4x3 (12 channels/page), adjustable via (-)/(+)
-//   - Smooth 60 FPS page-slide transitions, focus hover scaling (1.0 -> 1.055), & floating info card
+//   - Fixed classic 3x2 grid (6 channels/page) with rounded metallic TV-frame bezels
+//   - Smooth Light <-> Dark Wii aesthetic toggled via Minus (-) with 60 FPS color blending
+//   - Iconic Nintendo Wii pointing hand cursor gliding smoothly between channels (no floating info card)
+//   - Smooth per-channel staggered Zoom-In entrance animation when entering Modo Canales via (X)
 //   - Full-screen Channel Preview with exact tile-to-fullscreen Zoom-In (360 ms ease-out) and
-//     Zoom-Out (340 ms ease-in-out), horizontal (<) / (>) channel switching, and glossy Wii buttons
+//     Zoom-Out (340 ms ease-in-out), horizontal (<) / (>) switching, and glossy Wii pills
 class WiiChannelView {
 public:
+    static constexpr int kGridCols = 3;
+    static constexpr int kGridRows = 2;
+    static constexpr int kChannelsPerPage = kGridCols * kGridRows; // 6 channels per page
+
     enum class ChannelPhase {
         Closed = 0,
         Opening,
@@ -45,9 +50,7 @@ public:
         PagePrev,
         PageNext,
         ModeSwitch,
-        ZoomOut,
-        ZoomIn,
-        Mail,
+        ThemeToggle,
     };
 
     struct GridHit {
@@ -80,32 +83,34 @@ public:
         float nowSec = 0.f;
         float viewMix = 1.f;       // 0..1 transition blend from dark carousel -> Wii Channels
         float introAlpha = 1.f;
-        int pressedZone = 0;       // Optional visual press highlight
-        int pendingNotifications = 0;
     };
 
     WiiChannelView() = default;
     ~WiiChannelView() = default;
 
-    // Pre-bakes tiny GPU scanline/pattern textures once (92 KB VRAM total) for 1-quad 60 FPS backdrops.
+    // Pre-bakes tiny GPU scanline backdrops (Light & Dark) + crisp 2x Wii hand cursor texture once.
     void initGpuResources(nxui::GpuDevice& gpu, nxui::Renderer& ren);
     void clearGpuResources();
 
-    // Grid dimensions & pagination math (pure, unit-testable)
-    // Zoom levels: 0 = 5x3 (15/page), 1 = 4x3 (12/page, default), 2 = 3x2 (6/page).
-    int zoomLevel() const { return m_zoomLevel; }
-    void setZoomLevel(int level);
-    bool stepZoom(int delta);
-    int gridCols() const;
-    int gridRows() const;
-    int channelsPerPage() const { return gridCols() * gridRows(); }
+    // Fixed 3x2 grid & pagination helpers
+    int gridCols() const { return kGridCols; }
+    int gridRows() const { return kGridRows; }
+    int channelsPerPage() const { return kChannelsPerPage; }
     int totalPages(int itemCount) const;
     int pageForIndex(int itemIdx) const;
     int currentPage() const { return m_currentPage; }
     nxui::Rect computeCellRect(int slotInPage) const;
     nxui::Rect computeCellRectForIndex(int itemIdx) const;
 
-    // Keeps page & focus scale animations synchronized with external selection changes.
+    // Smooth Light <-> Dark theme toggle (bound to Minus button)
+    bool isDarkMode() const { return m_darkMode; }
+    void setDarkMode(bool dark, bool animate = true);
+    bool toggleDarkMode();
+
+    // Triggers staggered per-tile Zoom-In entrance choreography when entering Wii mode (X)
+    void triggerEntranceAnim();
+
+    // Keeps page, hover scale, & Wii hand cursor synced with external selection changes
     void syncSelection(int selectedIndex, int itemCount, bool animatePage = true);
     void onCategoryChanged(int selectedIndex, int itemCount);
 
@@ -121,13 +126,13 @@ public:
     void openChannel(int itemIdx);
     void closeChannel(int currentItemIdx);
     void forceCloseChannel();
-    void notifyChannelStepped(int direction); // -1 = prev, +1 = next (triggers smooth horizontal slide)
+    void notifyChannelStepped(int direction); // -1 = prev, +1 = next
 
     // Advances all 60 FPS animations; returns true while animating.
     bool update(float dt, Category activeCategory, int selectedIndex, int itemCount);
     bool isAnimating() const;
 
-    // Renders the complete Wii Channels experience (grid + bars + full-screen channel zoom overlay).
+    // Renders the complete Wii Channels experience (3x2 grid + Wii hand cursor + bars + full-screen channel).
     void draw(nxui::Renderer& r,
               const std::vector<cards::Game>& items,
               CartridgeArtCache& artCache,
@@ -142,8 +147,6 @@ public:
     ChannelHitKind hitTestChannel(float x, float y, bool hasSecondary, int itemCount) const;
 
 private:
-    static constexpr int kMaxSlots = 15; // Max slots per page (5x3)
-
     void drawWiiBackdrop(nxui::Renderer& r, float alpha) const;
     void drawChannelBackdrop(nxui::Renderer& r, const nxui::Rect& bounds, float radius,
                              const cards::Game& item, const nxui::Texture* watermarkTex,
@@ -156,14 +159,12 @@ private:
                       const std::vector<cards::Game>& items,
                       CartridgeArtCache& artCache,
                       nxui::Font* tabFont,
-                      nxui::Font* titleFont,
                       nxui::Font* subFont,
                       const DrawParams& params,
                       int pageIdx,
                       float offsetX,
-                      float gridScale,
                       float alpha,
-                      bool drawHoverCard);
+                      bool isActivePage);
     void drawSingleChannelTile(nxui::Renderer& r,
                                const nxui::Rect& rect,
                                const cards::Game* item,
@@ -177,19 +178,7 @@ private:
                                nxui::Font* subFont,
                                float nowSec,
                                float alpha) const;
-    void drawFloatingMetaCard(nxui::Renderer& r,
-                              const nxui::Rect& anchorCell,
-                              int rowInPage,
-                              const cards::Game& item,
-                              bool isMounted,
-                              bool isRunning,
-                              bool hasNextendo,
-                              int nextendoPlayers,
-                              const DrawParams& params,
-                              nxui::Font* tabFont,
-                              nxui::Font* titleFont,
-                              nxui::Font* subFont,
-                              float alpha) const;
+    void drawWiiHandCursor(nxui::Renderer& r, float nowSec, float alpha) const;
     void drawFullScreenChannel(nxui::Renderer& r,
                                const std::vector<cards::Game>& items,
                                CartridgeArtCache& artCache,
@@ -200,40 +189,50 @@ private:
                                const DrawParams& params,
                                float masterAlpha);
 
-    // Pre-baked backdrop textures (16x720 Wii menu stripes, 64x64 subtle channel diamond pattern)
-    nxui::Texture m_menuBgTex;
-    nxui::Texture m_channelBgTex;
+    // Pre-baked backdrop & cursor textures
+    nxui::Texture m_menuBgLightTex;
+    nxui::Texture m_menuBgDarkTex;
+    nxui::Texture m_channelBgLightTex;
+    nxui::Texture m_channelBgDarkTex;
+    nxui::Texture m_handCursorTex;
 
-    // Grid & pagination state
-    int m_zoomLevel = 1; // Default 1 => 4x3 (12 channels/page)
+    // Light <-> Dark Wii mode interpolation (0.0 = Light, 1.0 = Dark)
+    bool m_darkMode = false;
+    float m_darkBlend = 0.f;
+
+    // Pagination & page slide
     int m_currentPage = 0;
     int m_prevPage = 0;
-    float m_pageSlideT = 1.f;  // 0..1 horizontal page-flip progress
-    int m_pageSlideDir = 0;    // -1 = sliding from left, +1 = sliding from right
+    float m_pageSlideT = 1.f;
+    int m_pageSlideDir = 0;
 
-    // Smooth tab indicator & per-slot hover scale springs
+    // Per-tile staggered Zoom-In entrance animation
+    bool m_enterAnimActive = false;
+    float m_enterAnimElapsed = 10.f;
+
+    // Smooth tab indicator, per-slot hover scale springs & gliding Wii hand cursor
     float m_tabPos = 0.f;
-    std::array<float, kMaxSlots> m_slotHover{};
-    float m_hoverCardAlpha = 0.f;
-    int m_lastHoveredIdx = -1;
+    std::array<float, kChannelsPerPage> m_slotHover{};
+    float m_cursorX = 640.f;
+    float m_cursorY = 330.f;
+    bool m_cursorInit = false;
+    float m_cursorAlpha = 0.f;
 
     // Full-screen Channel Zoom-In / Zoom-Out & horizontal switch animation
     ChannelPhase m_channelPhase = ChannelPhase::Closed;
-    float m_channelAnimT = 0.f;     // 0 = tile rect, 1 = full-screen
+    float m_channelAnimT = 0.f;
     nxui::Rect m_channelOriginRect{};
-    float m_channelSlide = 0.f;     // -1..+1 smooth horizontal slide on (<) / (>) inside fullscreen
+    float m_channelSlide = 0.f;
 
     // Cached interactive rects for crisp touch hit-testing
     std::array<nxui::Rect, TopCategoryBar::kTabCount> m_tabRects{};
     nxui::Rect m_settingsRect{};
     nxui::Rect m_modeBtnRect{};
-    nxui::Rect m_zoomOutRect{};
-    nxui::Rect m_zoomInRect{};
+    nxui::Rect m_themeBtnRect{};
     nxui::Rect m_pagePrevBarRect{};
     nxui::Rect m_pageNextBarRect{};
     nxui::Rect m_pagePrevSideRect{};
     nxui::Rect m_pageNextSideRect{};
-    nxui::Rect m_mailBtnRect{};
 
     nxui::Rect m_chanBackRect{};
     nxui::Rect m_chanPrimaryRect{};

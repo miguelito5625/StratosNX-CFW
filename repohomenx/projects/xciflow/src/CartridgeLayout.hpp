@@ -184,7 +184,7 @@ public:
     const char* id() const override { return kId; }
     const char* displayName() const override { return "Canales Wii"; }
     ArtStyle cartridgeArtStyle() const override { return ArtStyle::WiiChannel; }
-    float transitionDurationSec() const override { return 0.40f; }
+    float transitionDurationSec() const override { return 0.46f; }
 
     LayoutPose computePose(float d, const LayoutContext& ctx, bool isSlotItem) const override;
     void applyEnterAnimation(LayoutPose& pose, float enterProgress01) const override;
