@@ -34,6 +34,8 @@ public:
     static constexpr int kSpineW = 48;
     static constexpr int kSpineH = 454;
     static constexpr int kIconSize = 256;
+    static constexpr int kWiiChanW = 288;
+    static constexpr int kWiiChanH = 162;
     static constexpr std::uint64_t kVramBudgetBytes = 56ull * 1024ull * 1024ull;
 
     CartridgeArtCache() = default;
@@ -47,6 +49,10 @@ public:
 
     // Request textures around focusIndex for the active list; evicts far LRU items when over budget.
     void prefetch(const std::vector<cards::Game>& items, int focusIndex, ArtStyle style);
+
+    // Request an explicit page/window range prioritized around focusIndex (ideal for 4x3 Wii Channel pages).
+    void prefetchRange(const std::vector<cards::Game>& items, int startIndex, int count,
+                       int focusIndex, ArtStyle style);
 
     // Uploads up to maxPerFrame completed textures on the main GPU thread.
     // Returns true if at least one new texture was uploaded (caller should redraw).

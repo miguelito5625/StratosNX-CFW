@@ -7,10 +7,12 @@ namespace xciflow {
 
 LayoutManager::LayoutManager() {
     // Register default layout first (0 = Cartridges 3D CoverFlow),
-    // followed by Box Flow (1 = Official Switch Boxes) and Bottom Row (2 = Bottom strip + Banner).
+    // followed by Box Flow (1 = Official Switch Boxes), Bottom Row (2 = Bottom strip + Banner),
+    // and Wii Channels (3 = Light minimalist 4x3 Wii Menu + Fullscreen Channel view).
     registerLayout(std::make_unique<CoverFlowLayout>());
     registerLayout(std::make_unique<BoxFlowLayout>());
     registerLayout(std::make_unique<BottomRowLayout>());
+    registerLayout(std::make_unique<WiiChannelsLayout>());
     m_activeIndex = 0;
 }
 
@@ -50,10 +52,17 @@ ArtStyle LayoutManager::activeCartridgeArtStyle() const {
 
 ArtStyle LayoutManager::renderCartridgeArtStyle() const {
     if (m_layouts.empty()) return ArtStyle::Cartridge;
-    if (m_transitioning && m_artSwitching && m_transitionT < 0.5f) {
-        return m_fromArtStyle;
+    const ArtStyle targetArt = m_layouts[m_activeIndex]->cartridgeArtStyle();
+    if (m_transitioning) {
+        if (targetArt == ArtStyle::WiiChannel && m_fromArtStyle != ArtStyle::WiiChannel) {
+            // Keep rendering the outgoing carousel art style while folding out into Wii Channels
+            return m_fromArtStyle;
+        }
+        if (m_artSwitching && m_transitionT < 0.5f) {
+            return m_fromArtStyle;
+        }
     }
-    return m_layouts[m_activeIndex]->cartridgeArtStyle();
+    return targetArt;
 }
 
 LayoutManager::ArtSwapEffect LayoutManager::evaluateArtSwapEffect(bool isCartridgeCategory) const {
@@ -170,7 +179,9 @@ bool LayoutManager::setActiveByIndex(std::size_t idx, bool animate) {
     }
 
     m_fromArtStyle = prevVisibleArt;
-    m_artSwitching = (prevVisibleArt != nextTargetArt);
+    m_artSwitching = (prevVisibleArt != nextTargetArt) &&
+                     (prevVisibleArt != ArtStyle::WiiChannel) &&
+                     (nextTargetArt != ArtStyle::WiiChannel);
 
     const float baseDur = std::max(0.12f, m_layouts[m_activeIndex]->transitionDurationSec());
     // Scale remaining duration proportionally when reversing mid-transition so speed feels natural
@@ -285,6 +296,7 @@ LayoutVisualStyle LayoutManager::evaluateVisualStyle(ArtStyle style) const {
     acc.visibleRadius = 0;
     acc.impactOriginY = 0.f;
     acc.impactCartWidth = 0.f;
+    acc.wiiChannelMix = 0.f;
 
     for (const auto& ew : weights) {
         const LayoutVisualStyle s = m_layouts[ew.index]->visualStyle(style);
@@ -304,6 +316,7 @@ LayoutVisualStyle LayoutManager::evaluateVisualStyle(ArtStyle style) const {
         acc.visibleRadius       = std::max(acc.visibleRadius, s.visibleRadius);
         acc.impactOriginY      += s.impactOriginY * w;
         acc.impactCartWidth    += s.impactCartWidth * w;
+        acc.wiiChannelMix      += s.wiiChannelMix * w;
     }
     return acc;
 }

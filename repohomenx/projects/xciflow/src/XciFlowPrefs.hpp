@@ -17,6 +17,7 @@ struct XciFlowPrefs {
     bool nextendoEnabled = true;
     bool cartridgeSoundsEnabled = true;
     std::string layoutId = "coverflow";
+    int wiiZoom = 1; // 0 = 5x3, 1 = 4x3 (default), 2 = 3x2
     std::array<int, 3> sel{0, 0, 0};
 };
 
@@ -40,6 +41,9 @@ inline XciFlowPrefs parseXciFlowPrefs(const std::string& jsonText, int categoryC
         const std::string lid = j["layout"].get<std::string>();
         if (!lid.empty()) out.layoutId = lid;
     }
+    if (j.contains("wii_zoom") && j["wii_zoom"].is_number_integer()) {
+        out.wiiZoom = std::clamp(j["wii_zoom"].get<int>(), 0, 2);
+    }
     if (j.contains("sel") && j["sel"].is_array()) {
         for (std::size_t i = 0; i < out.sel.size() && i < j["sel"].size(); ++i) {
             if (j["sel"][i].is_number_integer()) {
@@ -56,6 +60,7 @@ inline std::string serializeXciFlowPrefs(const XciFlowPrefs& prefs) {
         {"nextendo", prefs.nextendoEnabled},
         {"cartridge_sounds", prefs.cartridgeSoundsEnabled},
         {"layout", prefs.layoutId.empty() ? std::string("coverflow") : prefs.layoutId},
+        {"wii_zoom", std::clamp(prefs.wiiZoom, 0, 2)},
         {"sel", {prefs.sel[0], prefs.sel[1], prefs.sel[2]}},
     };
     return j.dump();

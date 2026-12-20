@@ -294,6 +294,17 @@ bool BannerArtCache::isAnimating() const {
     return (m_crossfade < 0.999f) || (m_curUpgradeFade < 0.999f);
 }
 
+BannerArtCache::ActiveBanner BannerArtCache::currentBanner(std::uint64_t expectedKey) const {
+    ActiveBanner out{};
+    if (expectedKey == 0) return out;
+    const auto it = m_entries.find(expectedKey);
+    if (it == m_entries.end() || !it->second.tex || !it->second.tex->valid()) return out;
+    out.tex = it->second.tex.get();
+    out.isFallback = it->second.isFallback;
+    out.fade = (expectedKey == m_curKey) ? easeOutCubic(std::min(m_crossfade, m_curUpgradeFade)) : 1.f;
+    return out;
+}
+
 void BannerArtCache::draw(nxui::Renderer& r, float opacity, float nowSec,
                           const nxui::Color& fallbackAccent) const {
     const float op = std::clamp(opacity, 0.f, 1.f);

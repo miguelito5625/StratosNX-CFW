@@ -10,6 +10,7 @@
 #include "LayoutManager.hpp"
 #include "Library.hpp"
 #include "TopCategoryBar.hpp"
+#include "WiiChannelView.hpp"
 #include "XciManager.hpp"
 
 #include <nxui/Activity.hpp>
@@ -130,7 +131,14 @@ private:
     ArtStyle activeArtStyle() const;
     ArtStyle renderArtStyle() const;
     bool isBoxCaseMode() const;
+    bool isWiiChannelMode() const;
+    float currentWiiMix() const;
     void prefetchActiveArt();
+    void updateWiiChannelInput(float dt);
+    void moveWiiGridSelection(int dCol, int dRow);
+    void flipWiiPage(int deltaPage);
+    void stepFullScreenChannel(int delta);
+    int countPendingWiiNotifications() const;
 
     // Data loading & XCI operations
     void startInitialScans();
@@ -230,6 +238,7 @@ private:
     // UI modules & fonts
     TopCategoryBar m_topBar;
     FlowCarousel m_carousel;
+    WiiChannelView m_wiiView;
     CartridgeSlotView m_slotView;
     CartridgeArtCache m_artCache;
     BannerArtCache m_bannerCache;
@@ -288,6 +297,9 @@ private:
     // Input state (repeat + R tap vs R+A Title Override)
     int m_repeatDir = 0;
     float m_repeatTimer = 0.f;
+    int m_repeatDirY = 0;
+    float m_repeatTimerY = 0.f;
+    bool m_wiiTouchSwiped = false;
     bool m_rDown = false;
     bool m_rConsumed = false;
     float m_rPressedAt = 0.f;

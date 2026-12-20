@@ -65,6 +65,7 @@ struct LayoutVisualStyle {
     int   visibleRadius = 5;          // Index radius scanned around rounded scroll
     float impactOriginY = 600.f;      // Logical Y (720p) where cartridge seating particles originate
     float impactCartWidth = 264.f;    // Logical width (720p) across which particles burst
+    float wiiChannelMix = 0.f;        // 0 = dark carousel layouts, 1 = light Wii Channels 4x3 grid mode
 
     static LayoutVisualStyle lerp(const LayoutVisualStyle& a, const LayoutVisualStyle& b, float t);
 };
@@ -164,6 +165,26 @@ public:
 
     const char* id() const override { return kId; }
     const char* displayName() const override { return "Fila inferior"; }
+
+    LayoutPose computePose(float d, const LayoutContext& ctx, bool isSlotItem) const override;
+    void applyEnterAnimation(LayoutPose& pose, float enterProgress01) const override;
+    void applyExitAnimation(LayoutPose& pose, float exitProgress01) const override;
+    LayoutVisualStyle visualStyle(ArtStyle style) const override;
+    int hitTest(float x, float y, const LayoutContext& ctx) const override;
+    int hitTestArrow(float x, float y, ArtStyle style) const override;
+};
+
+// Wii Channels layout: light minimalist Wii Menu 4x3 channel grid + full-screen channel preview.
+// During transitions between any dark carousel layout and Wii Channels, folds carousel items
+// smoothly inward while wiiChannelMix cross-blends into WiiChannelView.
+class WiiChannelsLayout final : public ICartridgeLayout {
+public:
+    static constexpr const char* kId = "wii_channels";
+
+    const char* id() const override { return kId; }
+    const char* displayName() const override { return "Canales Wii"; }
+    ArtStyle cartridgeArtStyle() const override { return ArtStyle::WiiChannel; }
+    float transitionDurationSec() const override { return 0.40f; }
 
     LayoutPose computePose(float d, const LayoutContext& ctx, bool isSlotItem) const override;
     void applyEnterAnimation(LayoutPose& pose, float enterProgress01) const override;

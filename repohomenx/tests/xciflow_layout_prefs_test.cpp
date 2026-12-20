@@ -83,7 +83,7 @@ public:
 
 void testDefaultAndCycleX() {
     xciflow::LayoutManager mgr;
-    assert(mgr.count() == 3);
+    assert(mgr.count() == 4);
     assert(mgr.activeIndex() == 0);
     assert(std::string(mgr.activeId()) == "coverflow");
     assert(mgr.activeCartridgeArtStyle() == xciflow::ArtStyle::Cartridge);
@@ -119,12 +119,29 @@ void testDefaultAndCycleX() {
     for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
     assert(!mgr.isTransitioning());
 
+    // Pressing X again cycles Bottom Row -> Wii Channels (smooth wiiChannelMix fade, no card flip)
+    assert(mgr.cycleNext(true));
+    assert(mgr.activeIndex() == 3);
+    assert(std::string(mgr.activeId()) == "wii_channels");
+    assert(mgr.activeCartridgeArtStyle() == xciflow::ArtStyle::WiiChannel);
+    assert(!mgr.evaluateArtSwapEffect(true).active);
+    assert(mgr.renderCartridgeArtStyle() == xciflow::ArtStyle::Cartridge);
+    for (int f = 0; f < 12; ++f) mgr.update(1.f / 60.f);
+    {
+        const auto midVis = mgr.evaluateVisualStyle(xciflow::ArtStyle::Cartridge);
+        assert(midVis.wiiChannelMix > 0.1f && midVis.wiiChannelMix < 0.9f);
+    }
+    for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
+    assert(!mgr.isTransitioning());
+    assert(approx(mgr.evaluateVisualStyle(xciflow::ArtStyle::WiiChannel).wiiChannelMix, 1.f));
+
     // Pressing X again wraps cleanly back to default Cartridges (CoverFlow)
     assert(mgr.cycleNext(true));
     assert(mgr.activeIndex() == 0);
     assert(std::string(mgr.activeId()) == "coverflow");
     for (int f = 0; f < 60; ++f) mgr.update(1.f / 60.f);
     assert(!mgr.isTransitioning());
+    assert(approx(mgr.evaluateVisualStyle(xciflow::ArtStyle::Cartridge).wiiChannelMix, 0.f));
 
     // Invalid ID leaves active layout unchanged
     assert(!mgr.setActiveById("nonexistent_layout", false));
@@ -295,10 +312,10 @@ void testLargeLibraryNavigationAndHitTesting() {
 void testExtensibilityThirdLayout() {
     xciflow::LayoutManager mgr;
     assert(mgr.registerLayout(std::make_unique<MockArcFanLayout>()));
-    assert(mgr.count() == 4);
+    assert(mgr.count() == 5);
     // Rejects duplicate IDs cleanly
     assert(!mgr.registerLayout(std::make_unique<MockArcFanLayout>()));
-    assert(mgr.count() == 4);
+    assert(mgr.count() == 5);
 
     // Cycle 0 (coverflow) -> 1 (boxflow) -> 2 (bottom_row) -> 3 (mock_arc_fan) -> 0
     assert(std::string(mgr.activeId()) == "coverflow");
@@ -425,12 +442,13 @@ void testPersistentPrefsDefaultsAndRoundTrip() {
     assert(legacyPrefs.layoutId == "coverflow");
     assert(legacyPrefs.sel[0] == 4 && legacyPrefs.sel[1] == 2 && legacyPrefs.sel[2] == 7);
 
-    // 3. Disabling cartridge sounds + switching to boxflow persists across restart
+    // 3. Disabling cartridge sounds + switching to wii_channels & custom zoom persists across restart
     xciflow::XciFlowPrefs saved{};
     saved.category = 0;
     saved.nextendoEnabled = true;
     saved.cartridgeSoundsEnabled = false;
-    saved.layoutId = "boxflow";
+    saved.layoutId = "wii_channels";
+    saved.wiiZoom = 2;
     saved.sel = {9, 3, 1};
 
     const std::string dumped = xciflow::serializeXciFlowPrefs(saved);
@@ -438,7 +456,8 @@ void testPersistentPrefsDefaultsAndRoundTrip() {
     assert(reloaded.category == 0);
     assert(reloaded.nextendoEnabled == true);
     assert(reloaded.cartridgeSoundsEnabled == false);
-    assert(reloaded.layoutId == "boxflow");
+    assert(reloaded.layoutId == "wii_channels");
+    assert(reloaded.wiiZoom == 2);
     assert(reloaded.sel[0] == 9 && reloaded.sel[1] == 3 && reloaded.sel[2] == 1);
     std::cout << "[PASS] testPersistentPrefsDefaultsAndRoundTrip\n";
 }

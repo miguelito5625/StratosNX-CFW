@@ -940,6 +940,109 @@ std::vector<std::uint8_t> bakeSquareIconTexture(const cards::Game& g, TTF_Font* 
     return out;
 }
 
+// Bakes a crisp, bright 288x162 (16:9) Wii Channel thumbnail optimized for 60 FPS 4x3 grids.
+// - Landscape widescreen banners fill cleanly with a subtle Wii upper glass sheen.
+// - Square Switch covers / NRO icons render centered over a bright tinted frosted Wii channel backdrop.
+std::vector<std::uint8_t> bakeWiiChannelTexture(const cards::Game& g,
+                                                const std::vector<std::uint8_t>& artRgba,
+                                                int aw, int ah, bool isWideBanner,
+                                                const nxui::Color& accent,
+                                                TTF_Font* fontFallback) {
+    constexpr int W = CartridgeArtCache::kWiiChanW;
+    constexpr int H = CartridgeArtCache::kWiiChanH;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 255);
+
+    const bool hasArt = !artRgba.empty() && aw > 0 && ah > 0;
+
+    if (hasArt && isWideBanner) {
+        const float scale = std::max(static_cast<float>(W) / aw, static_cast<float>(H) / ah);
+        const float dw = aw * scale;
+        const float dh = ah * scale;
+        blitScaledRounded(out.data(), W, H, artRgba.data(), aw, ah,
+                          (W - dw) * 0.5f, (H - dh) * 0.5f, dw, dh,
+                          0.f, 0.f, static_cast<float>(W), static_cast<float>(H), 0.f);
+    } else {
+        // Bright minimalist Wii channel gradient softly tinted by the game's dominant accent
+        const float ar = std::clamp(accent.r, 0.f, 1.f);
+        const float ag = std::clamp(accent.g, 0.f, 1.f);
+        const float ab = std::clamp(accent.b, 0.f, 1.f);
+        const float topR = 236.f * 0.72f + (ar * 255.f) * 0.28f;
+        const float topG = 243.f * 0.72f + (ag * 255.f) * 0.28f;
+        const float topB = 250.f * 0.72f + (ab * 255.f) * 0.28f;
+        const float botR = 210.f * 0.68f + (ar * 220.f) * 0.32f;
+        const float botG = 222.f * 0.68f + (ag * 220.f) * 0.32f;
+        const float botB = 236.f * 0.68f + (ab * 220.f) * 0.32f;
+
+        for (int py = 0; py < H; ++py) {
+            const float vt = static_cast<float>(py) / static_cast<float>(H - 1);
+            const float stripe = ((py / 4) & 1) ? 0.985f : 1.0f;
+            for (int px = 0; px < W; ++px) {
+                const float ht = (static_cast<float>(px) - W * 0.5f) / (W * 0.5f);
+                const float radial = std::max(0.f, 1.f - ht * ht * 0.35f);
+                const float r = (topR + (botR - topR) * vt) * stripe + radial * 10.f;
+                const float gv = (topG + (botG - topG) * vt) * stripe + radial * 12.f;
+                const float b = (topB + (botB - topB) * vt) * stripe + radial * 14.f;
+                std::uint8_t* p = out.data() + (static_cast<std::size_t>(py) * W + px) * 4;
+                p[0] = clampU8(static_cast<int>(std::lround(r)));
+                p[1] = clampU8(static_cast<int>(std::lround(gv)));
+                p[2] = clampU8(static_cast<int>(std::lround(b)));
+                p[3] = 255;
+            }
+        }
+
+        if (hasArt) {
+            // Soft blurred-feel wide backdrop wash from the cover art so sides feel cohesive
+            const float bgScale = std::max(static_cast<float>(W) / aw, static_cast<float>(H) / ah) * 1.15f;
+            const float bgW = aw * bgScale;
+            const float bgH = ah * bgScale;
+            std::vector<std::uint8_t> washed(static_cast<std::size_t>(W) * H * 4, 0);
+            blitScaledRounded(washed.data(), W, H, artRgba.data(), aw, ah,
+                              (W - bgW) * 0.5f, (H - bgH) * 0.5f, bgW, bgH,
+                              0.f, 0.f, static_cast<float>(W), static_cast<float>(H), 0.f);
+            for (int i = 0; i < W * H; ++i) {
+                std::uint8_t* d = out.data() + static_cast<std::size_t>(i) * 4;
+                const std::uint8_t* s = washed.data() + static_cast<std::size_t>(i) * 4;
+                d[0] = clampU8((d[0] * 180 + s[0] * 75) / 255);
+                d[1] = clampU8((d[1] * 180 + s[1] * 75) / 255);
+                d[2] = clampU8((d[2] * 180 + s[2] * 75) / 255);
+            }
+
+            // Crisp centered square cover tile with soft shadow & bright pearl rim
+            constexpr float tileSz = 134.f;
+            constexpr float tx = (W - tileSz) * 0.5f;
+            constexpr float ty = (H - tileSz) * 0.5f;
+            fillRoundedRect(out.data(), W, H, tx - 2.f, ty + 4.f, tileSz + 4.f, tileSz + 4.f, 16.f, 20, 34, 52, 56);
+            fillRoundedRect(out.data(), W, H, tx - 3.f, ty - 3.f, tileSz + 6.f, tileSz + 6.f, 15.f, 255, 255, 255, 232);
+
+            const float cScale = std::max(tileSz / aw, tileSz / ah);
+            const float cw = aw * cScale;
+            const float ch = ah * cScale;
+            blitScaledRounded(out.data(), W, H, artRgba.data(), aw, ah,
+                              tx + (tileSz - cw) * 0.5f, ty + (tileSz - ch) * 0.5f, cw, ch,
+                              tx, ty, tileSz, tileSz, 12.f);
+        } else {
+            // Fallback clean Wii channel card with title text
+            std::string label = g.name.empty() ? "Canal" : g.name;
+            if (label.size() > 22) label = label.substr(0, 20) + "..";
+            drawTextRgba(out.data(), W, H, fontFallback, label, W * 0.5f, H * 0.5f, 36, 58, 86, 235);
+        }
+    }
+
+    // Subtle classic Wii glossy curved sheen along the upper ~38% of every channel screen
+    for (int py = 0; py < H * 42 / 100; ++py) {
+        const float vt = static_cast<float>(py) / static_cast<float>(H * 42 / 100);
+        for (int px = 0; px < W; ++px) {
+            const float u = (static_cast<float>(px) / static_cast<float>(W - 1)) * 2.f - 1.f;
+            const float curve = 0.85f + 0.15f * (1.f - u * u);
+            if (vt > curve) continue;
+            const float gloss = (1.f - vt / curve) * 0.18f;
+            const std::uint8_t ga = static_cast<std::uint8_t>(std::lround(gloss * 255.f));
+            blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4, 255, 255, 255, ga);
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 CartridgeArtCache::~CartridgeArtCache() {
@@ -1107,7 +1210,9 @@ void CartridgeArtCache::invalidateStyle(ArtStyle style) {
 
 void CartridgeArtCache::invalidateFallbackCartridges() {
     for (auto it = m_entries.begin(); it != m_entries.end();) {
-        if ((it->first.style == ArtStyle::Cartridge || it->first.style == ArtStyle::BoxCase) &&
+        if ((it->first.style == ArtStyle::Cartridge ||
+             it->first.style == ArtStyle::BoxCase ||
+             it->first.style == ArtStyle::WiiChannel) &&
             !it->second.hasRealCover) {
             m_vramUsed = (m_vramUsed >= it->second.bytes) ? (m_vramUsed - it->second.bytes) : 0;
             it = m_entries.erase(it);
@@ -1142,6 +1247,43 @@ void CartridgeArtCache::prefetch(const std::vector<cards::Game>& items, int focu
     for (int d = -6; d <= 6; ++d) {
         const int idx = focusIndex + d;
         if (idx >= 0 && idx < n) order.push_back({std::abs(d), idx});
+    }
+    std::sort(order.begin(), order.end());
+
+    const int curGen = m_gen.load(std::memory_order_acquire);
+    bool pushed = false;
+    {
+        std::lock_guard<std::mutex> lk(m_queueMutex);
+        for (const auto& [dist, idx] : order) {
+            const cards::Game& g = items[static_cast<std::size_t>(idx)];
+            const CacheKey key{g.id, style};
+            auto& entry = m_entries[key];
+            entry.lastTouch = ++m_touchSerial;
+            if (entry.tex || entry.requested) continue;
+            entry.requested = true;
+            m_jobs.push_back(Job{g, style, dist, curGen});
+            pushed = true;
+        }
+        if (pushed && m_jobs.size() > 1) {
+            std::stable_sort(m_jobs.begin(), m_jobs.end(),
+                             [](const Job& a, const Job& b) { return a.priority < b.priority; });
+        }
+    }
+    if (pushed) m_queueCv.notify_one();
+}
+
+void CartridgeArtCache::prefetchRange(const std::vector<cards::Game>& items, int startIndex, int count,
+                                      int focusIndex, ArtStyle style) {
+    if (items.empty() || count <= 0) return;
+    const int n = static_cast<int>(items.size());
+    const int lo = std::clamp(startIndex, 0, n - 1);
+    const int hi = std::clamp(startIndex + count - 1, lo, n - 1);
+    focusIndex = std::clamp(focusIndex, 0, n - 1);
+
+    std::vector<std::pair<int, int>> order;
+    order.reserve(static_cast<std::size_t>(hi - lo + 1));
+    for (int idx = lo; idx <= hi; ++idx) {
+        order.push_back({std::abs(idx - focusIndex), idx});
     }
     std::sort(order.begin(), order.end());
 
@@ -1469,6 +1611,102 @@ void CartridgeArtCache::workerLoop() {
                 done.h = kCartH;
             }
             done.hasRealCover = gotCover;
+            done.accentColor = extractedAccent;
+        } else if (job.style == ArtStyle::WiiChannel) {
+            std::vector<std::uint8_t> artRgba;
+            int aw = 0, ah = 0;
+            bool gotArt = false;
+            bool isWideBanner = false;
+
+            // 1. Prefer already-cached widescreen 16:9 banner on microSD (zero network / zero USB I/O)
+            const std::uint64_t lookupTid = job.game.isXci()
+                ? (job.game.xciTitleId & ~0xFFFULL)
+                : (!job.game.homebrew ? (job.game.id & ~0xFFFULL) : 0ULL);
+            if (lookupTid != 0 && (lookupTid >> 56) < 0xFDULL) {
+                const std::string hex = BoxArtDownloader::formatTitleIdHex(lookupTid);
+                const std::string bannerCandidates[] = {
+                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".bgme",
+                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".bg",
+                    std::string("sdmc:/switch/xci_loader/banners/") + hex + ".jpg",
+                    std::string("sdmc:/switch/xci_loader/banners/") + hex + ".png",
+                };
+                for (const std::string& p : bannerCandidates) {
+                    if (loadJpegCoverFromFile(p, artRgba, aw, ah) && aw > 0 && ah > 0) {
+                        gotArt = true;
+                        isWideBanner = (static_cast<float>(aw) / static_cast<float>(ah)) >= 1.25f;
+                        break;
+                    }
+                }
+            }
+
+            // 2. XCI cover art sources (identical to Cartridge mode, zero USB I/O)
+            if (!gotArt && job.game.isXci()) {
+                gotArt = (m_xci && m_xci->copyCoverRgba(job.game.xciPath, artRgba, aw, ah));
+                if (!gotArt && job.game.xciCoverKey != 0) {
+                    char vgcbPath[256]{};
+                    std::snprintf(vgcbPath, sizeof(vgcbPath), "%s/K%016llX.vgcc",
+                                  kVgcbDir, static_cast<unsigned long long>(job.game.xciCoverKey));
+                    gotArt = loadVgcbCoverFromFile(vgcbPath, artRgba, aw, ah);
+                }
+                if (!gotArt) {
+                    if (!vgcbIndexed) {
+                        vgcbIndexed = true;
+                        buildVgcbTitleIndex(vgcbByTid, vgcbByPkg);
+                    }
+                    if (job.game.xciTitleId != 0) {
+                        const auto it = vgcbByTid.find(job.game.xciTitleId & ~0xFFFULL);
+                        if (it != vgcbByTid.end()) {
+                            gotArt = loadVgcbCoverFromFile(it->second, artRgba, aw, ah);
+                        }
+                    }
+                    if (!gotArt && job.game.xciPackageId != 0) {
+                        const auto it = vgcbByPkg.find(job.game.xciPackageId);
+                        if (it != vgcbByPkg.end()) {
+                            gotArt = loadVgcbCoverFromFile(it->second, artRgba, aw, ah);
+                        }
+                    }
+                }
+                if (!gotArt && job.game.xciTitleId != 0) {
+                    const std::string jpgPath = std::string(switchu::control_cache::kCacheDir) + "/"
+                        + switchu::control_cache::formatTitleId(job.game.xciTitleId) + ".jpg";
+                    gotArt = loadJpegCoverFromFile(jpgPath, artRgba, aw, ah);
+                }
+                if (!gotArt && !job.game.name.empty()) {
+                    const std::string customJpg = "sdmc:/switch/xci_loader/covers/" + job.game.name + ".jpg";
+                    gotArt = loadJpegCoverFromFile(customJpg, artRgba, aw, ah);
+                }
+            }
+
+            // 3. Installed app / NRO icon decode
+            if (!gotArt && !job.game.isXci()) {
+                const std::vector<std::uint8_t> encoded = cards::gameIcon(job.game);
+                if (!encoded.empty()) {
+                    int iw = 0, ih = 0, chn = 0;
+                    if (stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn) &&
+                        nxui::image::sizeAllowed(iw, ih, "xciflow-wii-icon")) {
+                        nxui::image::BigDecode bigGuard(iw, ih);
+                        unsigned char* px = stbi_load_from_memory(
+                            encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn, 4);
+                        if (px) {
+                            artRgba.assign(px, px + static_cast<std::size_t>(iw) * ih * 4);
+                            aw = iw;
+                            ah = ih;
+                            gotArt = true;
+                            stbi_image_free(px);
+                        }
+                    }
+                }
+            }
+
+            const nxui::Color extractedAccent = (gotArt && !artRgba.empty())
+                ? extractDominantAccentColor(artRgba.data(), aw, ah)
+                : nxui::Color(0.14f, 0.66f, 0.94f, 1.f);
+
+            done.rgba = bakeWiiChannelTexture(job.game, artRgba, aw, ah, isWideBanner,
+                                              extractedAccent, fontFallback);
+            done.w = kWiiChanW;
+            done.h = kWiiChanH;
+            done.hasRealCover = gotArt;
             done.accentColor = extractedAccent;
         } else {
             done.rgba = bakeSquareIconTexture(job.game, fontFallback);

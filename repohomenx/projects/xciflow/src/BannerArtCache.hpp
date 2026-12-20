@@ -61,6 +61,14 @@ public:
     // Draws the full-screen game banner + cinematic top/left/bottom readability scrims.
     void draw(nxui::Renderer& r, float opacity, float nowSec, const nxui::Color& fallbackAccent) const;
 
+    // Read-only lookup of the active banner texture for custom layouts (e.g. WiiChannelView).
+    struct ActiveBanner {
+        const nxui::Texture* tex = nullptr;
+        bool isFallback = false;
+        float fade = 1.f;
+    };
+    ActiveBanner currentBanner(std::uint64_t expectedKey) const;
+
     // Clears GPU banner textures when tearing down.
     void clearGpuResources();
 

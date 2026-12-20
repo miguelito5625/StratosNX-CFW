@@ -211,6 +211,7 @@ bool XciFlowActivity::onCreate() {
 #endif
     initAmbientGlowTexture();
     m_bannerCache.initGpuResources(app().gpu(), app().renderer());
+    m_wiiView.initGpuResources(app().gpu(), app().renderer());
 
     // Instant cached lists for frame 0 (no synchronous SD/USB scan on the UI thread)
     m_xci.init();
@@ -269,6 +270,7 @@ bool XciFlowActivity::onCreate() {
     }
 
     // Start background texture compositor and prefetch visible window immediately
+    m_wiiView.syncSelection(activeSel(), static_cast<int>(activeList().size()), false);
     m_artCache.start(&m_xci, fontBold);
     prefetchActiveArt();
     m_bannerCache.start(&m_xci, [this]() { return ensureNextendoNetworkReady(); });
@@ -324,6 +326,7 @@ void XciFlowActivity::onDestroy() {
     }
 
     m_users.clear();
+    m_wiiView.clearGpuResources();
     m_ambientGlowTex = nxui::Texture{};
     m_xci.shutdown();
     m_audio.stop();
@@ -362,6 +365,9 @@ bool XciFlowActivity::hasMountedCartridge() const {
 void XciFlowActivity::clearTransientInputState() {
     m_repeatDir = 0;
     m_repeatTimer = 0.f;
+    m_repeatDirY = 0;
+    m_repeatTimerY = 0.f;
+    m_wiiTouchSwiped = false;
     m_touchOnCarousel = false;
     m_touchDragging = false;
     m_touchOnSettingsBtn = false;
@@ -473,6 +479,7 @@ bool XciFlowActivity::wantsFullRate() const {
     if (m_slotParticles.hasActive() || m_slotImpactFlash > 0.004f) return true;
     if (m_topBar.isAnimating()) return true;
     if (m_layoutManager.isTransitioning()) return true;
+    if (m_wiiView.isAnimating()) return true;
     if (m_bannerCache.isAnimating()) return true;
     if (m_jingles.isHudVisible()) return true;
     if (m_boxArt.isHudVisible()) return true;
@@ -521,6 +528,7 @@ void XciFlowActivity::loadViewState() {
         if (!m_layoutManager.setActiveById(prefs.layoutId, /*animate=*/false)) {
             m_layoutManager.setActiveByIndex(0, /*animate=*/false);
         }
+        m_wiiView.setZoomLevel(prefs.wiiZoom);
         for (int i = 0; i < kCatCount; ++i) {
             const int n = static_cast<int>(m_lists[static_cast<std::size_t>(i)].size());
             const int s = (n > 0) ? std::clamp(prefs.sel[static_cast<std::size_t>(i)], 0, n - 1) : 0;
@@ -537,6 +545,7 @@ void XciFlowActivity::saveViewState() const {
         prefs.nextendoEnabled = m_nextendoEnabled;
         prefs.cartridgeSoundsEnabled = m_cartridgeSoundsEnabled;
         prefs.layoutId = m_layoutManager.activeId();
+        prefs.wiiZoom = m_wiiView.zoomLevel();
         prefs.sel = {m_sel[0], m_sel[1], m_sel[2]};
         cards::writeLater(kViewStateFile, serializeXciFlowPrefs(prefs));
     } catch (...) {}
@@ -1009,12 +1018,16 @@ void XciFlowActivity::setCategory(Category cat) {
         snapSlotState(false, findMountedCartridgeIndex());
     }
 
+    m_wiiView.onCategoryChanged(activeSel(), static_cast<int>(activeList().size()));
     prefetchActiveArt();
     requestBannerForFocused();
     app().requestRedraw();
 }
 
 ArtStyle XciFlowActivity::activeArtStyle() const {
+    if (isWiiChannelMode()) {
+        return ArtStyle::WiiChannel;
+    }
     if (m_category == Category::Cartridges) {
         return m_layoutManager.activeCartridgeArtStyle();
     }
@@ -1032,9 +1045,29 @@ bool XciFlowActivity::isBoxCaseMode() const {
     return (m_category == Category::Cartridges) && (activeArtStyle() == ArtStyle::BoxCase);
 }
 
+bool XciFlowActivity::isWiiChannelMode() const {
+    return m_layoutManager.activeCartridgeArtStyle() == ArtStyle::WiiChannel;
+}
+
+float XciFlowActivity::currentWiiMix() const {
+    const ArtStyle st = (m_category == Category::Cartridges) ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    return std::clamp(m_layoutManager.evaluateVisualStyle(st).wiiChannelMix, 0.f, 1.f);
+}
+
 void XciFlowActivity::prefetchActiveArt() {
     const auto& list = activeList();
     if (list.empty()) return;
+    if (isWiiChannelMode() || currentWiiMix() > 0.01f) {
+        const int perPage = m_wiiView.channelsPerPage();
+        const int page = m_wiiView.pageForIndex(activeSel());
+        const int start = page * perPage;
+        // Prefetch entire current page + peek next page for instant 60 FPS page flips
+        m_artCache.prefetchRange(list, start, perPage, activeSel(), ArtStyle::WiiChannel);
+        if (start + perPage < static_cast<int>(list.size())) {
+            m_artCache.prefetchRange(list, start + perPage, perPage, start + perPage, ArtStyle::WiiChannel);
+        }
+        return;
+    }
     const ArtStyle primary = activeArtStyle();
     m_artCache.prefetch(list, activeSel(), primary);
     // In Box Flow mode, also keep the underlying cartridge texture ready for open-box insertion
@@ -1073,7 +1106,8 @@ void XciFlowActivity::requestBannerForFocused() {
     const ArtStyle style = activeArtStyle();
     const LayoutVisualStyle activeVis = m_layoutManager.activeLayout().visualStyle(style);
     const LayoutVisualStyle blendVis = m_layoutManager.evaluateVisualStyle(style);
-    if (activeVis.bannerOpacity <= 0.01f && blendVis.bannerOpacity <= 0.01f) return;
+    const bool wantWiiBanner = isWiiChannelMode() && m_wiiView.isChannelOpen();
+    if (activeVis.bannerOpacity <= 0.01f && blendVis.bannerOpacity <= 0.01f && !wantWiiBanner) return;
 
     if (const cards::Game* cur = focusedItem()) {
         m_bannerCache.requestForGame(*cur, m_sysStatus.wifiConnected);
@@ -1082,8 +1116,14 @@ void XciFlowActivity::requestBannerForFocused() {
 
 void XciFlowActivity::cycleCartridgeLayout() {
     if (isBusy() || m_layoutManager.count() <= 1) return;
+    if (m_wiiView.isChannelOpen()) {
+        m_wiiView.forceCloseChannel();
+    }
     if (!m_layoutManager.cycleNext(/*animate=*/true)) return;
     m_audio.play("tab_transition");
+    if (isWiiChannelMode()) {
+        m_wiiView.syncSelection(activeSel(), static_cast<int>(activeList().size()), false);
+    }
     prefetchActiveArt();
     requestBannerForFocused();
     if (isBoxCaseMode() && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
@@ -1092,6 +1132,96 @@ void XciFlowActivity::cycleCartridgeLayout() {
     saveViewState();
     showToast(std::string("Vista: ") + m_layoutManager.activeDisplayName(), false, 1.8f);
     app().requestRedraw();
+}
+
+int XciFlowActivity::countPendingWiiNotifications() const {
+    int count = 0;
+    for (const auto& list : m_lists) {
+        for (const auto& g : list) {
+            if (g.xciHasAvailableUpdate && !g.xciLatestVersion.empty()) ++count;
+        }
+    }
+    return count;
+}
+
+void XciFlowActivity::moveWiiGridSelection(int dCol, int dRow) {
+    const auto& list = activeList();
+    const int n = static_cast<int>(list.size());
+    if (n <= 1) return;
+
+    const int cols = m_wiiView.gridCols();
+    const int rows = m_wiiView.gridRows();
+    const int perPage = std::max(1, cols * rows);
+    const int cur = std::clamp(activeSel(), 0, n - 1);
+    const int page = cur / perPage;
+    const int slot = cur % perPage;
+    const int col = slot % cols;
+    const int row = slot / cols;
+    const int pages = m_wiiView.totalPages(n);
+
+    int next = cur;
+    if (dCol < 0) {
+        if (col > 0) {
+            next = cur - 1;
+        } else if (page > 0) {
+            const int prevBase = (page - 1) * perPage;
+            next = std::min(n - 1, prevBase + row * cols + (cols - 1));
+        }
+    } else if (dCol > 0) {
+        if (col + 1 < cols && cur + 1 < n) {
+            next = cur + 1;
+        } else if (page + 1 < pages) {
+            const int nextBase = (page + 1) * perPage;
+            next = std::min(n - 1, nextBase + row * cols);
+        }
+    } else if (dRow < 0) {
+        if (row > 0) {
+            next = cur - cols;
+        }
+    } else if (dRow > 0) {
+        if (row + 1 < rows) {
+            if (cur + cols < n) {
+                next = cur + cols;
+            } else if (cur < std::min(n - 1, (page + 1) * perPage - 1)) {
+                next = std::min(n - 1, (page + 1) * perPage - 1);
+            }
+        }
+    }
+
+    if (next != cur) {
+        selectIndex(next, true);
+        m_wiiView.syncSelection(activeSel(), n, true);
+    }
+}
+
+void XciFlowActivity::flipWiiPage(int deltaPage) {
+    const auto& list = activeList();
+    const int n = static_cast<int>(list.size());
+    if (n <= 0 || deltaPage == 0) return;
+
+    const int perPage = std::max(1, m_wiiView.channelsPerPage());
+    const int pages = m_wiiView.totalPages(n);
+    const int curPage = m_wiiView.currentPage();
+    const int targetPage = std::clamp(curPage + deltaPage, 0, pages - 1);
+    if (targetPage == curPage) return;
+
+    const int curSlot = std::clamp(activeSel(), 0, n - 1) % perPage;
+    const int nextIdx = std::min(n - 1, targetPage * perPage + curSlot);
+    selectIndex(nextIdx, true);
+    m_wiiView.syncSelection(activeSel(), n, true);
+}
+
+void XciFlowActivity::stepFullScreenChannel(int delta) {
+    const auto& list = activeList();
+    const int n = static_cast<int>(list.size());
+    if (n <= 1 || delta == 0) return;
+    const int cur = std::clamp(activeSel(), 0, n - 1);
+    const int next = (cur + delta + n) % n;
+    if (next == cur) return;
+    m_wiiView.notifyChannelStepped(delta);
+    selectIndex(next, true);
+    m_wiiView.syncSelection(activeSel(), n, false);
+    requestBannerForFocused();
 }
 
 void XciFlowActivity::setCartridgeSoundsEnabled(bool enabled) {
@@ -2164,8 +2294,15 @@ void XciFlowActivity::handleHomeButton() {
         m_state = FlowState::Launching;
         m_nextendoStop.store(true, std::memory_order_relaxed);
         m_launcher.resumeApplication();
+        return;
     }
 #endif
+    if (isWiiChannelMode() && m_wiiView.isChannelOpen() && !isBusy()) {
+        m_wiiView.closeChannel(activeSel());
+        m_audio.play("hide_modal");
+        app().requestRedraw();
+        return;
+    }
 }
 
 void XciFlowActivity::pumpDaemon() {
@@ -2385,6 +2522,7 @@ void XciFlowActivity::onUpdate(float dt) {
         if (m_xciScanWasForced) {
             m_artCache.invalidateStyle(ArtStyle::Cartridge);
             m_artCache.invalidateStyle(ArtStyle::BoxCase);
+            m_artCache.invalidateStyle(ArtStyle::WiiChannel);
         } else {
             // Keep covers already loaded from control_cache; only re-bake placeholders!
             m_artCache.invalidateFallbackCartridges();
@@ -2417,7 +2555,7 @@ void XciFlowActivity::onUpdate(float dt) {
         }
         rebuildFilteredInstalled();
         if (m_category != Category::Cartridges) {
-            m_artCache.prefetch(activeList(), activeSel(), ArtStyle::SquareIcon);
+            prefetchActiveArt();
             requestBannerForFocused();
         }
         app().requestRedraw();
@@ -2703,6 +2841,11 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_layoutManager.update(clampedDt)) {
         app().requestRedraw();
     }
+    if (isWiiChannelMode() || currentWiiMix() > 0.005f) {
+        if (m_wiiView.update(clampedDt, m_category, activeSel(), static_cast<int>(activeList().size()))) {
+            app().requestRedraw();
+        }
+    }
     if (m_bannerCache.update(clampedDt)) {
         app().requestRedraw();
     }
@@ -2713,8 +2856,9 @@ void XciFlowActivity::onUpdate(float dt) {
         if (std::abs(targetScroll - activeScroll()) < 0.001f) activeScroll() = targetScroll;
     }
 
-    // 4. Upload up to 2 decoded cartridge textures + 1 banner texture per frame on GPU thread
-    if (m_artCache.pumpUploads(app().gpu(), app().renderer(), m_time, 2)) {
+    // 4. Upload up to 2 decoded cartridge textures (or 4 compact Wii thumbnails) + 1 banner per frame
+    const int uploadBudget = isWiiChannelMode() ? 4 : 2;
+    if (m_artCache.pumpUploads(app().gpu(), app().renderer(), m_time, uploadBudget)) {
         app().requestRedraw();
     }
     if (m_bannerCache.pumpUploads(app().gpu(), app().renderer(), m_time)) {
@@ -2772,6 +2916,11 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     if (isBusy()) {
+        return;
+    }
+
+    if (isWiiChannelMode()) {
+        updateWiiChannelInput(clampedDt);
         return;
     }
 
@@ -3008,6 +3157,377 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 }
 
+void XciFlowActivity::updateWiiChannelInput(float dt) {
+    auto& in = app().input();
+    using B = nxui::Button;
+    const auto& list = activeList();
+    const int n = static_cast<int>(list.size());
+
+    // Preserve R hold vs R tap (critical for Atmosphere R+A Title Override -> hbmenu)
+    if (in.isDown(B::R)) {
+        m_rDown = true;
+        m_rConsumed = false;
+        m_rPressedAt = m_time;
+    }
+
+    if (in.isDown(B::A) && in.isHeld(B::R)) {
+        m_rConsumed = true;
+        if (m_category == Category::InstalledApps) {
+            if (const cards::Game* g = focusedItem()) {
+                launchInstalledApp(*g, /*titleOverride=*/true);
+            }
+            return;
+        }
+    }
+
+    // =========================================================================
+    // A. Full-Screen Channel Preview Mode (Opened by pressing A on a grid tile)
+    // =========================================================================
+    if (m_wiiView.isChannelOpen()) {
+        if (in.isDown(B::B)) {
+            if (m_rDown) m_rConsumed = true;
+            m_wiiView.closeChannel(activeSel());
+            m_audio.play("hide_modal");
+            app().requestRedraw();
+            return;
+        }
+        if (in.isDown(B::Plus)) {
+            if (m_rDown) m_rConsumed = true;
+            openQuickMenu();
+            return;
+        }
+        if (!m_wiiView.isChannelInteractive()) {
+            return;
+        }
+
+        // Lateral (< / >) switching between channels without leaving full-screen
+        int step = 0;
+        const bool leftDown  = in.isDown(B::DLeft)  || in.isDown(B::LStickL) || in.isDown(B::ZL);
+        const bool rightDown = in.isDown(B::DRight) || in.isDown(B::LStickR) || in.isDown(B::ZR);
+        const bool leftHeld  = in.isHeld(B::DLeft)  || in.isHeld(B::LStickL);
+        const bool rightHeld = in.isHeld(B::DRight) || in.isHeld(B::LStickR);
+
+        if (leftDown) {
+            step = -1;
+            m_repeatDir = -1;
+            m_repeatTimer = 0.28f;
+        } else if (rightDown) {
+            step = +1;
+            m_repeatDir = +1;
+            m_repeatTimer = 0.28f;
+        } else if ((m_repeatDir < 0 && leftHeld) || (m_repeatDir > 0 && rightHeld)) {
+            m_repeatTimer -= dt;
+            if (m_repeatTimer <= 0.f) {
+                step = m_repeatDir;
+                m_repeatTimer = 0.12f;
+            }
+        } else {
+            m_repeatDir = 0;
+        }
+
+        if (in.isDown(B::L)) {
+            m_rConsumed = true;
+            step = -1;
+        }
+        if (in.isUp(B::R)) {
+            const float heldDuration = m_time - m_rPressedAt;
+            const bool cleanTap = m_rDown && !m_rConsumed && (heldDuration < 0.40f);
+            m_rDown = false;
+            m_rConsumed = false;
+            if (cleanTap) step = +1;
+        }
+
+        if (step != 0 && n > 1) {
+            if (m_rDown) m_rConsumed = true;
+            stepFullScreenChannel(step);
+            return;
+        }
+
+        if (in.isDown(B::A) && m_actionCooldown <= 0.f) {
+            if (m_rDown) m_rConsumed = true;
+            activateFocusedItem(/*titleOverride=*/false);
+            return;
+        }
+
+        const int mountedIdx = findMountedCartridgeIndex();
+        const int runningInstalledIdx = (m_category == Category::InstalledApps) ? findRunningInstalledIndex() : -1;
+        const bool focusedIsMounted = (m_category == Category::Cartridges && mountedIdx >= 0 && mountedIdx == activeSel());
+        const bool focusedIsRunning = (m_category == Category::InstalledApps && runningInstalledIdx >= 0 && runningInstalledIdx == activeSel());
+        const bool hasSecondary = focusedIsMounted || focusedIsRunning;
+
+        if (in.isDown(B::Y) && m_actionCooldown <= 0.f) {
+            if (m_rDown) m_rConsumed = true;
+            if (focusedIsMounted) {
+                beginEject();
+            } else if (focusedIsRunning) {
+                if (const cards::Game* g = focusedItem()) {
+                    openConfirmCloseOnly(g->id, g->name);
+                }
+            }
+            return;
+        }
+
+        // Touch controls inside full-screen channel
+        if (in.touchUp()) {
+            const auto hit = m_wiiView.hitTestChannel(in.touchX(), in.touchY(), hasSecondary, n);
+            switch (hit) {
+                case WiiChannelView::ChannelHitKind::Back:
+                    m_wiiView.closeChannel(activeSel());
+                    m_audio.play("hide_modal");
+                    app().requestRedraw();
+                    return;
+                case WiiChannelView::ChannelHitKind::Primary:
+                    if (m_actionCooldown <= 0.f) {
+                        activateFocusedItem(in.isHeld(B::R));
+                    }
+                    return;
+                case WiiChannelView::ChannelHitKind::Secondary:
+                    if (focusedIsMounted) {
+                        beginEject();
+                    } else if (focusedIsRunning) {
+                        if (const cards::Game* g = focusedItem()) {
+                            openConfirmCloseOnly(g->id, g->name);
+                        }
+                    }
+                    return;
+                case WiiChannelView::ChannelHitKind::PrevChannel:
+                    stepFullScreenChannel(-1);
+                    return;
+                case WiiChannelView::ChannelHitKind::NextChannel:
+                    stepFullScreenChannel(+1);
+                    return;
+                default:
+                    break;
+            }
+        }
+        return;
+    }
+
+    // =========================================================================
+    // B. Wii 4x3 Channel Grid Menu Mode
+    // =========================================================================
+    if (in.isDown(B::L)) {
+        m_rConsumed = true;
+        switchCategory(-1);
+        return;
+    }
+
+    if (in.isUp(B::R)) {
+        const float heldDuration = m_time - m_rPressedAt;
+        const bool cleanTap = m_rDown && !m_rConsumed && (heldDuration < 0.40f);
+        m_rDown = false;
+        m_rConsumed = false;
+        if (cleanTap) {
+            switchCategory(+1);
+            return;
+        }
+    }
+
+    if (in.isDown(B::ZL)) {
+        if (m_rDown) m_rConsumed = true;
+        flipWiiPage(-1);
+        return;
+    }
+    if (in.isDown(B::ZR)) {
+        if (m_rDown) m_rConsumed = true;
+        flipWiiPage(+1);
+        return;
+    }
+
+    // 2D grid navigation (Left/Right + Up/Down with smooth key repeat)
+    int moveX = 0;
+    const bool leftDown  = in.isDown(B::DLeft)  || in.isDown(B::LStickL);
+    const bool rightDown = in.isDown(B::DRight) || in.isDown(B::LStickR);
+    const bool leftHeld  = in.isHeld(B::DLeft)  || in.isHeld(B::LStickL);
+    const bool rightHeld = in.isHeld(B::DRight) || in.isHeld(B::LStickR);
+
+    if (leftDown) {
+        moveX = -1;
+        m_repeatDir = -1;
+        m_repeatTimer = 0.26f;
+    } else if (rightDown) {
+        moveX = +1;
+        m_repeatDir = +1;
+        m_repeatTimer = 0.26f;
+    } else if ((m_repeatDir < 0 && leftHeld) || (m_repeatDir > 0 && rightHeld)) {
+        m_repeatTimer -= dt;
+        if (m_repeatTimer <= 0.f) {
+            moveX = m_repeatDir;
+            m_repeatTimer = 0.105f;
+        }
+    } else {
+        m_repeatDir = 0;
+    }
+
+    int moveY = 0;
+    const bool upDown   = in.isDown(B::DUp)   || in.isDown(B::LStickU);
+    const bool downDown = in.isDown(B::DDown) || in.isDown(B::LStickD);
+    const bool upHeld   = in.isHeld(B::DUp)   || in.isHeld(B::LStickU);
+    const bool downHeld = in.isHeld(B::DDown) || in.isHeld(B::LStickD);
+
+    if (upDown) {
+        moveY = -1;
+        m_repeatDirY = -1;
+        m_repeatTimerY = 0.26f;
+    } else if (downDown) {
+        moveY = +1;
+        m_repeatDirY = +1;
+        m_repeatTimerY = 0.26f;
+    } else if ((m_repeatDirY < 0 && upHeld) || (m_repeatDirY > 0 && downHeld)) {
+        m_repeatTimerY -= dt;
+        if (m_repeatTimerY <= 0.f) {
+            moveY = m_repeatDirY;
+            m_repeatTimerY = 0.12f;
+        }
+    } else {
+        m_repeatDirY = 0;
+    }
+
+    if (moveX != 0) {
+        if (m_rDown) m_rConsumed = true;
+        moveWiiGridSelection(moveX, 0);
+    } else if (moveY != 0) {
+        if (m_rDown) m_rConsumed = true;
+        moveWiiGridSelection(0, moveY);
+    }
+
+    // Pressing (A) opens the Full-Screen Channel Preview with Wii Zoom-In animation
+    if (in.isDown(B::A) && m_actionCooldown <= 0.f && n > 0) {
+        if (m_rDown) m_rConsumed = true;
+        m_wiiView.openChannel(activeSel());
+        m_audio.play("open_modal");
+        requestBannerForFocused();
+        app().requestRedraw();
+        return;
+    }
+
+    if (in.isDown(B::B) && m_actionCooldown <= 0.f) {
+        if (m_rDown) m_rConsumed = true;
+        if (m_category == Category::Cartridges && hasMountedCartridge()) {
+            beginEject();
+        } else if (m_category == Category::InstalledApps) {
+            if (const cards::Game* g = focusedItem(); g && isTitleRunning(g->id)) {
+                openConfirmCloseOnly(g->id, g->name);
+            }
+        }
+        return;
+    }
+
+    if (in.isDown(B::X)) {
+        if (m_rDown) m_rConsumed = true;
+        cycleCartridgeLayout();
+        return;
+    }
+
+    if (in.isDown(B::Minus)) {
+        if (m_rDown) m_rConsumed = true;
+        const int nextZoom = (m_wiiView.zoomLevel() + 1) % 3;
+        m_wiiView.setZoomLevel(nextZoom);
+        m_wiiView.syncSelection(activeSel(), n, false);
+        prefetchActiveArt();
+        saveViewState();
+        m_audio.play("navigation");
+        char zbuf[32]{};
+        std::snprintf(zbuf, sizeof(zbuf), "Cuadrícula: %dx%d", m_wiiView.gridCols(), m_wiiView.gridRows());
+        showToast(zbuf, false, 1.5f);
+        app().requestRedraw();
+        return;
+    }
+
+    if (in.isDown(B::Y)) {
+        if (m_rDown) m_rConsumed = true;
+        if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
+            m_nextendoNextPollAt = m_time + 0.1f;
+        }
+        if (m_category == Category::Cartridges) {
+            startXciScan(true);
+            showToast("Re-escaneando cartuchos XCI...");
+        } else {
+            startInstalledRefresh();
+            showToast("Actualizando aplicaciones...");
+        }
+        return;
+    }
+
+    if (in.isDown(B::Plus)) {
+        if (m_rDown) m_rConsumed = true;
+        openQuickMenu();
+        return;
+    }
+
+    // Touch controls & horizontal swipe page-turn on the Wii Channel Grid
+    if (in.touchDown()) {
+        m_wiiTouchSwiped = false;
+    }
+    if (in.isTouching() && !m_wiiTouchSwiped && n > 0) {
+        const float dx = in.touchX() - in.touchStartX();
+        const float startY = in.touchStartY();
+        if (startY > 84.f && startY < 584.f && std::abs(dx) > 72.f) {
+            m_wiiTouchSwiped = true;
+            flipWiiPage(dx < 0.f ? +1 : -1);
+            return;
+        }
+    }
+    if (in.touchUp()) {
+        if (m_wiiTouchSwiped) {
+            m_wiiTouchSwiped = false;
+            return;
+        }
+        const auto hit = m_wiiView.hitTestGrid(in.touchX(), in.touchY(), n);
+        switch (hit.kind) {
+            case WiiChannelView::GridHitKind::Tab:
+                if (hit.index >= 0) setCategory(static_cast<Category>(hit.index));
+                return;
+            case WiiChannelView::GridHitKind::Settings:
+            case WiiChannelView::GridHitKind::Mail:
+                openQuickMenu();
+                return;
+            case WiiChannelView::GridHitKind::ModeSwitch:
+                cycleCartridgeLayout();
+                return;
+            case WiiChannelView::GridHitKind::ZoomOut:
+                if (m_wiiView.stepZoom(-1)) {
+                    m_wiiView.syncSelection(activeSel(), n, false);
+                    prefetchActiveArt();
+                    saveViewState();
+                    m_audio.play("navigation");
+                    app().requestRedraw();
+                }
+                return;
+            case WiiChannelView::GridHitKind::ZoomIn:
+                if (m_wiiView.stepZoom(+1)) {
+                    m_wiiView.syncSelection(activeSel(), n, false);
+                    prefetchActiveArt();
+                    saveViewState();
+                    m_audio.play("navigation");
+                    app().requestRedraw();
+                }
+                return;
+            case WiiChannelView::GridHitKind::PagePrev:
+                flipWiiPage(-1);
+                return;
+            case WiiChannelView::GridHitKind::PageNext:
+                flipWiiPage(+1);
+                return;
+            case WiiChannelView::GridHitKind::Channel:
+                if (hit.index >= 0 && hit.index < n) {
+                    if (hit.index != activeSel()) {
+                        selectIndex(hit.index, true);
+                        m_wiiView.syncSelection(activeSel(), n, true);
+                    } else if (m_actionCooldown <= 0.f) {
+                        m_wiiView.openChannel(activeSel());
+                        m_audio.play("open_modal");
+                        requestBannerForFocused();
+                        app().requestRedraw();
+                    }
+                }
+                return;
+            default:
+                break;
+        }
+    }
+}
+
 void XciFlowActivity::drawBackground(nxui::Renderer& r) {
     // Solid pure black background (#000000)
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
@@ -3112,8 +3632,9 @@ void XciFlowActivity::drawToast(nxui::Renderer& r) {
     const ArtStyle style = (m_category == Category::Cartridges)
         ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
     const float heroT = std::clamp(m_layoutManager.evaluateVisualStyle(style).heroAlignT, 0.f, 1.f);
-    // Avoid overlapping the bottom cartridge strip when banner hero layout is active
-    const float toastY = (heroT > 0.35f) ? 104.f : 668.f;
+    const float wiiMix = currentWiiMix();
+    // Avoid overlapping bottom cartridge strip or Wii curved bottom tray
+    const float toastY = (heroT > 0.35f || wiiMix > 0.35f) ? 94.f : 668.f;
     const nxui::Rect box{(1280.f - w) * 0.5f, toastY, w, h};
     const nxui::Color bg = m_toastError
         ? nxui::Color(0.32f, 0.08f, 0.10f, 0.94f * a)
@@ -3316,144 +3837,185 @@ void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
 void XciFlowActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
-    drawBackground(r);
-
     const auto& list = activeList();
     const int mountedIdx = findMountedCartridgeIndex();
     const int runningInstalledIdx = (m_category == Category::InstalledApps) ? findRunningInstalledIndex() : -1;
     const ArtStyle activeStyle = activeArtStyle();
     const ArtStyle drawStyle = renderArtStyle();
     const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(activeStyle);
+    const float wiiMix = std::clamp(vis.wiiChannelMix, 0.f, 1.f);
 
-    TopCategoryBar::DrawParams hdr{};
-    hdr.active = m_category;
-    hdr.totalCount = static_cast<int>(list.size());
-    hdr.currentIndex = list.empty()
-        ? 0
-        : (std::clamp(activeSel(), 0, hdr.totalCount - 1) + 1);
-    hdr.storage = m_storageSummary;
-    hdr.clock = m_clock;
-    hdr.sysStatus = m_sysStatus;
-    hdr.nowSec = m_time;
-    hdr.alpha = m_introAlpha;
-    hdr.heroAlignT = list.empty() ? 0.f : vis.heroAlignT;
-    hdr.settingsPressed = m_touchOnSettingsBtn;
-    hdr.actionPressed = m_touchOnActionBtn;
+    // 1. Dark Carousel Modes (CoverFlow / BoxFlow / BottomRow) — smoothly fades out when transitioning to Wii Channels
+    if (wiiMix < 0.995f) {
+        const float darkAlpha = (wiiMix <= 0.005f)
+            ? m_introAlpha
+            : (m_introAlpha * std::clamp(1.f - wiiMix * 1.15f, 0.f, 1.f));
 
-    if (const cards::Game* cur = focusedItem()) {
-        hdr.focused.title = cur->name;
-        if (m_category == Category::Cartridges) {
-            const bool isCurMounted = (mountedIdx >= 0 && mountedIdx == activeSel());
-            hdr.focused.versionTag = normalizeVersionTag(cur->version.empty() ? "v1.0.0" : cur->version);
-            hdr.focused.latestVersionTag = cur->xciLatestVersion;
-            hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
-            hdr.focused.hasDlc = cur->xciHasDlc;
-            hdr.focused.useUpdatePrefix = true;
-            hdr.focused.sizeBytes = cur->xciSizeBytes;
-            hdr.focused.isMounted = isCurMounted;
-            // Real metadata subtitle (publisher + storage medium)
-            std::string mediaTag = cur->xciIsUsb
-                ? (cur->xciUsbLabel.empty() ? std::string("USB") : ("USB: " + cur->xciUsbLabel))
-                : std::string("microSD");
-            hdr.focused.subtitle = !cur->author.empty()
-                ? (cur->author + "  •  " + mediaTag)
-                : mediaTag;
-            if (isCurMounted) {
-                hdr.focused.actionLabel = "Iniciar";
-            } else if (hasMountedCartridge()) {
-                hdr.focused.actionLabel = "Cambiar cartucho";
+        drawBackground(r);
+
+        TopCategoryBar::DrawParams hdr{};
+        hdr.active = m_category;
+        hdr.totalCount = static_cast<int>(list.size());
+        hdr.currentIndex = list.empty()
+            ? 0
+            : (std::clamp(activeSel(), 0, hdr.totalCount - 1) + 1);
+        hdr.storage = m_storageSummary;
+        hdr.clock = m_clock;
+        hdr.sysStatus = m_sysStatus;
+        hdr.nowSec = m_time;
+        hdr.alpha = darkAlpha;
+        hdr.heroAlignT = list.empty() ? 0.f : vis.heroAlignT;
+        hdr.settingsPressed = m_touchOnSettingsBtn;
+        hdr.actionPressed = m_touchOnActionBtn;
+
+        if (const cards::Game* cur = focusedItem()) {
+            hdr.focused.title = cur->name;
+            if (m_category == Category::Cartridges) {
+                const bool isCurMounted = (mountedIdx >= 0 && mountedIdx == activeSel());
+                hdr.focused.versionTag = normalizeVersionTag(cur->version.empty() ? "v1.0.0" : cur->version);
+                hdr.focused.latestVersionTag = cur->xciLatestVersion;
+                hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
+                hdr.focused.hasDlc = cur->xciHasDlc;
+                hdr.focused.useUpdatePrefix = true;
+                hdr.focused.sizeBytes = cur->xciSizeBytes;
+                hdr.focused.isMounted = isCurMounted;
+                std::string mediaTag = cur->xciIsUsb
+                    ? (cur->xciUsbLabel.empty() ? std::string("USB") : ("USB: " + cur->xciUsbLabel))
+                    : std::string("microSD");
+                hdr.focused.subtitle = !cur->author.empty()
+                    ? (cur->author + "  •  " + mediaTag)
+                    : mediaTag;
+                if (isCurMounted) {
+                    hdr.focused.actionLabel = "Iniciar";
+                } else if (hasMountedCartridge()) {
+                    hdr.focused.actionLabel = "Cambiar cartucho";
+                } else {
+                    hdr.focused.actionLabel = "Insertar cartucho";
+                }
+            } else if (m_category == Category::InstalledApps) {
+                const bool isCurRunning = (runningInstalledIdx >= 0 && runningInstalledIdx == activeSel());
+                hdr.focused.versionTag = normalizeVersionTag(cur->version);
+                hdr.focused.latestVersionTag = cur->xciLatestVersion;
+                hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
+                hdr.focused.useUpdatePrefix = true;
+                hdr.focused.isRunning = isCurRunning;
+                hdr.focused.subtitle = cur->author;
+                hdr.focused.actionLabel = isCurRunning ? "Reanudar" : "Iniciar";
             } else {
-                hdr.focused.actionLabel = "Insertar cartucho";
+                hdr.focused.versionTag = normalizeVersionTag(cur->version);
+                hdr.focused.useUpdatePrefix = false;
+                hdr.focused.sizeBytes = cur->xciSizeBytes;
+                hdr.focused.subtitle = cur->author;
+                hdr.focused.actionLabel = "Abrir NRO";
             }
-        } else if (m_category == Category::InstalledApps) {
-            const bool isCurRunning = (runningInstalledIdx >= 0 && runningInstalledIdx == activeSel());
-            hdr.focused.versionTag = normalizeVersionTag(cur->version);
-            hdr.focused.latestVersionTag = cur->xciLatestVersion;
-            hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
-            hdr.focused.useUpdatePrefix = true;
-            hdr.focused.isRunning = isCurRunning;
-            hdr.focused.subtitle = cur->author;
-            hdr.focused.actionLabel = isCurRunning ? "Reanudar" : "Iniciar";
-        } else {
-            hdr.focused.versionTag = normalizeVersionTag(cur->version);
-            hdr.focused.useUpdatePrefix = false;
-            hdr.focused.sizeBytes = cur->xciSizeBytes;
-            hdr.focused.subtitle = cur->author;
-            hdr.focused.actionLabel = "Abrir NRO";
-        }
-        if (m_nextendoEnabled && !m_nextendoPlayers.empty()) {
-            const std::uint64_t nxTid = cards::nextendoTitleId(*cur);
-            int nxCount = 0;
-            if (nxTid != 0 && cards::findNextendoPlayers(m_nextendoPlayers, nxTid, nxCount)) {
-                hdr.focused.hasNextendo = true;
-                hdr.focused.nextendoPlayers = nxCount;
-            }
-        }
-    }
-
-    if (m_category == Category::Cartridges) {
-        if (m_state == FlowState::Mounting) {
-            hdr.focused.statusNote = "Montando cartucho virtual...";
-        } else if (m_state == FlowState::Ejecting) {
-            hdr.focused.statusNote = "Desmontando cartucho...";
-        }
-    }
-
-    m_topBar.draw(r, &m_tabFont, &m_titleFont, &m_subFont, hdr);
-
-    std::vector<float> enterProgress;
-    std::vector<FlowCarousel::ExitingItem> exitingItems;
-    if (m_category == Category::Cartridges) {
-        if (!m_usbEnterAnims.empty() && !list.empty()) {
-            enterProgress.assign(list.size(), 1.f);
-            for (std::size_t i = 0; i < list.size(); ++i) {
-                if (!list[i].xciIsUsb || list[i].xciPath.empty()) continue;
-                const auto it = m_usbEnterAnims.find(toLowerAscii(list[i].xciPath));
-                if (it != m_usbEnterAnims.end()) {
-                    const float p = (it->second.elapsed - it->second.delay) / std::max(0.01f, it->second.duration);
-                    enterProgress[i] = std::clamp(p, 0.f, 1.f);
+            if (m_nextendoEnabled && !m_nextendoPlayers.empty()) {
+                const std::uint64_t nxTid = cards::nextendoTitleId(*cur);
+                int nxCount = 0;
+                if (nxTid != 0 && cards::findNextendoPlayers(m_nextendoPlayers, nxTid, nxCount)) {
+                    hdr.focused.hasNextendo = true;
+                    hdr.focused.nextendoPlayers = nxCount;
                 }
             }
         }
-        if (!m_usbExitingCarts.empty()) {
-            exitingItems.reserve(m_usbExitingCarts.size());
-            for (const auto& ex : m_usbExitingCarts) {
-                const float p = (ex.elapsed - ex.delay) / std::max(0.01f, ex.duration);
-                exitingItems.push_back(FlowCarousel::ExitingItem{ex.id, ex.relD, std::clamp(p, 0.f, 1.f)});
+
+        if (m_category == Category::Cartridges) {
+            if (m_state == FlowState::Mounting) {
+                hdr.focused.statusNote = "Montando cartucho virtual...";
+            } else if (m_state == FlowState::Ejecting) {
+                hdr.focused.statusNote = "Desmontando cartucho...";
             }
+        }
+
+        if (darkAlpha > 0.01f) {
+            m_topBar.draw(r, &m_tabFont, &m_titleFont, &m_subFont, hdr);
+        }
+
+        std::vector<float> enterProgress;
+        std::vector<FlowCarousel::ExitingItem> exitingItems;
+        if (m_category == Category::Cartridges) {
+            if (!m_usbEnterAnims.empty() && !list.empty()) {
+                enterProgress.assign(list.size(), 1.f);
+                for (std::size_t i = 0; i < list.size(); ++i) {
+                    if (!list[i].xciIsUsb || list[i].xciPath.empty()) continue;
+                    const auto it = m_usbEnterAnims.find(toLowerAscii(list[i].xciPath));
+                    if (it != m_usbEnterAnims.end()) {
+                        const float p = (it->second.elapsed - it->second.delay) / std::max(0.01f, it->second.duration);
+                        enterProgress[i] = std::clamp(p, 0.f, 1.f);
+                    }
+                }
+            }
+            if (!m_usbExitingCarts.empty()) {
+                exitingItems.reserve(m_usbExitingCarts.size());
+                for (const auto& ex : m_usbExitingCarts) {
+                    const float p = (ex.elapsed - ex.delay) / std::max(0.01f, ex.duration);
+                    exitingItems.push_back(FlowCarousel::ExitingItem{ex.id, ex.relD, std::clamp(p, 0.f, 1.f)});
+                }
+            }
+        }
+
+        if (list.empty() && exitingItems.empty()) {
+            if (wiiMix < 0.35f) drawEmptyState(r);
+        } else if (darkAlpha > 0.01f) {
+            FlowCarousel::RenderParams params;
+            params.style = drawStyle;
+            params.scroll = activeScroll();
+            params.focusIndex = activeSel();
+            params.mountedIndex = (m_category == Category::Cartridges) ? mountedIdx : -1;
+            params.slotCartIndex = (m_category == Category::Cartridges) ? m_slotCartIndex : -1;
+            params.runningIndex = runningInstalledIdx;
+            params.slotVis = (m_category == Category::Cartridges) ? m_slotVis : 0.f;
+            params.slotGlow = (m_category == Category::Cartridges) ? m_slotGlow : 0.f;
+            params.slotImpactFlash = (m_category == Category::Cartridges) ? m_slotImpactFlash : 0.f;
+            params.insertDepth = (m_category == Category::Cartridges) ? m_insertPos : 0.f;
+            params.labelAlpha = (m_category == Category::Cartridges) ? m_labelAlpha : 0.f;
+            params.slotMounting = (m_state == FlowState::Mounting);
+            params.slotAccent = m_slotAccent;
+            params.nowSec = m_time;
+            params.alpha = darkAlpha;
+            params.glowTex = m_ambientGlowTex.valid() ? &m_ambientGlowTex : nullptr;
+            params.slotFont = &m_subFont;
+            params.particles = (m_category == Category::Cartridges) ? &m_slotParticles : nullptr;
+            params.enterProgress = enterProgress.empty() ? nullptr : &enterProgress;
+            params.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
+            params.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
+
+            m_carousel.draw(r, list, m_artCache, m_slotView, m_layoutManager, params);
+        }
+
+        if (wiiMix < 0.35f) {
+            drawViewModeHint(r);
         }
     }
 
-    if (list.empty() && exitingItems.empty()) {
-        drawEmptyState(r);
-    } else {
-        FlowCarousel::RenderParams params;
-        params.style = drawStyle;
-        params.scroll = activeScroll();
-        params.focusIndex = activeSel();
-        params.mountedIndex = (m_category == Category::Cartridges) ? mountedIdx : -1;
-        params.slotCartIndex = (m_category == Category::Cartridges) ? m_slotCartIndex : -1;
-        params.runningIndex = runningInstalledIdx;
-        params.slotVis = (m_category == Category::Cartridges) ? m_slotVis : 0.f;
-        params.slotGlow = (m_category == Category::Cartridges) ? m_slotGlow : 0.f;
-        params.slotImpactFlash = (m_category == Category::Cartridges) ? m_slotImpactFlash : 0.f;
-        params.insertDepth = (m_category == Category::Cartridges) ? m_insertPos : 0.f;
-        params.labelAlpha = (m_category == Category::Cartridges) ? m_labelAlpha : 0.f;
-        params.slotMounting = (m_state == FlowState::Mounting);
-        params.slotAccent = m_slotAccent;
-        params.nowSec = m_time;
-        params.alpha = m_introAlpha;
-        params.glowTex = m_ambientGlowTex.valid() ? &m_ambientGlowTex : nullptr;
-        params.slotFont = &m_subFont;
-        params.particles = (m_category == Category::Cartridges) ? &m_slotParticles : nullptr;
-        params.enterProgress = enterProgress.empty() ? nullptr : &enterProgress;
-        params.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
-        params.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
+    // 2. Wii Channels Mode ("Modo Canales" 4x3 Grid + Fullscreen Channel Preview)
+    if (wiiMix > 0.005f) {
+        WiiChannelView::DrawParams wp{};
+        wp.activeCategory = m_category;
+        wp.selectedIndex = activeSel();
+        wp.mountedIndex = (m_category == Category::Cartridges) ? mountedIdx : -1;
+        wp.runningIndex = runningInstalledIdx;
+        wp.hasMountedAny = hasMountedCartridge();
+        wp.isBusy = isBusy();
+        if (m_category == Category::Cartridges) {
+            if (m_state == FlowState::Mounting) {
+                wp.statusNote = "Montando cartucho virtual...";
+            } else if (m_state == FlowState::Ejecting) {
+                wp.statusNote = "Desmontando cartucho...";
+            }
+        }
+        wp.storage = m_storageSummary;
+        wp.clock = m_clock;
+        wp.sysStatus = m_sysStatus;
+        wp.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
+        wp.nextendoEnabled = m_nextendoEnabled;
+        wp.nowSec = m_time;
+        wp.viewMix = wiiMix;
+        wp.introAlpha = m_introAlpha;
+        wp.pendingNotifications = countPendingWiiNotifications();
 
-        m_carousel.draw(r, list, m_artCache, m_slotView, m_layoutManager, params);
+        m_wiiView.draw(r, list, m_artCache, m_bannerCache, &m_tabFont, &m_titleFont, &m_subFont, wp);
     }
 
-    drawViewModeHint(r);
     drawToast(r);
     m_jingles.drawDownloadHud(r, &m_tabFont, &m_subFont, m_time, m_introAlpha);
     const float boxHudTopY = std::max(110.f, m_jingles.hudBottomY());

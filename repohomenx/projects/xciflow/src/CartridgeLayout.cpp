@@ -71,6 +71,7 @@ LayoutVisualStyle LayoutVisualStyle::lerp(const LayoutVisualStyle& a, const Layo
     out.visibleRadius      = std::max(a.visibleRadius, b.visibleRadius);
     out.impactOriginY      = lerpScalar(a.impactOriginY, b.impactOriginY, t);
     out.impactCartWidth    = lerpScalar(a.impactCartWidth, b.impactCartWidth, t);
+    out.wiiChannelMix      = lerpScalar(a.wiiChannelMix, b.wiiChannelMix, t);
     return out;
 }
 
@@ -483,6 +484,69 @@ int BottomRowLayout::hitTestArrow(float x, float y, ArtStyle /*style*/) const {
     if (y < 508.f || y > 644.f) return 0;
     if (x <= 76.f) return -1;
     if (x >= 1204.f) return +1;
+    return 0;
+}
+
+// ===========================================================================
+// WiiChannelsLayout (Light minimalist Wii Menu 4x3 Channel Grid + Fullscreen)
+// ===========================================================================
+
+LayoutPose WiiChannelsLayout::computePose(float d, const LayoutContext& /*ctx*/, bool /*isSlotItem*/) const {
+    LayoutPose p{};
+    // Gently fold outgoing carousel items inward toward the 4x3 grid center while fading out
+    const float col = std::clamp(d, -2.5f, 2.5f);
+    p.x = col * 118.f;
+    p.y = -10.f;
+    p.z = -180.f;
+    p.rotXDeg = 0.f;
+    p.rotYDeg = 0.f;
+    p.rotZDeg = 0.f;
+    p.scale = 0.62f;
+    p.shadeL = 1.f;
+    p.shadeR = 1.f;
+    p.alpha = 0.f;
+    p.focusHighlight = 0.f;
+    p.pointerStrength = 0.f;
+    p.reflectionAlpha = 0.f;
+    p.thicknessEdge = 0.f;
+    return p;
+}
+
+void WiiChannelsLayout::applyEnterAnimation(LayoutPose& pose, float enterProgress01) const {
+    pose.alpha *= std::clamp(enterProgress01, 0.f, 1.f);
+}
+
+void WiiChannelsLayout::applyExitAnimation(LayoutPose& pose, float exitProgress01) const {
+    pose.alpha *= (1.f - std::clamp(exitProgress01, 0.f, 1.f));
+}
+
+LayoutVisualStyle WiiChannelsLayout::visualStyle(ArtStyle /*style*/) const {
+    LayoutVisualStyle s{};
+    s.bannerOpacity      = 0.f;
+    s.ambientGlowOpacity = 0.f;
+    s.heroAlignT         = 0.f;
+    s.slotStrength       = 0.f;
+    s.slotCutY           = 600.f;
+    s.slotCartWidth      = 262.f;
+    s.slotScale          = 1.f;
+    s.arrowY             = 360.f;
+    s.arrowMarginX       = 32.f;
+    s.chevronArrowMix    = 1.f;
+    s.dragPixelsPerItem  = 220.f;
+    s.visibleHalfSpan    = 4.6f;
+    s.visibleRadius      = 5;
+    s.impactOriginY      = 600.f;
+    s.impactCartWidth    = 264.f;
+    s.wiiChannelMix      = 1.f;
+    return s;
+}
+
+int WiiChannelsLayout::hitTest(float /*x*/, float /*y*/, const LayoutContext& /*ctx*/) const {
+    // Touch hit-testing in Wii Channels mode is handled directly by WiiChannelView.
+    return -1;
+}
+
+int WiiChannelsLayout::hitTestArrow(float /*x*/, float /*y*/, ArtStyle /*style*/) const {
     return 0;
 }
 
