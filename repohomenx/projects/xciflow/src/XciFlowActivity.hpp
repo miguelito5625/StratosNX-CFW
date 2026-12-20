@@ -128,6 +128,7 @@ private:
     void activateFocusedItem(bool titleOverride = false);
     ArtStyle activeArtStyle() const;
     ArtStyle renderArtStyle() const;
+    bool isBoxCaseMode() const;
     void prefetchActiveArt();
 
     // Data loading & XCI operations

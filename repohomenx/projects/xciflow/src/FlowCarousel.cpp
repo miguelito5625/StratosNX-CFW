@@ -105,6 +105,63 @@ Mat4 buildRotation(const LayoutPose& pose) {
     return rot;
 }
 
+inline float phase01(float x, float e0, float e1) {
+    return std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+}
+
+inline float easeInOutCubicLocal(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return (t < 0.5f) ? (4.f * t * t * t)
+                      : (1.f - std::pow(-2.f * t + 2.f, 3.f) * 0.5f);
+}
+
+inline float easeOutCubicLocal(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    const float inv = 1.f - t;
+    return 1.f - inv * inv * inv;
+}
+
+// Renders the perpendicular 3D side wall of a closed Nintendo Switch retail box:
+//   - Left boxes (rotYDeg > 0): official vibrant red Nintendo Switch spine on local -kBoxHalfW
+//   - Right boxes (rotYDeg < 0): frosted translucent clear-white polycarbonate edge on local +kBoxHalfW
+void drawBoxSideWall(nxui::Renderer& r,
+                     const Mat4& vp,
+                     const LayoutPose& pose,
+                     const Mat4& rotM,
+                     const nxui::Texture* spineTex,
+                     float alpha) {
+    if (pose.thicknessEdge <= 0.02f || std::abs(pose.rotYDeg) <= 2.5f) return;
+    const float halfD = kBoxDepth * 0.5f;
+    const bool showLeftSpine = (pose.rotYDeg > 0.f);
+    const float edgeX = showLeftSpine ? -kBoxHalfW : +kBoxHalfW;
+    const float sideRotY = showLeftSpine ? -90.f : +90.f;
+
+    const Mat4 boxWorld = Mat4::multiply(
+        Mat4::translate(pose.x, pose.y, pose.z),
+        Mat4::multiply(rotM, Mat4::scale(pose.scale, pose.scale, pose.scale)));
+    const Mat4 sideLocal = Mat4::multiply(
+        Mat4::translate(edgeX, 0.f, -halfD),
+        Mat4::rotateY(sideRotY));
+    const Mat4 sideMvp = Mat4::multiply(vp, Mat4::multiply(boxWorld, sideLocal));
+
+    const float sa = alpha * pose.thicknessEdge;
+    if (showLeftSpine && spineTex) {
+        const float sh = std::clamp(pose.shadeR * 0.96f, 0.38f, 1.0f);
+        const nxui::Color cBack(sh * 0.78f, sh * 0.78f, sh * 0.78f, sa);
+        const nxui::Color cFront(sh, sh, sh, sa);
+        r.drawQuad3D(spineTex, sideMvp.m, halfD, kBoxHalfH, 3.5f, cBack, cFront);
+    } else {
+        const float sh = std::clamp(pose.shadeL * 0.96f, 0.42f, 1.0f);
+        const nxui::Color cFront(0.88f * sh, 0.91f * sh, 0.96f * sh, 0.94f * sa);
+        const nxui::Color cBack(0.68f * sh, 0.72f * sh, 0.78f * sh, 0.88f * sa);
+        r.drawQuad3D(nullptr, sideMvp.m, halfD, kBoxHalfH, 4.f, cFront, cBack);
+        r.drawQuad3D(nullptr, sideMvp.m, 1.4f, kBoxHalfH * 0.94f, 0.f,
+                     nxui::Color(0.32f * sh, 0.36f * sh, 0.44f * sh, 0.55f * sa));
+        r.drawQuad3D(nullptr, sideMvp.m, halfD, kBoxHalfH, 4.f,
+                     nxui::Color(0.96f * sh, 0.98f * sh, 1.0f * sh, 0.72f * sa), 1.3f);
+    }
+}
+
 bool projectLocalPoint(const Mat4& mvp, float lx, float ly, float screenW, float screenH, nxui::Vec2& out) {
     const float cx = mvp.m[0] * lx + mvp.m[4] * ly + mvp.m[12];
     const float cy = mvp.m[1] * lx + mvp.m[5] * ly + mvp.m[13];
@@ -234,12 +291,23 @@ void FlowCarousel::draw(nxui::Renderer& r,
     const float insertedWorldY = (screenH * 0.5f - targetMidY) / projScale;
     const float descentDeltaY = insertedWorldY - kBaseY;
 
+    const bool isCartCategory = (params.style == ArtStyle::Cartridge || params.style == ArtStyle::BoxCase);
+    const LayoutManager::ArtSwapEffect artFx = layoutManager.evaluateArtSwapEffect(isCartCategory);
+    const nxui::Texture* boxSpineTex = (params.style == ArtStyle::BoxCase)
+        ? artCache.getBoxSpineTexture(r.gpu(), r)
+        : nullptr;
+
     LayoutContext layoutCtx{};
     layoutCtx.style = params.style;
     layoutCtx.scroll = params.scroll;
     layoutCtx.itemCount = n;
     layoutCtx.focusIndex = params.focusIndex;
     layoutCtx.insertDepth = params.insertDepth;
+    layoutCtx.boxOpenActive = (params.style == ArtStyle::BoxCase) &&
+                              (params.slotCartIndex >= 0 && params.slotCartIndex == params.focusIndex) &&
+                              (params.insertDepth > 0.005f) &&
+                              (slotStrength > 0.10f) &&
+                              !artFx.active;
     layoutCtx.descentDeltaY = descentDeltaY;
     layoutCtx.nowSec = params.nowSec;
     layoutCtx.screenW = screenW;
@@ -253,9 +321,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
         : ((params.style == ArtStyle::BoxCase) ? kBoxHalfH : kIconHalf);
     const float cornerRad = (params.style == ArtStyle::Cartridge)
         ? 20.f
-        : ((params.style == ArtStyle::BoxCase) ? 14.f : 24.f);
-    const bool isCartCategory = (params.style == ArtStyle::Cartridge || params.style == ArtStyle::BoxCase);
-    const LayoutManager::ArtSwapEffect artFx = layoutManager.evaluateArtSwapEffect(isCartCategory);
+        : ((params.style == ArtStyle::BoxCase) ? 13.f : 24.f);
 
     // Render any USB-disconnecting ghost cartridges/boxes sliding downward + fading out
     if (hasExiting && isCartCategory) {
@@ -280,7 +346,9 @@ void FlowCarousel::draw(nxui::Renderer& r,
                 Mat4::translate(pose.x, pose.y, pose.z),
                 Mat4::multiply(rotM, Mat4::scale(pose.scale, pose.scale, 1.f)));
 
-            if (pose.thicknessEdge > 0.02f && std::abs(pose.rotYDeg) > 3.f) {
+            if (params.style == ArtStyle::BoxCase) {
+                drawBoxSideWall(r, vp, pose, rotM, boxSpineTex, a);
+            } else if (pose.thicknessEdge > 0.02f && std::abs(pose.rotYDeg) > 3.f) {
                 const float edgeShiftX = (ex.relD < 0.f) ? -10.f : 10.f;
                 const Mat4 backModel = Mat4::multiply(
                     Mat4::translate(pose.x + edgeShiftX, pose.y, pose.z - 14.f),
@@ -360,8 +428,14 @@ void FlowCarousel::draw(nxui::Renderer& r,
         const bool isMountedCart = isCartCategory && (idx == params.mountedIndex);
         const bool isRunning = (idx == params.runningIndex);
 
-        // Pass 1 of slot: render back recessed bay & ambient floor glow behind the slot cartridge
-        if (showSlot && idx == params.slotCartIndex && !slotDrawn) {
+        // Pass 1 of slot: for CoverFlow/BottomRow draw recessed bay behind the slot cartridge.
+        // (For openBoxInsert, we draw the opened case FIRST and slot back right behind the extracted card.)
+        const bool willOpenBoxInsert = (params.style == ArtStyle::BoxCase) &&
+                                       isSlotCart &&
+                                       (params.insertDepth > 0.005f) &&
+                                       (slotStrength > 0.10f) &&
+                                       !artFx.active;
+        if (showSlot && idx == params.slotCartIndex && !slotDrawn && !willOpenBoxInsert) {
             slotView.drawBack(r, slotDraw);
         }
 
@@ -379,111 +453,177 @@ void FlowCarousel::draw(nxui::Renderer& r,
 
         const float a = pose.alpha * params.alpha;
 
-        // Special BoxFlow INSERTADO animation:
-        //   1. Center Switch case opens smoothly into left cover leaf + right translucent interior tray
-        //   2. Game cartridge extracts from the interior holder and descends into the luminous virtual slot
-        const bool openBoxInsert = (params.style == ArtStyle::BoxCase) &&
-                                   isSlotCart &&
-                                   (params.insertDepth > 0.005f) &&
-                                   (slotStrength > 0.10f) &&
-                                   !artFx.active;
-        if (openBoxInsert) {
-            auto smoothRangeLocal = [](float e0, float e1, float x) {
-                const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
-                return t * t * (3.f - 2.f * t);
-            };
+        // Cinematic 3-stage BoxFlow INSERTADO choreography:
+        //   Stage 1 (0.00..0.36): Center retail Switch case hinges smoothly open like a book
+        //                         (left cover leaf + frosted polycarbonate hinge + right translucent interior)
+        //                         while neighboring boxes slide outward gracefully.
+        //   Stage 2 (0.30..0.70): The cartridge unclips forward out of the right interior tray and
+        //                         glides in a natural 3D arc to center while scaling up above the slot.
+        //   Stage 3 (0.66..1.00): The cartridge descends smoothly and deliberately into the luminous
+        //                         virtual slot with cushioned seating & scissor clipping at cutY.
+        if (willOpenBoxInsert) {
             const float openT = std::clamp(params.insertDepth, 0.f, 1.f);
-            const float openPhase = smoothRangeLocal(0.0f, 0.46f, openT);
-            const float extractPhase = smoothRangeLocal(0.24f, 1.0f, openT);
-            const float midPhase = smoothRangeLocal(0.0f, 0.46f, extractPhase);
-            const float seatPhase = smoothRangeLocal(0.42f, 1.0f, extractPhase);
+            const float openPhase   = easeInOutCubicLocal(phase01(openT, 0.00f, 0.36f));
+            const float unclipPhase = easeOutCubicLocal(phase01(openT, 0.30f, 0.45f));
+            const float glidePhase  = easeInOutCubicLocal(phase01(openT, 0.34f, 0.70f));
+            const float seatMain    = easeInOutCubicLocal(phase01(openT, 0.66f, 0.95f));
+            const float settleT     = phase01(openT, 0.92f, 1.00f);
+            const float settleDip   = (openT > 0.92f) ? (-2.8f * std::sin(kPi * settleT)) : 0.f;
 
             const cards::Game& item = items[static_cast<std::size_t>(idx)];
             float boxTexFade = 0.f;
             const nxui::Texture* boxTex = artCache.find(item.id, ArtStyle::BoxCase, params.nowSec, boxTexFade);
             const nxui::Texture* interiorTex = artCache.getBoxInteriorTexture(r.gpu(), r);
 
-            const float boxScale = pose.scale * (1.0f - 0.18f * openPhase);
-            const float boxY = pose.y + 48.f * openPhase;
-            const float boxZ = pose.z - 68.f * openPhase;
-            const float leafOffsetX = kBoxHalfW * boxScale * 0.96f * openPhase;
+            const float boxScale = pose.scale * (1.0f - 0.06f * openPhase);
+            const float boxY = pose.y + 18.f * openPhase;
+            const float boxZ = pose.z - 46.f * openPhase;
+            const float openAngleDeg = 17.5f * openPhase;
+            const float openRad = openAngleDeg * kPi / 180.f;
+            const float hingeHalfW = 7.5f * boxScale;
+            const float leafCenterDist = (hingeHalfW + kBoxHalfW * boxScale * std::cos(openRad)) * openPhase;
+            const float leafForwardZ = (kBoxHalfW * boxScale * std::sin(openRad)) * openPhase;
 
-            // Central translucent spine hinge connecting the two opened case halves
-            if (openPhase > 0.06f) {
+            // 1. Central frosted clear-white polycarbonate hinge connecting both halves
+            if (openPhase > 0.05f) {
                 const Mat4 spineModel = Mat4::multiply(
-                    Mat4::translate(pose.x, boxY, boxZ - 6.f),
+                    Mat4::translate(pose.x, boxY, boxZ - 1.5f),
                     Mat4::scale(boxScale, boxScale, 1.f));
                 const Mat4 spineMvp = Mat4::multiply(vp, spineModel);
-                r.drawQuad3D(nullptr, spineMvp.m, 11.f, kBoxHalfH * 0.97f, 4.f,
-                             nxui::Color(0.14f, 0.17f, 0.23f, 0.88f * openPhase * a));
+                const float ha = openPhase * a;
+                r.drawQuad3D(nullptr, spineMvp.m, 8.0f, kBoxHalfH * 0.985f, 3.f,
+                             nxui::Color(0.82f, 0.85f, 0.90f, 0.84f * ha),
+                             nxui::Color(0.70f, 0.74f, 0.80f, 0.84f * ha));
+                r.drawQuad3D(nullptr, spineMvp.m, 1.2f, kBoxHalfH * 0.95f, 0.f,
+                             nxui::Color(0.30f, 0.34f, 0.42f, 0.50f * ha));
             }
 
-            // Right leaf: translucent interior tray with molded cartridge holder (empty once extracted)
-            const float rightX = pose.x + leafOffsetX;
-            const float rightRotY = -22.f * openPhase;
-            if (openPhase > 0.04f) {
+            // 2. Right leaf: frosted translucent polycarbonate interior with booklet clip & card holder
+            const float rightX = pose.x + leafCenterDist;
+            const float rightZ = boxZ + leafForwardZ;
+            const float rightRotY = -openAngleDeg;
+            const float rightAlpha = a * easeOutCubicLocal(phase01(openT, 0.03f, 0.24f));
+            if (rightAlpha > 0.01f) {
+                const Mat4 rightRot = Mat4::rotateY(rightRotY);
                 const Mat4 rightModel = Mat4::multiply(
-                    Mat4::translate(rightX, boxY, boxZ),
-                    Mat4::multiply(Mat4::rotateY(rightRotY), Mat4::scale(boxScale, boxScale, 1.f)));
+                    Mat4::translate(rightX, boxY, rightZ),
+                    Mat4::multiply(rightRot, Mat4::scale(boxScale, boxScale, 1.f)));
                 const Mat4 rightMvp = Mat4::multiply(vp, rightModel);
-                const float ra = a * std::clamp(openPhase * 1.45f, 0.f, 1.f);
-                if (interiorTex) {
-                    r.drawQuad3D(interiorTex, rightMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
-                                 nxui::Color(0.95f, 0.97f, 1.0f, ra),
-                                 nxui::Color(0.76f, 0.80f, 0.86f, ra));
-                } else {
-                    r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
-                                 nxui::Color(0.11f, 0.14f, 0.19f, 0.92f * ra));
+
+                // Subtle 3D frosted polycarbonate outer right edge thickness
+                if (openPhase > 0.15f) {
+                    const float halfLeafD = kBoxDepth * 0.24f;
+                    const Mat4 rEdgeWorld = Mat4::multiply(
+                        Mat4::translate(rightX, boxY, rightZ),
+                        Mat4::multiply(rightRot, Mat4::scale(boxScale, boxScale, boxScale)));
+                    const Mat4 rEdgeLocal = Mat4::multiply(
+                        Mat4::translate(+kBoxHalfW, 0.f, -halfLeafD),
+                        Mat4::rotateY(+90.f));
+                    const Mat4 rEdgeMvp = Mat4::multiply(vp, Mat4::multiply(rEdgeWorld, rEdgeLocal));
+                    r.drawQuad3D(nullptr, rEdgeMvp.m, halfLeafD, kBoxHalfH, 3.f,
+                                 nxui::Color(0.90f, 0.93f, 0.97f, 0.82f * rightAlpha),
+                                 nxui::Color(0.72f, 0.76f, 0.82f, 0.72f * rightAlpha));
                 }
-                r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
-                             slotAcc.withAlpha(0.36f * ra), 1.8f);
+
+                if (interiorTex) {
+                    r.drawQuad3D(interiorTex, rightMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
+                                 nxui::Color(0.98f, 0.99f, 1.0f, rightAlpha),
+                                 nxui::Color(0.84f, 0.87f, 0.92f, rightAlpha));
+                } else {
+                    r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
+                                 nxui::Color(0.55f, 0.58f, 0.64f, 0.75f * rightAlpha));
+                }
+                r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
+                             nxui::Color(0.95f, 0.97f, 1.0f, 0.45f * rightAlpha), 1.6f);
             }
 
-            // Left leaf: front retail box cover angled gracefully to the left
+            // 3. Left leaf: retail Switch box cover angled gently inward like an open book
             {
-                const float leftX = pose.x - leafOffsetX;
-                const float leftRotY = +22.f * openPhase;
+                const float leftX = pose.x - leafCenterDist;
+                const float leftZ = boxZ + leafForwardZ;
+                const float leftRotY = +openAngleDeg;
+                const Mat4 leftRot = Mat4::rotateY(leftRotY);
                 const Mat4 leftModel = Mat4::multiply(
-                    Mat4::translate(leftX, boxY, boxZ),
-                    Mat4::multiply(Mat4::rotateY(leftRotY), Mat4::scale(boxScale, boxScale, 1.f)));
+                    Mat4::translate(leftX, boxY, leftZ),
+                    Mat4::multiply(leftRot, Mat4::scale(boxScale, boxScale, 1.f)));
                 const Mat4 leftMvp = Mat4::multiply(vp, leftModel);
+
+                // Subtle 3D frosted polycarbonate outer left edge thickness
+                if (openPhase > 0.15f) {
+                    const float halfLeafD = kBoxDepth * 0.24f;
+                    const Mat4 lEdgeWorld = Mat4::multiply(
+                        Mat4::translate(leftX, boxY, leftZ),
+                        Mat4::multiply(leftRot, Mat4::scale(boxScale, boxScale, boxScale)));
+                    const Mat4 lEdgeLocal = Mat4::multiply(
+                        Mat4::translate(-kBoxHalfW, 0.f, -halfLeafD),
+                        Mat4::rotateY(-90.f));
+                    const Mat4 lEdgeMvp = Mat4::multiply(vp, Mat4::multiply(lEdgeWorld, lEdgeLocal));
+                    r.drawQuad3D(nullptr, lEdgeMvp.m, halfLeafD, kBoxHalfH, 3.f,
+                                 nxui::Color(0.72f, 0.76f, 0.82f, 0.76f * a),
+                                 nxui::Color(0.90f, 0.93f, 0.97f, 0.88f * a));
+                }
+
                 if (!boxTex || boxTexFade < 0.99f) {
-                    r.drawQuad3D(nullptr, leftMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
-                                 nxui::Color(0.13f, 0.15f, 0.19f, a));
+                    r.drawQuad3D(nullptr, leftMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
+                                 nxui::Color(0.72f, 0.75f, 0.80f, a));
                 }
                 if (boxTex) {
-                    r.drawQuad3D(boxTex, leftMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
-                                 nxui::Color(0.84f, 0.86f, 0.90f, a * boxTexFade),
+                    r.drawQuad3D(boxTex, leftMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
+                                 nxui::Color(0.90f, 0.92f, 0.95f, a * boxTexFade),
                                  nxui::Color(1.0f, 1.0f, 1.0f, a * boxTexFade));
                 }
-                r.drawQuad3D(nullptr, leftMvp.m, kBoxHalfW, kBoxHalfH, 14.f,
-                             slotAcc.withAlpha(0.44f * a), 2.0f);
+                r.drawQuad3D(nullptr, leftMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
+                             nxui::Color(0.95f, 0.97f, 1.0f, 0.42f * a), 1.6f);
             }
 
-            // Extracted cartridge emerging from the right interior tray and descending into the virtual slot
-            const float cartAlpha = a * smoothRangeLocal(0.06f, 0.28f, openT);
+            // 4. Pass 1 of slot: dark recessed slot mouth & ambient glow sits IN FRONT of open case bottom
+            if (showSlot && !slotDrawn) {
+                slotView.drawBack(r, slotDraw);
+            }
+
+            // 5. Game cartridge resting inside the right holder tray, unclipping forward, arcing smoothly
+            //    to center, and descending gently into the illuminated virtual slot below
+            const float cartAlpha = a * easeOutCubicLocal(phase01(openT, 0.10f, 0.26f));
             if (cartAlpha > 0.01f) {
-                const float startX = rightX + 4.f * boxScale;
-                const float startY = boxY - 14.f * boxScale;
-                const float startZ = boxZ + 8.f;
-                const float startScale = 0.36f * boxScale;
+                const float rRad = rightRotY * kPi / 180.f;
+                const float cosR = std::cos(rRad);
+                const float sinR = std::sin(rRad);
+                constexpr float kTrayLocalX = 3.5f;
+                constexpr float kTrayLocalY = -16.0f;
+                constexpr float kTrayLocalZ = 3.5f;
+                const float trayWorldX = rightX + (kTrayLocalX * cosR + kTrayLocalZ * sinR) * boxScale;
+                const float trayWorldY = boxY + kTrayLocalY * boxScale;
+                const float trayWorldZ = rightZ + (-kTrayLocalX * sinR + kTrayLocalZ * cosR) * boxScale;
+                const float trayScale = 0.39f * boxScale;
 
-                const float cartX = startX + (0.f - startX) * midPhase;
-                const float cartY = startY + ((kBaseY + 12.f) - startY) * midPhase
-                                  + (descentDeltaY - 12.f) * seatPhase;
-                const float cartZ = startZ + (0.f - startZ) * midPhase;
-                const float cartScale = startScale + (kInsertScale - startScale) * midPhase;
-                const float cartRotY = rightRotY * (1.f - midPhase);
+                const float hoverY = kBaseY + 18.f;
+                const float arcSin = std::sin(kPi * glidePhase);
 
-                const bool clipCart = showSlot && (seatPhase > 0.01f);
+                const float cartX = trayWorldX + (0.f - trayWorldX) * glidePhase;
+                const float cartY = trayWorldY + (hoverY - trayWorldY) * glidePhase
+                                  + 54.f * arcSin
+                                  + (descentDeltaY - 18.f) * seatMain
+                                  + settleDip;
+                const float cartZ = trayWorldZ + (0.f - trayWorldZ) * glidePhase
+                                  + 28.f * unclipPhase * (1.f - glidePhase)
+                                  + 72.f * arcSin;
+                const float cartScale = trayScale + (kInsertScale - trayScale) * glidePhase;
+                const float cartRotY = rightRotY * (1.f - glidePhase);
+                const float cartRotX = -8.0f * arcSin;
+                const float cartRotZ = +4.5f * arcSin;
+
+                const bool clipCart = showSlot && (seatMain > 0.005f);
                 if (clipCart) {
                     const float clipBottomY = slotLayout.cutY + (screenH - slotLayout.cutY) * (1.f - slotStrength);
                     r.pushClipRect({0.f, 0.f, screenW, clipBottomY});
                 }
 
+                Mat4 cartRot = Mat4::rotateY(cartRotY);
+                if (std::abs(cartRotX) > 0.01f) cartRot = Mat4::multiply(cartRot, Mat4::rotateX(cartRotX));
+                if (std::abs(cartRotZ) > 0.01f) cartRot = Mat4::multiply(cartRot, Mat4::rotateZ(cartRotZ));
                 const Mat4 cartModel = Mat4::multiply(
                     Mat4::translate(cartX, cartY, cartZ),
-                    Mat4::multiply(Mat4::rotateY(cartRotY), Mat4::scale(cartScale, cartScale, 1.f)));
+                    Mat4::multiply(cartRot, Mat4::scale(cartScale, cartScale, 1.f)));
                 const Mat4 cartMvp = Mat4::multiply(vp, cartModel);
 
                 float cartTexFade = 0.f;
@@ -496,15 +636,16 @@ void FlowCarousel::draw(nxui::Renderer& r,
                     r.drawQuad3D(cartTex, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
                                  nxui::Color(1.f, 1.f, 1.f, cartAlpha * cartTexFade));
                 }
+                const float rimGlow = 0.25f + 0.45f * seatMain;
                 r.drawQuad3D(nullptr, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
-                             slotAcc.withAlpha(0.68f * cartAlpha), 2.4f);
+                             slotAcc.withAlpha(rimGlow * cartAlpha), 2.2f);
 
                 if (clipCart) {
                     r.popClipRect();
                 }
             }
 
-            // Pass 2 of slot: render glowing front rim & "● INSERTADO" OVER the clipped cartridge
+            // 6. Pass 2 of slot: glowing front lip, neon U-rim & "● INSERTADO" OVER the clipped cartridge
             if (showSlot && !slotDrawn) {
                 slotView.drawFront(r, slotDraw);
                 slotDrawn = true;
@@ -556,8 +697,11 @@ void FlowCarousel::draw(nxui::Renderer& r,
             }
         }
 
-        // Subtle 3D thickness edge (recessed dark backplate slightly shifted along -Z when rotated)
-        if (pose.thicknessEdge > 0.02f && std::abs(pose.rotYDeg) > 3.f) {
+        // 3D thickness edge: true perpendicular Switch red spine / frosted plastic side wall for
+        // BoxCase, or recessed matte backplate for cartridges/icons when rotated.
+        if (params.style == ArtStyle::BoxCase) {
+            drawBoxSideWall(r, vp, pose, rotM, boxSpineTex, a);
+        } else if (pose.thicknessEdge > 0.02f && std::abs(pose.rotYDeg) > 3.f) {
             const float edgeShiftX = (d < 0.f) ? -10.f : 10.f;
             const Mat4 backModel = Mat4::multiply(
                 Mat4::translate(pose.x + edgeShiftX, pose.y, pose.z - 14.f),

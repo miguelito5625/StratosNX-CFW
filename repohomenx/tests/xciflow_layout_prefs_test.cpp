@@ -330,6 +330,51 @@ void testExtensibilityThirdLayout() {
     std::cout << "[PASS] testExtensibilityThirdLayout\n";
 }
 
+void testBoxFlowOpenNeighborSpreading() {
+    xciflow::LayoutManager mgr;
+    assert(mgr.setActiveById("boxflow", false));
+
+    xciflow::LayoutContext ctx{};
+    ctx.style = xciflow::ArtStyle::BoxCase;
+    ctx.itemCount = 20;
+    ctx.focusIndex = 9;
+    ctx.scroll = 9.f;
+    ctx.boxOpenActive = false;
+    ctx.insertDepth = 0.f;
+
+    const xciflow::LayoutPose closedLeft1  = mgr.evaluatePose(-1.f, ctx, false);
+    const xciflow::LayoutPose closedRight1 = mgr.evaluatePose(+1.f, ctx, false);
+    const xciflow::LayoutPose closedLeft4  = mgr.evaluatePose(-4.f, ctx, false);
+    assert(approx(closedLeft1.x, -closedRight1.x));
+    assert(closedLeft1.rotYDeg > 35.f);    // Left boxes show their red spine facing camera
+    assert(closedRight1.rotYDeg < -35.f);  // Right boxes show their frosted clear plastic edge
+    assert(closedLeft4.alpha > 0.9f);      // All 4 boxes on each side remain clearly visible
+
+    // When center box opens, adjacent boxes glide smoothly outward symmetrically with zero jump
+    ctx.boxOpenActive = true;
+    float prevX = closedRight1.x;
+    for (int step = 0; step <= 36; ++step) {
+        ctx.insertDepth = static_cast<float>(step) / 36.f;
+        const xciflow::LayoutPose r1 = mgr.evaluatePose(+1.f, ctx, false);
+        const xciflow::LayoutPose l1 = mgr.evaluatePose(-1.f, ctx, false);
+        assert(approx(l1.x, -r1.x, 1e-2f));
+        assert(r1.x >= prevX - 1e-3f);
+        assert(std::fabs(r1.x - prevX) < 15.f);
+        prevX = r1.x;
+    }
+
+    ctx.insertDepth = 1.f;
+    const xciflow::LayoutPose openRight1 = mgr.evaluatePose(+1.f, ctx, false);
+    assert(openRight1.x > closedRight1.x + 100.f);
+    assert(openRight1.z < closedRight1.z - 20.f);
+
+    // Closing back to insertDepth == 0 restores exact resting CoverFlow spacing
+    ctx.insertDepth = 0.f;
+    const xciflow::LayoutPose reclosedRight1 = mgr.evaluatePose(+1.f, ctx, false);
+    assert(maxPoseDiff(reclosedRight1, closedRight1) < 1e-4f);
+    std::cout << "[PASS] testBoxFlowOpenNeighborSpreading\n";
+}
+
 void testPersistentPrefsDefaultsAndRoundTrip() {
     // 1. Fresh/empty state uses defaults: coverflow layout & cartridge sounds ENABLED
     const xciflow::XciFlowPrefs emptyPrefs = xciflow::parseXciFlowPrefs("");
@@ -372,6 +417,7 @@ int main() {
     testSmoothBidirectionalTransitionsAndMidFlightInterrupt();
     testLargeLibraryNavigationAndHitTesting();
     testExtensibilityThirdLayout();
+    testBoxFlowOpenNeighborSpreading();
     testPersistentPrefsDefaultsAndRoundTrip();
     std::cout << "ALL XCIFLOW LAYOUT & PREFS TESTS PASSED!\n";
     return 0;

@@ -31,6 +31,8 @@ public:
     static constexpr int kCartH = 448;
     static constexpr int kBoxW  = 280;
     static constexpr int kBoxH  = 454;
+    static constexpr int kSpineW = 48;
+    static constexpr int kSpineH = 454;
     static constexpr int kIconSize = 256;
     static constexpr std::uint64_t kVramBudgetBytes = 56ull * 1024ull * 1024ull;
 
@@ -71,6 +73,10 @@ public:
     // Returns (lazily building & caching once on GPU thread) the translucent interior
     // tray texture of an opened Nintendo Switch game case (with empty cartridge holder).
     const nxui::Texture* getBoxInteriorTexture(nxui::GpuDevice& gpu, nxui::Renderer& ren);
+
+    // Returns (lazily building & caching once on GPU thread) the official red Nintendo Switch
+    // spine texture rendered along the left 3D thickness edge of angled retail boxes.
+    const nxui::Texture* getBoxSpineTexture(nxui::GpuDevice& gpu, nxui::Renderer& ren);
 
 private:
     struct CacheKey {
@@ -126,6 +132,7 @@ private:
     TTF_Font* m_badgeFont = nullptr;
     std::unordered_map<int, BadgeEntry> m_nextendoBadges;
     std::unique_ptr<nxui::Texture> m_boxInteriorTex;
+    std::unique_ptr<nxui::Texture> m_boxSpineTex;
 
     std::unordered_map<CacheKey, Entry, CacheKeyHash> m_entries;
     std::uint64_t m_vramUsed = 0;

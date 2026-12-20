@@ -199,15 +199,25 @@ LayoutPose BoxFlowLayout::computePose(float d, const LayoutContext& ctx, bool /*
     const float sideMix = smoothstep(0.f, 1.0f, ad);
 
     if (ctx.style == ArtStyle::BoxCase || ctx.style == ArtStyle::Cartridge) {
-        // Centered box slightly larger & elevated; side boxes angled smoothly toward center
-        constexpr float kBaseGap   = 226.f;
-        constexpr float kExtraStep = 130.f;
+        // Authentic retail Switch box CoverFlow: 4 angled cases fanning smoothly to each side
+        // with the selected center case slightly larger & forward.
+        constexpr float kBaseGap   = 218.f;
+        constexpr float kExtraStep = 122.f;
         p.x = (ad <= 1.f) ? (d * kBaseGap)
                           : (sign * (kBaseGap + (ad - 1.f) * kExtraStep));
-        p.y = layout_metrics::kBaseY + 12.f * (1.f - sideMix);
-        p.z = 22.f * (1.f - sideMix) - 185.f * sideMix - 74.f * std::max(0.f, ad - 1.f);
-        p.rotYDeg = -sign * (44.f * sideMix + 6.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
-        p.scale = 1.02f - 0.17f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
+        p.y = layout_metrics::kBaseY + 8.f * (1.f - sideMix);
+        p.z = 18.f * (1.f - sideMix) - 182.f * sideMix - 74.f * std::max(0.f, ad - 1.f);
+        p.rotYDeg = -sign * (42.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
+        p.scale = 1.02f - 0.16f * sideMix - 0.045f * std::max(0.f, ad - 1.f);
+
+        // When the focused center box opens into a double-wide case, smoothly glide neighboring
+        // boxes outward so they frame the opened case cleanly without clipping or overlap.
+        if (ctx.boxOpenActive && ctx.insertDepth > 0.0005f && ad > 0.05f) {
+            const float openSpread = smoothstep(0.0f, 0.36f, std::clamp(ctx.insertDepth, 0.f, 1.f));
+            const float neighborMask = smoothstep(0.05f, 0.85f, ad);
+            p.x += sign * (108.f * openSpread * neighborMask);
+            p.z -= 28.f * openSpread * neighborMask;
+        }
     } else {
         constexpr float kBaseGap   = 278.f;
         constexpr float kExtraStep = 162.f;
@@ -219,19 +229,19 @@ LayoutPose BoxFlowLayout::computePose(float d, const LayoutContext& ctx, bool /*
         p.scale = 1.0f - 0.14f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
     }
 
-    // Directional depth shading: side boxes gently darkened for crisp 3D depth
-    const float baseShade = std::clamp(1.0f - 0.18f * sideMix - 0.10f * std::max(0.f, ad - 1.f), 0.30f, 1.0f);
+    // Directional depth shading: side boxes gently darkened while keeping vivid artwork legible
+    const float baseShade = std::clamp(1.0f - 0.14f * sideMix - 0.08f * std::max(0.f, ad - 1.f), 0.38f, 1.0f);
     if (ad < 0.05f) {
         p.shadeL = p.shadeR = 1.0f;
     } else if (d < 0.f) {
-        p.shadeL = baseShade * 0.78f;
+        p.shadeL = baseShade * 0.84f;
         p.shadeR = baseShade * 1.00f;
     } else {
         p.shadeL = baseShade * 1.00f;
-        p.shadeR = baseShade * 0.78f;
+        p.shadeR = baseShade * 0.84f;
     }
 
-    p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.65f) * 0.65f, 0.f, 1.f);
+    p.alpha = std::clamp(1.0f - std::max(0.f, ad - 4.05f) * 0.90f, 0.f, 1.f);
     p.focusHighlight = 0.f;
     p.pointerStrength = 0.f;
     p.reflectionAlpha = 0.f;

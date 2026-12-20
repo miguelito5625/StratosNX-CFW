@@ -103,6 +103,18 @@ inline float easeInsertSettle(float t) {
     return 1.f + (s + 1.f) * u * u * u + s * u * u;
 }
 
+// Smooth sinusoidal S-curve used as the master timeline for Box Flow's multi-stage
+// open-case -> unclip -> arc -> insert choreography so each phase flows naturally.
+inline float easeInOutSine(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return 0.5f - 0.5f * std::cos(layout_metrics::kPi * t);
+}
+
+inline float smoothRange(float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
 std::string normalizeVersionTag(const std::string& raw) {
     std::size_t s = 0;
     while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
@@ -433,9 +445,11 @@ void XciFlowActivity::stepInsertTween(float dt) {
         return;
     }
     m_insertTweenT = std::min(1.f, m_insertTweenT + dt / std::max(0.05f, m_insertTweenDur));
-    const float e = (m_insertTo > m_insertFrom)
-        ? easeInsertSettle(m_insertTweenT)
-        : easeOutCubic(m_insertTweenT);
+    const float e = isBoxCaseMode()
+        ? easeInOutSine(m_insertTweenT)
+        : ((m_insertTo > m_insertFrom)
+            ? easeInsertSettle(m_insertTweenT)
+            : easeOutCubic(m_insertTweenT));
     m_insertPos = m_insertFrom + (m_insertTo - m_insertFrom) * e;
     if (m_insertTweenT >= 1.f) {
         m_insertPos = m_insertTo;
@@ -1011,6 +1025,10 @@ ArtStyle XciFlowActivity::renderArtStyle() const {
     return ArtStyle::SquareIcon;
 }
 
+bool XciFlowActivity::isBoxCaseMode() const {
+    return (m_category == Category::Cartridges) && (activeArtStyle() == ArtStyle::BoxCase);
+}
+
 void XciFlowActivity::prefetchActiveArt() {
     const auto& list = activeList();
     if (list.empty()) return;
@@ -1121,7 +1139,7 @@ void XciFlowActivity::beginMount(const cards::Game& g) {
     m_scroll[0] = static_cast<float>(targetIdx);
     snapSlotState(false, targetIdx);
     m_slotAccent = resolveSlotAccentTarget();
-    setInsertTarget(1.f, 0.42f);
+    setInsertTarget(1.f, isBoxCaseMode() ? 1.35f : 0.42f);
 
     m_state = FlowState::Mounting;
     m_mountingPath = g.xciPath;
@@ -1166,7 +1184,7 @@ void XciFlowActivity::beginEject(const std::string& thenMountPath) {
         // Swapping Cartridge A -> Cartridge B: keep focus cleanly on B while A unmounts
         m_slotCartIndex = mountedIdx;
     }
-    setInsertTarget(0.f, 0.30f);
+    setInsertTarget(0.f, isBoxCaseMode() ? 0.95f : 0.30f);
 
     m_state = FlowState::Ejecting;
     m_pendingMountPath = thenMountPath;
@@ -2426,11 +2444,21 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     if (m_state == FlowState::Mounting) {
-        m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.18f);
-        if (m_slotVis > 0.18f) {
+        const bool boxMode = isBoxCaseMode();
+        if (boxMode) {
             stepInsertTween(clampedDt);
+            const float visTarget = smoothRange(0.28f, 0.68f, m_insertPos);
+            m_slotVis += (visTarget - m_slotVis) * std::min(1.f, clampedDt * 12.f);
+            if (visTarget >= 0.995f && m_slotVis > 0.985f) m_slotVis = 1.f;
+        } else {
+            m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.18f);
+            if (m_slotVis > 0.18f) {
+                stepInsertTween(clampedDt);
+            }
         }
-        const float glowTarget = 0.22f + 0.78f * std::clamp(m_insertPos, 0.f, 1.f);
+        const float glowTarget = boxMode
+            ? (0.18f + 0.82f * smoothRange(0.56f, 0.96f, m_insertPos))
+            : (0.22f + 0.78f * std::clamp(m_insertPos, 0.f, 1.f));
         m_slotGlow += (glowTarget - m_slotGlow) * std::min(1.f, clampedDt * 12.f);
 
         if (m_mountJob.valid() &&
@@ -2445,7 +2473,7 @@ void XciFlowActivity::onUpdate(float dt) {
                 m_slotParticles.clear();
                 m_slotImpactFlash = 0.f;
                 m_insertImpactFired = false;
-                setInsertTarget(0.f, 0.28f);
+                setInsertTarget(0.f, boxMode ? 0.65f : 0.28f);
                 m_labelAlpha = 0.f;
                 showToast(m_mountResult.status.empty() ? "Error al montar el cartucho XCI"
                                                        : m_mountResult.status, true);
@@ -2454,7 +2482,8 @@ void XciFlowActivity::onUpdate(float dt) {
                 app().requestRedraw();
             } else {
                 // Fire synchronized impact flash + particle arc burst + tactile SFX at seating peak
-                if (m_insertTweenT >= 0.74f && !m_insertImpactFired) {
+                const bool impactReady = boxMode ? (m_insertPos >= 0.89f) : (m_insertTweenT >= 0.74f);
+                if (impactReady && !m_insertImpactFired) {
                     const int mountedIdx = findMountedCartridgeIndex();
                     const bool verified = (mountedIdx >= 0) || !m_xci.mountedPath().empty() || (m_xci.mountedTitleId() != 0);
                     if (verified) {
@@ -2462,7 +2491,7 @@ void XciFlowActivity::onUpdate(float dt) {
                     }
                 }
                 if (m_insertImpactFired) {
-                    m_labelAlpha = std::min(1.f, m_labelAlpha + clampedDt / 0.18f);
+                    m_labelAlpha = std::min(1.f, m_labelAlpha + clampedDt / 0.22f);
                 } else {
                     m_labelAlpha = 0.f;
                 }
@@ -2488,7 +2517,7 @@ void XciFlowActivity::onUpdate(float dt) {
                         m_slotParticles.clear();
                         m_slotImpactFlash = 0.f;
                         m_insertImpactFired = false;
-                        setInsertTarget(0.f, 0.28f);
+                        setInsertTarget(0.f, boxMode ? 0.65f : 0.28f);
                         m_labelAlpha = 0.f;
                         showToast("No se pudo confirmar el montaje del cartucho", true);
                         m_audio.play("hide_modal");
@@ -2501,11 +2530,18 @@ void XciFlowActivity::onUpdate(float dt) {
             m_labelAlpha = 0.f; // Strictly hidden until mount is confirmed
         }
     } else if (m_state == FlowState::Reverting) {
+        const bool boxMode = isBoxCaseMode();
         m_labelAlpha = 0.f;
         stepInsertTween(clampedDt);
-        m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.20f);
-        if (m_insertPos < 0.55f) {
-            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.20f);
+        if (boxMode) {
+            m_slotVis = std::min(m_slotVis, smoothRange(0.24f, 0.64f, m_insertPos));
+            m_slotGlow = std::min(m_slotGlow, smoothRange(0.32f, 0.80f, m_insertPos));
+            if (m_insertPos <= 0.002f) { m_slotVis = 0.f; m_slotGlow = 0.f; }
+        } else {
+            m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.20f);
+            if (m_insertPos < 0.55f) {
+                m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.20f);
+            }
         }
         if (m_insertTweenT >= 1.f && m_insertPos <= 0.002f && m_slotVis <= 0.002f) {
             const int mountedIdx = findMountedCartridgeIndex();
@@ -2516,11 +2552,20 @@ void XciFlowActivity::onUpdate(float dt) {
             app().requestRedraw();
         }
     } else if (m_state == FlowState::Ejecting) {
-        m_labelAlpha = std::max(0.f, m_labelAlpha - clampedDt / 0.13f);
+        const bool boxMode = isBoxCaseMode();
+        m_labelAlpha = std::max(0.f, m_labelAlpha - clampedDt / (boxMode ? 0.18f : 0.13f));
         stepInsertTween(clampedDt);
-        m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.22f);
-        if (m_insertPos < 0.45f) {
-            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.20f);
+        if (boxMode) {
+            // Keep slot visible while cartridge smoothly lifts out of it, then fade away as card returns to case
+            const float visCap = smoothRange(0.24f, 0.64f, m_insertPos);
+            m_slotVis = std::min(m_slotVis, visCap);
+            m_slotGlow = std::min(m_slotGlow, smoothRange(0.34f, 0.85f, m_insertPos));
+            if (m_insertPos <= 0.002f) { m_slotVis = 0.f; m_slotGlow = 0.f; }
+        } else {
+            m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.22f);
+            if (m_insertPos < 0.45f) {
+                m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.20f);
+            }
         }
         if (m_ejectJob.valid() &&
             m_ejectJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -2560,6 +2605,7 @@ void XciFlowActivity::onUpdate(float dt) {
             app().requestRedraw();
         }
     } else {
+        const bool boxMode = isBoxCaseMode();
         const int mountedIdx = findMountedCartridgeIndex();
         if (m_state == FlowState::Mounted && mountedIdx < 0 &&
             m_xci.mountedPath().empty() && m_xci.mountedTitleId() == 0) {
@@ -2581,24 +2627,40 @@ void XciFlowActivity::onUpdate(float dt) {
             (std::abs(activeScroll() - static_cast<float>(mountedIdx)) < 0.30f);
 
         if (focusedOnMounted) {
-            setInsertTarget(1.f, 0.34f);
-            m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.20f);
+            setInsertTarget(1.f, boxMode ? 1.05f : 0.34f);
             stepInsertTween(clampedDt);
-            const float gTarget = 0.22f + 0.78f * std::clamp(m_insertPos, 0.f, 1.f);
+            if (boxMode) {
+                const float visTarget = smoothRange(0.28f, 0.68f, m_insertPos);
+                m_slotVis += (visTarget - m_slotVis) * std::min(1.f, clampedDt * 12.f);
+                if (m_insertPos >= 0.995f && m_slotVis > 0.985f) m_slotVis = 1.f;
+            } else {
+                m_slotVis = std::min(1.f, m_slotVis + clampedDt / 0.20f);
+            }
+            const float gTarget = boxMode
+                ? (0.18f + 0.82f * smoothRange(0.56f, 0.96f, m_insertPos))
+                : (0.22f + 0.78f * std::clamp(m_insertPos, 0.f, 1.f));
             m_slotGlow += (gTarget - m_slotGlow) * std::min(1.f, clampedDt * 12.f);
             if (std::abs(m_slotGlow - 1.f) < 0.003f && m_insertPos >= 0.995f) m_slotGlow = 1.f;
-            if (!m_insertImpactFired && m_insertTo > 0.5f && m_insertTweenT >= 0.74f) {
+            const bool impactReady = boxMode ? (m_insertPos >= 0.89f) : (m_insertTweenT >= 0.74f);
+            if (!m_insertImpactFired && m_insertTo > 0.5f && impactReady) {
                 triggerInsertImpact();
             }
-            if (m_insertPos > 0.60f) {
-                m_labelAlpha = std::min(1.f, m_labelAlpha + clampedDt / 0.18f);
+            const float labelThreshold = boxMode ? 0.85f : 0.60f;
+            if (m_insertPos > labelThreshold) {
+                m_labelAlpha = std::min(1.f, m_labelAlpha + clampedDt / 0.22f);
             }
         } else {
-            setInsertTarget(0.f, 0.19f);
-            m_labelAlpha = std::max(0.f, m_labelAlpha - clampedDt / 0.13f);
+            setInsertTarget(0.f, boxMode ? 0.60f : 0.19f);
+            m_labelAlpha = std::max(0.f, m_labelAlpha - clampedDt / (boxMode ? 0.16f : 0.13f));
             stepInsertTween(clampedDt);
-            m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.18f);
-            m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.19f);
+            if (boxMode) {
+                m_slotVis = std::min(m_slotVis, smoothRange(0.24f, 0.64f, m_insertPos));
+                m_slotGlow = std::min(m_slotGlow, smoothRange(0.34f, 0.85f, m_insertPos));
+                if (m_insertPos <= 0.002f) { m_slotVis = 0.f; m_slotGlow = 0.f; }
+            } else {
+                m_slotGlow = std::max(0.f, m_slotGlow - clampedDt / 0.18f);
+                m_slotVis = std::max(0.f, m_slotVis - clampedDt / 0.19f);
+            }
             if (m_insertPos < 0.35f) {
                 m_insertImpactFired = false;
             }

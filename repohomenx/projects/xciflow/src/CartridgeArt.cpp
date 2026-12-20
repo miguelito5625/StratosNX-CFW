@@ -557,33 +557,45 @@ std::vector<std::uint8_t> bakeCartridgeTexture(const cards::Game& g,
     return out;
 }
 
-// Composes an official Nintendo Switch retail box case (280x454, ~105:170 physical ratio).
-// When vertical box art is available (.box/.grid/.coverme), it fills the clear plastic sleeve;
-// otherwise, it composes the game's square cover/icon inside an official Switch box template.
+// Composes an official Nintendo Switch retail box case (280x454, ~105:170 physical ratio)
+// with a crisp frosted translucent polycarbonate shell, full-bleed cover sleeve, and the
+// iconic small top-left red Nintendo Switch square logo when synthesizing from square icons.
 std::vector<std::uint8_t> bakeBoxCaseTexture(const cards::Game& g,
                                              const std::vector<std::uint8_t>& coverRgba,
                                              int coverW, int coverH,
                                              bool isVerticalBoxArt,
                                              const nxui::Color& accent,
                                              TTF_Font* fontSmall,
-                                             TTF_Font* fontSwitch,
+                                             TTF_Font* /*fontSwitch*/,
                                              TTF_Font* fontCode,
                                              TTF_Font* fontFallback) {
     constexpr int W = CartridgeArtCache::kBoxW;
     constexpr int H = CartridgeArtCache::kBoxH;
     std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 0);
 
-    // 1. Translucent clear polycarbonate outer shell of Nintendo Switch case
-    fillRoundedRect(out.data(), W, H, 1.5f, 1.5f, W - 3.f, H - 3.f, 18.f, 28, 32, 40, 248);
-    // Subtle left spine plastic bevel highlight
-    fillRoundedRect(out.data(), W, H, 3.f, 6.f, 8.f, H - 12.f, 4.f, 70, 78, 92, 110);
+    // 1. Frosted clear-white translucent polycarbonate outer shell (official retail Switch case)
+    fillRoundedRect(out.data(), W, H, 1.0f, 1.0f, W - 2.f, H - 2.f, 15.f, 214, 222, 234, 240);
+    // Subtle vertical specular gradient across the clear plastic rim
+    for (int py = 2; py < H - 2; ++py) {
+        const float vt = static_cast<float>(py) / static_cast<float>(H);
+        const int delta = static_cast<int>(std::lround((0.40f - vt) * 24.f));
+        for (int px = 2; px < W - 2; ++px) {
+            std::uint8_t* p = out.data() + (static_cast<std::size_t>(py) * W + px) * 4;
+            if (p[3] < 160) continue;
+            p[0] = clampU8(p[0] + delta);
+            p[1] = clampU8(p[1] + delta);
+            p[2] = clampU8(p[2] + delta + 3);
+        }
+    }
+    // Crisp inner clear-plastic bevel recess around the printed paper insert
+    fillRoundedRect(out.data(), W, H, 7.5f, 7.5f, W - 15.f, H - 15.f, 9.5f, 148, 158, 174, 230);
 
-    // 2. Inner printed insert sleeve area
-    constexpr float artX = 11.f;
+    // 2. Printed paper cover sleeve area
+    constexpr float artX = 9.f;
     constexpr float artY = 9.f;
-    constexpr float artW = W - 19.f;  // 261
+    constexpr float artW = W - 18.f;  // 262
     constexpr float artH = H - 18.f;  // 436
-    constexpr float artR = 11.f;
+    constexpr float artR = 7.5f;
 
     if (isVerticalBoxArt && !coverRgba.empty() && coverW > 0 && coverH > 0) {
         const float scale = std::max(artW / static_cast<float>(coverW), artH / static_cast<float>(coverH));
@@ -594,18 +606,107 @@ std::vector<std::uint8_t> bakeBoxCaseTexture(const cards::Game& g,
         blitScaledRounded(out.data(), W, H, coverRgba.data(), coverW, coverH,
                           drawX, drawY, drawW, drawH,
                           artX, artY, artW, artH, artR);
+    } else if (!coverRgba.empty() && coverW > 0 && coverH > 0) {
+        // Synthesize a full-bleed retail Switch cover from square icon/cover art:
+        //   - Full-height zoomed & softly darkened backdrop derived from the game's real artwork
+        //   - Sharp full-width hero cover seamlessly blended across the vertical middle
+        //   - Iconic small top-left red Nintendo Switch square corner logo
+        const float bgScale = std::max(artW / static_cast<float>(coverW), artH / static_cast<float>(coverH)) * 1.08f;
+        const float bgW = coverW * bgScale;
+        const float bgH = coverH * bgScale;
+        blitScaledRounded(out.data(), W, H, coverRgba.data(), coverW, coverH,
+                          artX + (artW - bgW) * 0.5f, artY + (artH - bgH) * 0.5f, bgW, bgH,
+                          artX, artY, artW, artH, artR);
+
+        // Soft top/bottom vignette over the stretched background so the full-width artwork pops cleanly
+        for (int py = static_cast<int>(artY); py < static_cast<int>(artY + artH); ++py) {
+            const float vt = static_cast<float>(py - artY) / artH;
+            const float edgeDark = (vt < 0.22f)
+                ? (0.48f * (1.f - vt / 0.22f))
+                : ((vt > 0.72f) ? (0.64f * ((vt - 0.72f) / 0.28f)) : 0.14f);
+            const std::uint8_t darkA = static_cast<std::uint8_t>(std::lround(edgeDark * 255.f));
+            for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
+                const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
+                                             py + 0.5f - (artY + artH * 0.5f),
+                                             artW * 0.5f, artH * 0.5f, artR);
+                if (d > 0.5f) continue;
+                blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4, 8, 11, 18, darkA);
+            }
+        }
+
+        // Sharp full-bleed center artwork with soft top/bottom feathered blend into the vertical backdrop
+        const float fgScale = artW / static_cast<float>(coverW);
+        const float fgW = artW;
+        const float fgH = std::min(artH, coverH * fgScale);
+        const float fgX = artX;
+        const float fgY = artY + (artH - fgH) * 0.44f;
+        const int y0 = std::max(static_cast<int>(artY), static_cast<int>(std::floor(fgY)));
+        const int y1 = std::min(static_cast<int>(artY + artH) - 1, static_cast<int>(std::ceil(fgY + fgH)));
+        const int x0 = static_cast<int>(artX);
+        const int x1 = static_cast<int>(artX + artW) - 1;
+        for (int py = y0; py <= y1; ++py) {
+            const float v = (py + 0.5f - fgY) / std::max(1.f, fgH);
+            if (v < 0.f || v > 1.f) continue;
+            const float topFade = std::clamp(v / 0.12f, 0.f, 1.f);
+            const float botFade = std::clamp((1.f - v) / 0.14f, 0.f, 1.f);
+            const float feather = std::min(topFade, botFade);
+            const float sy = std::clamp(v * (coverH - 1), 0.f, static_cast<float>(coverH - 1));
+            const int iy0 = static_cast<int>(sy);
+            const int iy1 = std::min(coverH - 1, iy0 + 1);
+            const float fy = sy - iy0;
+            for (int px = x0; px <= x1; ++px) {
+                const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
+                                             py + 0.5f - (artY + artH * 0.5f),
+                                             artW * 0.5f, artH * 0.5f, artR);
+                if (d > 0.75f) continue;
+                const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+                const float u = (px + 0.5f - fgX) / std::max(1.f, fgW);
+                const float sx = std::clamp(u * (coverW - 1), 0.f, static_cast<float>(coverW - 1));
+                const int ix0 = static_cast<int>(sx);
+                const int ix1 = std::min(coverW - 1, ix0 + 1);
+                const float fx = sx - ix0;
+                const std::uint8_t* p00 = coverRgba.data() + (static_cast<std::size_t>(iy0) * coverW + ix0) * 4;
+                const std::uint8_t* p10 = coverRgba.data() + (static_cast<std::size_t>(iy0) * coverW + ix1) * 4;
+                const std::uint8_t* p01 = coverRgba.data() + (static_cast<std::size_t>(iy1) * coverW + ix0) * 4;
+                const std::uint8_t* p11 = coverRgba.data() + (static_cast<std::size_t>(iy1) * coverW + ix1) * 4;
+                auto sample = [&](int c) -> std::uint8_t {
+                    const float top = p00[c] * (1.f - fx) + p10[c] * fx;
+                    const float bot = p01[c] * (1.f - fx) + p11[c] * fx;
+                    return clampU8(static_cast<int>(std::lround(top * (1.f - fy) + bot * fy)));
+                };
+                const std::uint8_t sa = static_cast<std::uint8_t>(std::lround(sample(3) * feather * cov));
+                blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4,
+                           sample(0), sample(1), sample(2), sa);
+            }
+        }
+
+        // Official iconic small top-left red Nintendo Switch corner square badge
+        constexpr float kBadgeW = 54.f;
+        constexpr float kBadgeH = 60.f;
+        const float bx = artX + 7.f;
+        const float by = artY + 7.f;
+        fillRoundedRect(out.data(), W, H, bx - 1.f, by + 1.5f, kBadgeW + 2.f, kBadgeH + 2.f, 5.f, 0, 0, 0, 95);
+        fillRoundedRect(out.data(), W, H, bx, by, kBadgeW, kBadgeH, 4.5f, 228, 12, 24, 255);
+        drawSwitchLogo(out.data(), W, H, bx + 13.f, by + 7.f, 28.f);
+        drawTextRgba(out.data(), W, H, fontSmall, "SWITCH", bx + kBadgeW * 0.5f, by + 48.f, 255, 255, 255, 250);
+
+        // Subtle official-style bottom-left rating/edition micro tile & cartridge code
+        fillRoundedRect(out.data(), W, H, artX + 10.f, artY + artH - 36.f, 22.f, 26.f, 2.5f, 240, 244, 250, 225);
+        fillRoundedRect(out.data(), W, H, artX + 12.f, artY + artH - 34.f, 18.f, 22.f, 1.5f, 22, 24, 30, 235);
+        fillRoundedRect(out.data(), W, H, artX + 15.f, artY + artH - 29.f, 12.f, 12.f, 1.0f, 240, 244, 250, 235);
+        drawTextRgba(out.data(), W, H, fontCode, buildCartCode(g),
+                     artX + artW * 0.5f, artY + artH - 20.f, 212, 222, 236, 175);
     } else {
-        // Official Switch box template fallback using dominant color + centered square cover/icon
+        // Minimal clean accent gradient fallback when no cover image exists yet
         const float ar = std::clamp(accent.r, 0.08f, 0.95f);
         const float ag = std::clamp(accent.g, 0.08f, 0.95f);
         const float ab = std::clamp(accent.b, 0.08f, 0.95f);
-
         for (int py = static_cast<int>(artY); py < static_cast<int>(artY + artH); ++py) {
             const float vt = static_cast<float>(py - artY) / artH;
-            const float boost = (1.f - vt) * 0.34f + 0.07f;
-            const std::uint8_t cr = clampU8(static_cast<int>(16.f + ar * 210.f * boost));
-            const std::uint8_t cg = clampU8(static_cast<int>(20.f + ag * 210.f * boost));
-            const std::uint8_t cb = clampU8(static_cast<int>(30.f + ab * 210.f * boost));
+            const float boost = (1.f - vt) * 0.36f + 0.10f;
+            const std::uint8_t cr = clampU8(static_cast<int>(18.f + ar * 210.f * boost));
+            const std::uint8_t cg = clampU8(static_cast<int>(22.f + ag * 210.f * boost));
+            const std::uint8_t cb = clampU8(static_cast<int>(32.f + ab * 210.f * boost));
             for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
                 const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
                                              py + 0.5f - (artY + artH * 0.5f),
@@ -616,67 +717,32 @@ std::vector<std::uint8_t> bakeBoxCaseTexture(const cards::Game& g,
                            cr, cg, cb, static_cast<std::uint8_t>(std::lround(255.f * cov)));
             }
         }
+        constexpr float kBadgeW = 54.f;
+        constexpr float kBadgeH = 60.f;
+        fillRoundedRect(out.data(), W, H, artX + 7.f, artY + 7.f, kBadgeW, kBadgeH, 4.5f, 228, 12, 24, 255);
+        drawSwitchLogo(out.data(), W, H, artX + 20.f, artY + 14.f, 28.f);
+        drawTextRgba(out.data(), W, H, fontSmall, "SWITCH", artX + 7.f + kBadgeW * 0.5f, artY + 55.f, 255, 255, 255, 250);
 
-        // Official top-left Nintendo Switch red square badge + subtle top red header accent
-        constexpr float kHeaderH = 66.f;
-        for (int py = static_cast<int>(artY); py < static_cast<int>(artY + kHeaderH); ++py) {
-            for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
-                const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
-                                             py + 0.5f - (artY + artH * 0.5f),
-                                             artW * 0.5f, artH * 0.5f, artR);
-                if (d > 0.75f) continue;
-                const float cov = std::clamp(0.5f - d, 0.f, 1.f);
-                blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4,
-                           226, 12, 24, static_cast<std::uint8_t>(std::lround(255.f * cov)));
-            }
-        }
-        drawSwitchLogo(out.data(), W, H, artX + 20.f, artY + 14.f, 38.f);
-        drawTextRgba(out.data(), W, H, fontSmall, "N I N T E N D O", artX + 68.f, artY + 24.f, 255, 255, 255, 245, true);
-        drawTextRgba(out.data(), W, H, fontSwitch, "SWITCH", artX + 66.f, artY + 45.f, 255, 255, 255, 255, true);
-
-        // Centered square game cover art with crisp shadow & subtle glossy frame
-        constexpr float kCoverSz = 228.f;
-        const float cx0 = artX + (artW - kCoverSz) * 0.5f;
-        const float cy0 = artY + kHeaderH + 26.f;
-        fillRoundedRect(out.data(), W, H, cx0 - 3.f, cy0 + 4.f, kCoverSz + 6.f, kCoverSz + 6.f, 14.f, 6, 8, 12, 160);
-        if (!coverRgba.empty() && coverW > 0 && coverH > 0) {
-            const float scale = std::max(kCoverSz / static_cast<float>(coverW), kCoverSz / static_cast<float>(coverH));
-            const float drawW = coverW * scale;
-            const float drawH = coverH * scale;
-            blitScaledRounded(out.data(), W, H, coverRgba.data(), coverW, coverH,
-                              cx0 + (kCoverSz - drawW) * 0.5f, cy0 + (kCoverSz - drawH) * 0.5f, drawW, drawH,
-                              cx0, cy0, kCoverSz, kCoverSz, 12.f);
-            strokeRoundedRect(out.data(), W, H, cx0, cy0, kCoverSz, kCoverSz, 12.f, 1.8f, 235, 244, 255, 110);
-        } else {
-            fillRoundedRect(out.data(), W, H, cx0, cy0, kCoverSz, kCoverSz, 12.f, 26, 32, 46, 235);
-            strokeRoundedRect(out.data(), W, H, cx0, cy0, kCoverSz, kCoverSz, 12.f, 1.6f, 120, 145, 185, 120);
-        }
-
-        // Clean title footer band beneath cover art
         std::string label = g.name.empty() ? "Nintendo Switch" : g.name;
-        if (label.size() > 24) label = label.substr(0, 22) + "..";
+        if (label.size() > 22) label = label.substr(0, 20) + "..";
         drawTextRgba(out.data(), W, H, fontFallback, label,
-                     artX + artW * 0.5f + 1.f, cy0 + kCoverSz + 35.f, 4, 6, 10, 190);
-        drawTextRgba(out.data(), W, H, fontFallback, label,
-                     artX + artW * 0.5f, cy0 + kCoverSz + 34.f, 244, 248, 255, 248);
-
-        // Subtle publisher/code line at bottom
+                     artX + artW * 0.5f, artY + artH * 0.50f, 244, 248, 255, 245);
         drawTextRgba(out.data(), W, H, fontCode, buildCartCode(g),
-                     artX + artW * 0.5f, artY + artH - 28.f, 186, 198, 214, 200);
+                     artX + artW * 0.5f, artY + artH - 28.f, 198, 210, 226, 200);
     }
 
-    // 3. Subtle diagonal clear-plastic sleeve reflection sheen across top-left
-    for (int py = static_cast<int>(artY); py < static_cast<int>(artY + artH * 0.55f); ++py) {
-        const float vy = static_cast<float>(py - artY) / (artH * 0.55f);
+    // 3. Subtle glossy clear-plastic sleeve reflection sheen
+    for (int py = static_cast<int>(artY); py < static_cast<int>(artY + artH * 0.52f); ++py) {
+        const float vy = static_cast<float>(py - artY) / (artH * 0.52f);
         for (int px = static_cast<int>(artX); px < static_cast<int>(artX + artW); ++px) {
             const float vx = static_cast<float>(px - artX) / artW;
-            const float diag = 1.f - (vx * 0.72f + vy * 0.68f);
+            const float diag = 1.f - (vx * 0.76f + vy * 0.64f);
             if (diag <= 0.f) continue;
             const float d = sdRoundedBox(px + 0.5f - (artX + artW * 0.5f),
                                          py + 0.5f - (artY + artH * 0.5f),
                                          artW * 0.5f, artH * 0.5f, artR);
             if (d > 0.f) continue;
-            const std::uint8_t sheenA = static_cast<std::uint8_t>(std::lround(diag * diag * 36.f));
+            const std::uint8_t sheenA = static_cast<std::uint8_t>(std::lround(diag * diag * 32.f));
             if (sheenA > 0) {
                 blendPixel(out.data() + (static_cast<std::size_t>(py) * W + px) * 4, 255, 255, 255, sheenA);
             }
@@ -684,73 +750,148 @@ std::vector<std::uint8_t> bakeBoxCaseTexture(const cards::Game& g,
     }
 
     // 4. Minimalist microSD / USB badge in bottom-right corner of case
-    drawStorageBadge(out.data(), W, H, artX + artW - 34.f, artY + artH - 32.f, g.xciIsUsb);
+    drawStorageBadge(out.data(), W, H, artX + artW - 32.f, artY + artH - 30.f, g.xciIsUsb);
 
-    // 5. Crisp translucent polycarbonate outer rim highlight
-    strokeRoundedRect(out.data(), W, H, 2.0f, 2.0f, W - 4.f, H - 4.f, 17.5f, 2.2f, 145, 162, 186, 165);
-    strokeRoundedRect(out.data(), W, H, 4.0f, 4.0f, W - 8.f, H - 8.f, 15.5f, 1.0f, 22, 26, 34, 180);
+    // 5. Crisp frosted clear-white polycarbonate outer rim specular highlights
+    strokeRoundedRect(out.data(), W, H, 1.5f, 1.5f, W - 3.f, H - 3.f, 14.5f, 2.0f, 246, 250, 255, 210);
+    strokeRoundedRect(out.data(), W, H, 7.5f, 7.5f, W - 15.f, H - 15.f, 9.5f, 1.1f, 232, 238, 248, 130);
 
     return out;
 }
 
-// Generates the translucent right-hand interior of an opened Nintendo Switch case
-// complete with booklet clips and the molded recessed game-card holder tray.
+// Generates the frosted translucent clear-white right-hand interior of an opened Nintendo
+// Switch retail case (matching official clear polycarbonate shell, booklet clip & card holder).
 std::vector<std::uint8_t> bakeBoxInteriorTexture() {
     constexpr int W = CartridgeArtCache::kBoxW;
     constexpr int H = CartridgeArtCache::kBoxH;
     std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 0);
 
-    // Translucent smoke-polycarbonate inner shell
-    fillRoundedRect(out.data(), W, H, 2.f, 2.f, W - 4.f, H - 4.f, 18.f, 26, 32, 42, 232);
-    // Subtle vertical lighting gradient for realistic molded plastic depth
-    for (int py = 4; py < H - 4; ++py) {
-        const float t = static_cast<float>(py) / static_cast<float>(H);
-        const int delta = static_cast<int>(std::lround((0.45f - t) * 16.f));
-        for (int px = 4; px < W - 4; ++px) {
+    // 1. Frosted clear-white translucent polycarbonate outer frame
+    fillRoundedRect(out.data(), W, H, 1.0f, 1.0f, W - 2.f, H - 2.f, 15.f, 210, 216, 226, 224);
+    for (int py = 2; py < H - 2; ++py) {
+        const float vt = static_cast<float>(py) / static_cast<float>(H);
+        const int delta = static_cast<int>(std::lround((0.38f - vt) * 20.f));
+        for (int px = 2; px < W - 2; ++px) {
             std::uint8_t* p = out.data() + (static_cast<std::size_t>(py) * W + px) * 4;
-            if (p[3] < 180) continue;
+            if (p[3] < 140) continue;
             p[0] = clampU8(p[0] + delta);
             p[1] = clampU8(p[1] + delta);
             p[2] = clampU8(p[2] + delta + 2);
         }
     }
 
-    // Recessed inner tray frame
-    fillRoundedRect(out.data(), W, H, 14.f, 16.f, W - 28.f, H - 32.f, 12.f, 18, 22, 30, 215);
-    strokeRoundedRect(out.data(), W, H, 14.f, 16.f, W - 28.f, H - 32.f, 12.f, 1.6f, 92, 108, 130, 125);
+    // 2. Semi-translucent smoked-clear frosted inner backplate (lets dark backdrop softly show through)
+    constexpr float inX = 12.f;
+    constexpr float inY = 12.f;
+    constexpr float inW = W - 24.f;
+    constexpr float inH = H - 24.f;
+    for (int py = static_cast<int>(inY); py < static_cast<int>(inY + inH); ++py) {
+        const float vt = static_cast<float>(py - inY) / inH;
+        for (int px = static_cast<int>(inX); px < static_cast<int>(inX + inW); ++px) {
+            const float d = sdRoundedBox(px + 0.5f - (inX + inW * 0.5f),
+                                         py + 0.5f - (inY + inH * 0.5f),
+                                         inW * 0.5f, inH * 0.5f, 9.f);
+            if (d > 0.75f) continue;
+            const float cov = std::clamp(0.5f - d, 0.f, 1.f);
+            const float ht = static_cast<float>(px - inX) / inW;
+            const float sheen = std::max(0.f, 1.f - std::abs(ht - 0.30f) * 2.2f) * 14.f
+                              + (0.45f - vt) * 16.f;
+            std::uint8_t* p = out.data() + (static_cast<std::size_t>(py) * W + px) * 4;
+            const std::uint8_t r = clampU8(static_cast<int>(136 + sheen));
+            const std::uint8_t g = clampU8(static_cast<int>(142 + sheen));
+            const std::uint8_t b = clampU8(static_cast<int>(154 + sheen));
+            const std::uint8_t a = static_cast<std::uint8_t>(std::lround(176.f * cov + p[3] * (1.f - cov)));
+            p[0] = static_cast<std::uint8_t>(std::lround(r * cov + p[0] * (1.f - cov)));
+            p[1] = static_cast<std::uint8_t>(std::lround(g * cov + p[1] * (1.f - cov)));
+            p[2] = static_cast<std::uint8_t>(std::lround(b * cov + p[2] * (1.f - cov)));
+            p[3] = a;
+        }
+    }
+    strokeRoundedRect(out.data(), W, H, inX, inY, inW, inH, 9.f, 1.6f, 226, 232, 242, 165);
 
-    // Subtle molded inner structural ribs at top
-    fillRoundedRect(out.data(), W, H, 38.f, 34.f, W - 76.f, 6.f, 3.f, 44, 54, 70, 130);
-    fillRoundedRect(out.data(), W, H, 54.f, 48.f, W - 108.f, 4.f, 2.f, 36, 44, 58, 120);
+    // 3. Outer right opening clasp lip & inner perimeter molded ridges
+    fillRoundedRect(out.data(), W, H, W - 9.f, H * 0.5f - 28.f, 6.f, 56.f, 2.5f, 238, 244, 252, 225);
+    fillRoundedRect(out.data(), W, H, W - 14.f, H * 0.22f, 4.f, 32.f, 2.f, 198, 206, 218, 165);
+    fillRoundedRect(out.data(), W, H, W - 14.f, H * 0.78f - 32.f, 4.f, 32.f, 2.f, 198, 206, 218, 165);
 
-    // Molded left-edge booklet retention tabs (signature Switch case detail)
-    fillRoundedRect(out.data(), W, H, 16.f, 118.f, 16.f, 44.f, 5.f, 52, 62, 78, 170);
-    fillRoundedRect(out.data(), W, H, 16.f, 294.f, 16.f, 44.f, 5.f, 52, 62, 78, 170);
+    // 4. Molded translucent booklet clip on upper-left near hinge (signature Switch interior detail)
+    constexpr float clipX = 20.f;
+    constexpr float clipY = 74.f;
+    constexpr float clipW = 36.f;
+    constexpr float clipH = 44.f;
+    fillRoundedRect(out.data(), W, H, clipX, clipY, clipW, clipH, 6.f, 196, 204, 216, 175);
+    strokeRoundedRect(out.data(), W, H, clipX, clipY, clipW, clipH, 6.f, 2.0f, 242, 246, 254, 210);
+    fillRoundedRect(out.data(), W, H, clipX + 6.f, clipY + 8.f, clipW - 14.f, clipH - 16.f, 3.5f, 76, 82, 92, 190);
+    strokeRoundedRect(out.data(), W, H, clipX + 6.f, clipY + 8.f, clipW - 14.f, clipH - 16.f, 3.5f, 1.2f, 210, 218, 230, 155);
 
-    // Molded central-lower Switch cartridge holder cavity (empty bay when cartridge is extracted)
-    constexpr float kBayW = 114.f;
-    constexpr float kBayH = 160.f;
-    const float bayX = (W - kBayW) * 0.5f + 6.f;
+    // Subtle secondary lower booklet retention tab
+    fillRoundedRect(out.data(), W, H, 15.f, 314.f, 16.f, 46.f, 4.f, 198, 206, 218, 145);
+    strokeRoundedRect(out.data(), W, H, 15.f, 314.f, 16.f, 46.f, 4.f, 1.2f, 236, 242, 250, 165);
+
+    // 5. Molded central-lower Switch game-card holder tray (empty translucent bay when card is extracted)
+    constexpr float kBayW = 112.f;
+    constexpr float kBayH = 156.f;
+    const float bayX = (W - kBayW) * 0.5f + 4.f;
     const float bayY = H * 0.54f - kBayH * 0.5f;
 
-    // Outer raised plastic bezel around cartridge holder
-    fillRoundedRect(out.data(), W, H, bayX - 8.f, bayY - 8.f, kBayW + 16.f, kBayH + 16.f, 14.f, 42, 50, 64, 210);
-    strokeRoundedRect(out.data(), W, H, bayX - 8.f, bayY - 8.f, kBayW + 16.f, kBayH + 16.f, 14.f, 1.6f, 118, 136, 162, 145);
+    // Raised frosted polycarbonate bezel framing the cartridge cavity
+    fillRoundedRect(out.data(), W, H, bayX - 8.f, bayY - 8.f, kBayW + 16.f, kBayH + 16.f, 13.f, 178, 186, 198, 170);
+    strokeRoundedRect(out.data(), W, H, bayX - 8.f, bayY - 8.f, kBayW + 16.f, kBayH + 16.f, 13.f, 1.8f, 236, 242, 250, 195);
 
-    // Deep recessed empty cartridge slot bay
-    fillRoundedRect(out.data(), W, H, bayX, bayY, kBayW, kBayH, 10.f, 10, 13, 19, 240);
-    strokeRoundedRect(out.data(), W, H, bayX, bayY, kBayW, kBayH, 10.f, 1.4f, 68, 82, 102, 150);
+    // Recessed translucent cartridge cavity
+    fillRoundedRect(out.data(), W, H, bayX, bayY, kBayW, kBayH, 9.f, 72, 78, 88, 200);
+    strokeRoundedRect(out.data(), W, H, bayX, bayY, kBayW, kBayH, 9.f, 1.4f, 196, 204, 218, 175);
 
-    // Top & bottom snap-retention clips inside the empty cartridge tray
-    fillRoundedRect(out.data(), W, H, bayX + kBayW * 0.5f - 18.f, bayY - 3.f, 36.f, 9.f, 4.f, 76, 90, 112, 220);
-    fillRoundedRect(out.data(), W, H, bayX + kBayW * 0.5f - 18.f, bayY + kBayH - 6.f, 36.f, 9.f, 4.f, 76, 90, 112, 220);
+    // Top & bottom molded snap-retention tabs inside the empty holder
+    fillRoundedRect(out.data(), W, H, bayX + kBayW * 0.5f - 18.f, bayY - 3.f, 36.f, 8.f, 3.5f, 216, 224, 236, 215);
+    fillRoundedRect(out.data(), W, H, bayX + kBayW * 0.5f - 18.f, bayY + kBayH - 5.f, 36.f, 8.f, 3.5f, 216, 224, 236, 215);
 
-    // Semicircular thumb-extraction cutout on the right side of the bay
-    fillCircle(out.data(), W, H, bayX + kBayW + 2.f, bayY + kBayH * 0.5f, 15.f, 12, 15, 22, 235);
-    strokeRoundedRect(out.data(), W, H, bayX + 16.f, bayY + 24.f, kBayW - 32.f, kBayH - 48.f, 6.f, 1.0f, 36, 44, 58, 110);
+    // Semicircular finger cutout notch on the right edge of the cartridge bay
+    fillCircle(out.data(), W, H, bayX + kBayW + 2.f, bayY + kBayH * 0.5f, 14.f, 86, 92, 104, 200);
+    strokeRoundedRect(out.data(), W, H, bayX + 14.f, bayY + 20.f, kBayW - 28.f, kBayH - 40.f, 5.f, 1.0f, 172, 180, 194, 110);
 
-    // Outer rim highlights
-    strokeRoundedRect(out.data(), W, H, 2.0f, 2.0f, W - 4.f, H - 4.f, 17.5f, 2.2f, 138, 156, 182, 175);
+    // 6. Crisp frosted polycarbonate outer edge highlights
+    strokeRoundedRect(out.data(), W, H, 1.5f, 1.5f, W - 3.f, H - 3.f, 14.5f, 2.2f, 246, 250, 255, 220);
+    return out;
+}
+
+// Generates the official Nintendo Switch red spine texture (48x454) for 3D side walls
+// of angled retail game cases on the left half of the Box Flow carousel.
+std::vector<std::uint8_t> bakeBoxSpineTexture() {
+    constexpr int W = CartridgeArtCache::kSpineW;
+    constexpr int H = CartridgeArtCache::kSpineH;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 0);
+
+    // Translucent frosted clear-white outer polycarbonate shell caps (top, bottom, thin vertical edges)
+    fillRoundedRect(out.data(), W, H, 0.f, 0.f, static_cast<float>(W), static_cast<float>(H), 5.f, 218, 226, 238, 248);
+
+    // Vibrant Nintendo Switch red spine insert with subtle cylindrical 3D shading across width
+    constexpr int kPadX = 4;
+    constexpr int kPadY = 9;
+    for (int py = kPadY; py < H - kPadY; ++py) {
+        const float vt = static_cast<float>(py - kPadY) / static_cast<float>(H - 2 * kPadY);
+        const float vShade = 1.0f - 0.10f * vt;
+        for (int px = kPadX; px < W - kPadX; ++px) {
+            const float ht = static_cast<float>(px - kPadX) / static_cast<float>(W - 2 * kPadX);
+            const float cyl = 0.86f + 0.18f * std::sin(ht * 3.14159265f);
+            const float mul = cyl * vShade;
+            std::uint8_t* p = out.data() + (static_cast<std::size_t>(py) * W + px) * 4;
+            p[0] = clampU8(static_cast<int>(std::lround(230.f * mul)));
+            p[1] = clampU8(static_cast<int>(std::lround(14.f * mul)));
+            p[2] = clampU8(static_cast<int>(std::lround(26.f * mul)));
+            p[3] = 255;
+        }
+    }
+
+    // Crisp miniature white Nintendo Switch twin Joy-Con icon near the top of the spine
+    drawSwitchLogo(out.data(), W, H, (W - 20.f) * 0.5f, 24.f, 20.f);
+
+    // Subtle crisp vertical white spine title-accent strip (gives authentic shelf texture at a distance)
+    fillRoundedRect(out.data(), W, H, W * 0.5f - 2.0f, 118.f, 4.0f, 178.f, 2.f, 255, 255, 255, 165);
+    fillRoundedRect(out.data(), W, H, W * 0.5f - 1.5f, 386.f, 3.0f, 30.f, 1.5f, 255, 255, 255, 140);
+
+    // Subtle frosted specular edge line on left and right edges of the polycarbonate spine
+    strokeRoundedRect(out.data(), W, H, 1.0f, 1.0f, W - 2.f, H - 2.f, 4.5f, 1.5f, 244, 248, 255, 195);
     return out;
 }
 
@@ -824,6 +965,7 @@ void CartridgeArtCache::stop() {
     m_entries.clear();
     m_nextendoBadges.clear();
     m_boxInteriorTex.reset();
+    m_boxSpineTex.reset();
     if (m_badgeFont) {
         TTF_CloseFont(m_badgeFont);
         m_badgeFont = nullptr;
@@ -929,6 +1071,20 @@ const nxui::Texture* CartridgeArtCache::getBoxInteriorTexture(nxui::GpuDevice& g
     m_boxInteriorTex = std::move(tex);
     nxui::Texture::noteUploaded();
     return m_boxInteriorTex.get();
+}
+
+const nxui::Texture* CartridgeArtCache::getBoxSpineTexture(nxui::GpuDevice& gpu, nxui::Renderer& ren) {
+    if (m_boxSpineTex && m_boxSpineTex->valid()) {
+        return m_boxSpineTex.get();
+    }
+    const std::vector<std::uint8_t> rgba = bakeBoxSpineTexture();
+    auto tex = std::make_unique<nxui::Texture>();
+    if (!tex->loadFromPixels(gpu, ren, rgba.data(), kSpineW, kSpineH)) {
+        return nullptr;
+    }
+    m_boxSpineTex = std::move(tex);
+    nxui::Texture::noteUploaded();
+    return m_boxSpineTex.get();
 }
 
 void CartridgeArtCache::invalidateStyle(ArtStyle style) {
