@@ -71,8 +71,14 @@ public:
     void start(std::function<bool()> ensureNetwork = {});
     void stop(cards::Audio& audio);
 
+    // Enables or disables per-cartridge navigation sound playback.
+    // Disabling immediately halts any active jingle and cancels pending async decodes.
+    void setEnabled(bool enabled, cards::Audio& audio);
+    bool isEnabled() const { return m_enabled.load(std::memory_order_acquire); }
+
     // Triggered exclusively on cartridge navigation. Immediately stops any active jingle,
-    // and plays the new cartridge's jingle (instant from RAM LRU cache, or async decoded).
+    // and plays the new cartridge's jingle (instant from RAM LRU cache, or async decoded)
+    // when enabled.
     void onNavigateToCartridge(std::uint64_t baseTid, cards::Audio& audio);
 
     // Immediately stops any playing jingle and cancels pending async decode.
@@ -112,6 +118,7 @@ private:
     static std::shared_ptr<std::vector<std::uint8_t>> decodeOggToPcm44100(const std::string& path);
 
     std::atomic<bool> m_stop{false};
+    std::atomic<bool> m_enabled{true};
     bool m_started = false;
     std::function<bool()> m_ensureNetwork;
 

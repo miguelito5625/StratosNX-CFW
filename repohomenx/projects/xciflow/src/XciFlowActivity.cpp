@@ -1,6 +1,7 @@
 #include "XciFlowActivity.hpp"
 #include "InstalledAppsFilter.hpp"
 #include "Settings.hpp"
+#include "XciFlowPrefs.hpp"
 
 #include <nxui/Application.hpp>
 #include <nxui/core/Animation.hpp>
@@ -197,6 +198,7 @@ bool XciFlowActivity::onCreate() {
     m_nifmReady = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
 #endif
     initAmbientGlowTexture();
+    m_bannerCache.initGpuResources(app().gpu(), app().renderer());
 
     // Instant cached lists for frame 0 (no synchronous SD/USB scan on the UI thread)
     m_xci.init();
@@ -258,6 +260,9 @@ bool XciFlowActivity::onCreate() {
     m_artCache.start(&m_xci, fontBold);
     m_artCache.prefetch(activeList(), activeSel(),
                         m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    m_bannerCache.start(&m_xci, [this]() { return ensureNextendoNetworkReady(); });
+    requestBannerForFocused();
+    m_jingles.setEnabled(m_cartridgeSoundsEnabled, m_audio);
     m_jingles.start([this]() { return ensureNextendoNetworkReady(); });
 
     // Load user profiles & avatars asynchronously on core 1 (never stalls HOME return)
@@ -288,6 +293,7 @@ void XciFlowActivity::onDestroy() {
     bluetooth::Finalize();
     m_slotParticles.clear();
     m_artCache.stop();
+    m_bannerCache.stop();
     m_jingles.stop(m_audio);
 
     if (m_mountJob.valid()) m_mountJob.wait();
@@ -346,6 +352,7 @@ void XciFlowActivity::clearTransientInputState() {
     m_touchOnCarousel = false;
     m_touchDragging = false;
     m_touchOnSettingsBtn = false;
+    m_touchOnActionBtn = false;
     m_rDown = false;
     m_rConsumed = false;
 }
@@ -400,8 +407,15 @@ void XciFlowActivity::triggerInsertImpact() {
     m_slotImpactFlash = 1.f;
     const float screenW = static_cast<float>(app().renderer().width());
     const float screenH = static_cast<float>(app().renderer().height());
-    const CartridgeSlotView::Layout L = FlowCarousel::computeSlotLayout(screenW, screenH);
-    m_slotParticles.emitBurst(L.centerX, L.cutY, L.cartW, L.screenH / 720.f, m_slotAccent, 34);
+    const float sy = screenH / 720.f;
+    const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(ArtStyle::Cartridge);
+    if (vis.slotStrength >= 0.5f) {
+        const CartridgeSlotView::Layout L = FlowCarousel::computeSlotLayout(screenW, screenH);
+        m_slotParticles.emitBurst(L.centerX, L.cutY, L.cartW, sy, m_slotAccent, 34);
+    } else {
+        m_slotParticles.emitBurst(screenW * 0.5f, vis.impactOriginY * sy,
+                                  vis.impactCartWidth * sy, sy, m_slotAccent, 28);
+    }
 
     // Anti-spam debounce (420 ms) prevents overlapping or repeated insertion clicks
     if ((m_time - m_lastInsertSfxTime) >= 0.42f) {
@@ -440,6 +454,8 @@ bool XciFlowActivity::wantsFullRate() const {
     if (m_actionCooldown > 0.f) return true;
     if (m_slotParticles.hasActive() || m_slotImpactFlash > 0.004f) return true;
     if (m_topBar.isAnimating()) return true;
+    if (m_layoutManager.isTransitioning()) return true;
+    if (m_bannerCache.isAnimating()) return true;
     if (m_jingles.isHudVisible()) return true;
     if (m_toastTimer > 0.f) return true;
     if (m_userPickerOpen && (m_userPickerClosing || m_userPickerAnim < 0.999f)) return true;
@@ -479,30 +495,32 @@ void XciFlowActivity::loadViewState() {
     try {
         std::ifstream in(kViewStateFile);
         if (!in) return;
-        const auto j = nlohmann::json::parse(in, nullptr, false);
-        if (!j.is_object()) return;
-        const int cat = std::clamp(j.value("category", 0), 0, kCatCount - 1);
-        m_category = static_cast<Category>(cat);
-        m_nextendoEnabled = j.value("nextendo", true);
-        if (j.contains("sel") && j["sel"].is_array()) {
-            for (int i = 0; i < kCatCount && i < static_cast<int>(j["sel"].size()); ++i) {
-                const int n = static_cast<int>(m_lists[static_cast<std::size_t>(i)].size());
-                const int s = (n > 0) ? std::clamp(j["sel"][static_cast<std::size_t>(i)].get<int>(), 0, n - 1) : 0;
-                m_sel[static_cast<std::size_t>(i)] = s;
-                m_scroll[static_cast<std::size_t>(i)] = static_cast<float>(s);
-            }
+        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const XciFlowPrefs prefs = parseXciFlowPrefs(raw, kCatCount);
+        m_category = static_cast<Category>(std::clamp(prefs.category, 0, kCatCount - 1));
+        m_nextendoEnabled = prefs.nextendoEnabled;
+        m_cartridgeSoundsEnabled = prefs.cartridgeSoundsEnabled;
+        if (!m_layoutManager.setActiveById(prefs.layoutId, /*animate=*/false)) {
+            m_layoutManager.setActiveByIndex(0, /*animate=*/false);
+        }
+        for (int i = 0; i < kCatCount; ++i) {
+            const int n = static_cast<int>(m_lists[static_cast<std::size_t>(i)].size());
+            const int s = (n > 0) ? std::clamp(prefs.sel[static_cast<std::size_t>(i)], 0, n - 1) : 0;
+            m_sel[static_cast<std::size_t>(i)] = s;
+            m_scroll[static_cast<std::size_t>(i)] = static_cast<float>(s);
         }
     } catch (...) {}
 }
 
 void XciFlowActivity::saveViewState() const {
     try {
-        nlohmann::json j = {
-            {"category", static_cast<int>(m_category)},
-            {"nextendo", m_nextendoEnabled},
-            {"sel", {m_sel[0], m_sel[1], m_sel[2]}},
-        };
-        cards::writeLater(kViewStateFile, j.dump());
+        XciFlowPrefs prefs{};
+        prefs.category = static_cast<int>(m_category);
+        prefs.nextendoEnabled = m_nextendoEnabled;
+        prefs.cartridgeSoundsEnabled = m_cartridgeSoundsEnabled;
+        prefs.layoutId = m_layoutManager.activeId();
+        prefs.sel = {m_sel[0], m_sel[1], m_sel[2]};
+        cards::writeLater(kViewStateFile, serializeXciFlowPrefs(prefs));
     } catch (...) {}
 }
 
@@ -598,8 +616,11 @@ void XciFlowActivity::updateNextendoPolling() {
         }
     }
 
-    if (m_sysStatus.wifiConnected && !m_wasWifiConnected && !m_nextendoHasData) {
-        m_nextendoNextPollAt = std::min(m_nextendoNextPollAt, m_time + 2.5f);
+    if (m_sysStatus.wifiConnected && !m_wasWifiConnected) {
+        if (!m_nextendoHasData) {
+            m_nextendoNextPollAt = std::min(m_nextendoNextPollAt, m_time + 2.5f);
+        }
+        requestBannerForFocused();
     }
     m_wasWifiConnected = m_sysStatus.wifiConnected;
 
@@ -971,6 +992,7 @@ void XciFlowActivity::setCategory(Category cat) {
 
     m_artCache.prefetch(activeList(), activeSel(),
                         m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    requestBannerForFocused();
     app().requestRedraw();
 }
 
@@ -986,14 +1008,71 @@ void XciFlowActivity::selectIndex(int idx, bool playSfx) {
         if (clamped != m_slotCartIndex) {
             m_insertImpactFired = false;
         }
-        // Exclusively during cartridge navigation: immediately stop previous jingle and play new one
-        m_jingles.onNavigateToCartridge(
-            JingleManager::resolveBaseTitleId(list[static_cast<std::size_t>(clamped)]), m_audio);
+        // Exclusively during cartridge navigation: immediately stop previous jingle and play new one if enabled
+        if (m_cartridgeSoundsEnabled) {
+            m_jingles.onNavigateToCartridge(
+                JingleManager::resolveBaseTitleId(list[static_cast<std::size_t>(clamped)]), m_audio);
+        } else {
+            m_jingles.stopPlayback(m_audio);
+        }
     }
     if (playSfx) m_audio.play("navigation");
     m_artCache.prefetch(list, clamped,
                         m_category == Category::Cartridges ? ArtStyle::Cartridge : ArtStyle::SquareIcon);
+    requestBannerForFocused();
     app().requestRedraw();
+}
+
+void XciFlowActivity::requestBannerForFocused() {
+    const ArtStyle style = (m_category == Category::Cartridges)
+        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const LayoutVisualStyle activeVis = m_layoutManager.activeLayout().visualStyle(style);
+    const LayoutVisualStyle blendVis = m_layoutManager.evaluateVisualStyle(style);
+    if (activeVis.bannerOpacity <= 0.01f && blendVis.bannerOpacity <= 0.01f) return;
+
+    if (const cards::Game* cur = focusedItem()) {
+        m_bannerCache.requestForGame(*cur, m_sysStatus.wifiConnected);
+    }
+}
+
+void XciFlowActivity::cycleCartridgeLayout() {
+    if (isBusy() || m_layoutManager.count() <= 1) return;
+    if (!m_layoutManager.cycleNext(/*animate=*/true)) return;
+    m_audio.play("tab_transition");
+    requestBannerForFocused();
+    saveViewState();
+    showToast(std::string("Vista: ") + m_layoutManager.activeDisplayName(), false, 1.8f);
+    app().requestRedraw();
+}
+
+void XciFlowActivity::setCartridgeSoundsEnabled(bool enabled) {
+    m_cartridgeSoundsEnabled = enabled;
+    m_jingles.setEnabled(enabled, m_audio);
+    if (enabled && m_initialScansStarted && m_sysStatus.wifiConnected && !m_lists[0].empty() && !isBusy()) {
+        m_jingles.syncForCartridges(m_lists[0], true, false);
+    }
+    saveViewState();
+    app().requestRedraw();
+}
+
+void XciFlowActivity::activateFocusedItem(bool titleOverride) {
+    if (isBusy() || m_actionCooldown > 0.f) return;
+    if (const cards::Game* g = focusedItem()) {
+        const cards::Game copy = *g;
+        if (m_category == Category::Cartridges) {
+            if (m_xci.isMounted(copy)) {
+                launchMountedCartridge(copy);
+            } else if (hasMountedCartridge()) {
+                beginEject(copy.xciPath);
+            } else {
+                beginMount(copy);
+            }
+        } else if (m_category == Category::InstalledApps) {
+            launchInstalledApp(copy, titleOverride);
+        } else {
+            launchAppletNro(copy);
+        }
+    }
 }
 
 void XciFlowActivity::beginMount(const cards::Game& g) {
@@ -1537,7 +1616,7 @@ void XciFlowActivity::saveFrontendAndPromptReboot(const char* styleId, const cha
     m_overlayOpen = true;
 }
 
-void XciFlowActivity::openQuickMenu() {
+void XciFlowActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
     m_overlayTitle = "XCIFlow";
     m_overlayItems.clear();
     const std::string profLabel = m_selectedUserName.empty()
@@ -1568,15 +1647,24 @@ void XciFlowActivity::openQuickMenu() {
         showToast("Escaneando cartuchos y apps...");
     }, false});
 
+    m_overlayItems.push_back({"Sonidos de cartuchos", [this]() {
+        const int curRow = m_overlaySel;
+        const bool nextState = !m_cartridgeSoundsEnabled;
+        setCartridgeSoundsEnabled(nextState);
+        m_audio.play(nextState ? "select" : "back");
+        openQuickMenu(curRow, false);
+    }, false, true, m_cartridgeSoundsEnabled});
+
     const std::string nxLabel = std::string("Jugadores Nextendo: ") + (m_nextendoEnabled ? "SI" : "NO");
     m_overlayItems.push_back({nxLabel, [this]() {
+        const int curRow = m_overlaySel;
         m_nextendoEnabled = !m_nextendoEnabled;
         if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
             m_nextendoNextPollAt = m_time + 0.3f;
         }
         saveViewState();
         m_audio.play("select");
-        openQuickMenu();
+        openQuickMenu(curRow, false);
     }, false});
 
     if (m_state == FlowState::Mounted || !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0) {
@@ -1594,17 +1682,21 @@ void XciFlowActivity::openQuickMenu() {
 
     m_overlayItems.push_back({"Sincronizar controles", [this]() {
         closeOverlay();
+        m_jingles.stopPlayback(m_audio);
         launchControllerSync();
     }, false});
 
     m_overlayItems.push_back({"Cambiar tema a CardsNX", [this]() {
+        m_jingles.stopPlayback(m_audio);
         saveFrontendAndPromptReboot("cards", "CardsNX");
     }, false});
     m_overlayItems.push_back({"Cambiar tema a HomeNX", [this]() {
+        m_jingles.stopPlayback(m_audio);
         saveFrontendAndPromptReboot("homenx", "HomeNX");
     }, false});
     m_overlayItems.push_back({"Abrir NXToggle", [this]() {
         closeOverlay();
+        m_jingles.stopPlayback(m_audio);
         cards::Game toggle;
         toggle.path = kNxToggleNro;
         toggle.name = "NXToggle";
@@ -1614,22 +1706,27 @@ void XciFlowActivity::openQuickMenu() {
 #ifdef SWITCHU_MENU
     m_overlayItems.push_back({"Suspender consola", [this]() {
         closeOverlay();
+        m_jingles.stopPlayback(m_audio);
         m_launcher.enterSleep();
     }, false});
     m_overlayItems.push_back({"Reiniciar consola", [this]() {
         closeOverlay();
+        m_jingles.stopPlayback(m_audio);
         m_launcher.reboot();
     }, false});
     m_overlayItems.push_back({"Apagar consola", [this]() {
         closeOverlay();
+        m_jingles.stopPlayback(m_audio);
         m_launcher.shutdown();
     }, true});
 #endif
 
-    m_overlaySel = 0;
+    const int nItems = static_cast<int>(m_overlayItems.size());
+    m_overlaySel = (preserveSel >= 0 && nItems > 0) ? std::clamp(preserveSel, 0, nItems - 1) : 0;
     m_overlayOpen = true;
-    m_jingles.stopPlayback(m_audio);
-    m_audio.play("open_modal");
+    if (playOpenSfx) {
+        m_audio.play("open_modal");
+    }
     app().requestRedraw();
 }
 
@@ -2122,7 +2219,8 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_jingles.update(clampedDt, m_audio)) {
         app().requestRedraw();
     }
-    if (m_initialScansStarted && m_sysStatus.wifiConnected && !m_lists[0].empty() && !isBusy()) {
+    if (m_initialScansStarted && m_cartridgeSoundsEnabled &&
+        m_sysStatus.wifiConnected && !m_lists[0].empty() && !isBusy()) {
         m_jingles.syncForCartridges(m_lists[0], true, false);
     }
     if (m_introAlpha < 1.f) {
@@ -2224,7 +2322,8 @@ void XciFlowActivity::onUpdate(float dt) {
         if (m_category == Category::Cartridges) {
             m_artCache.prefetch(m_lists[0], m_sel[0], ArtStyle::Cartridge);
         }
-        if (m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+        requestBannerForFocused();
+        if (m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
             m_jingles.syncForCartridges(m_lists[0], true, m_xciScanWasForced);
         }
         app().requestRedraw();
@@ -2244,6 +2343,7 @@ void XciFlowActivity::onUpdate(float dt) {
         rebuildFilteredInstalled();
         if (m_category != Category::Cartridges) {
             m_artCache.prefetch(activeList(), activeSel(), ArtStyle::SquareIcon);
+            requestBannerForFocused();
         }
         app().requestRedraw();
     }
@@ -2270,8 +2370,9 @@ void XciFlowActivity::onUpdate(float dt) {
             rebuildFilteredInstalled();
             if (m_category == Category::Cartridges) {
                 m_artCache.prefetch(m_lists[0], m_sel[0], ArtStyle::Cartridge);
+                requestBannerForFocused();
             }
-            if (m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+            if (m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
                 m_jingles.syncForCartridges(m_lists[0], true, false);
             }
             app().requestRedraw();
@@ -2478,8 +2579,14 @@ void XciFlowActivity::onUpdate(float dt) {
         }
     }
 
-    // 3. Smooth scroll & category pill interpolation
+    // 3. Smooth scroll, category pill, layout transition & banner crossfade interpolation
     m_topBar.update(clampedDt, m_category);
+    if (m_layoutManager.update(clampedDt)) {
+        app().requestRedraw();
+    }
+    if (m_bannerCache.update(clampedDt)) {
+        app().requestRedraw();
+    }
     if (!m_touchDragging) {
         const float targetScroll = static_cast<float>(activeSel());
         const float k = 1.f - std::exp(-12.5f * clampedDt);
@@ -2487,8 +2594,11 @@ void XciFlowActivity::onUpdate(float dt) {
         if (std::abs(targetScroll - activeScroll()) < 0.001f) activeScroll() = targetScroll;
     }
 
-    // 4. Upload up to 2 decoded textures per frame on GPU thread
+    // 4. Upload up to 2 decoded cartridge textures + 1 banner texture per frame on GPU thread
     if (m_artCache.pumpUploads(app().gpu(), app().renderer(), m_time, 2)) {
+        app().requestRedraw();
+    }
+    if (m_bannerCache.pumpUploads(app().gpu(), app().renderer(), m_time)) {
         app().requestRedraw();
     }
 
@@ -2613,22 +2723,7 @@ void XciFlowActivity::onUpdate(float dt) {
 
     if (in.isDown(B::A) && m_actionCooldown <= 0.f) {
         if (m_rDown) m_rConsumed = true;
-        if (const cards::Game* g = focusedItem()) {
-            const cards::Game copy = *g;
-            if (m_category == Category::Cartridges) {
-                if (m_xci.isMounted(copy)) {
-                    launchMountedCartridge(copy);
-                } else if (hasMountedCartridge()) {
-                    beginEject(copy.xciPath);
-                } else {
-                    beginMount(copy);
-                }
-            } else if (m_category == Category::InstalledApps) {
-                launchInstalledApp(copy, /*titleOverride=*/false);
-            } else {
-                launchAppletNro(copy);
-            }
-        }
+        activateFocusedItem(/*titleOverride=*/false);
         return;
     }
 
@@ -2645,6 +2740,12 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     if (in.isDown(B::X)) {
+        if (m_rDown) m_rConsumed = true;
+        cycleCartridgeLayout();
+        return;
+    }
+
+    if (in.isDown(B::Y)) {
         if (m_rDown) m_rConsumed = true;
         if (m_nextendoEnabled && m_sysStatus.wifiConnected) {
             m_nextendoNextPollAt = m_time + 0.1f;
@@ -2666,14 +2767,19 @@ void XciFlowActivity::onUpdate(float dt) {
     }
 
     // Touch controls
+    const ArtStyle activeStyle = (m_category == Category::Cartridges)
+        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const LayoutVisualStyle activeVis = m_layoutManager.evaluateVisualStyle(activeStyle);
+
     if (in.touchDown()) {
         const float tx = in.touchX();
         const float ty = in.touchY();
         m_touchOnSettingsBtn = m_topBar.hitTestSettings(tx, ty);
-        m_touchOnCarousel = !m_touchOnSettingsBtn && (ty > 140.f && ty < 680.f);
+        m_touchOnActionBtn = !m_touchOnSettingsBtn && m_topBar.hitTestAction(tx, ty);
+        m_touchOnCarousel = !m_touchOnSettingsBtn && !m_touchOnActionBtn && (ty > 140.f && ty < 712.f);
         m_touchDragging = false;
         m_touchStartScroll = activeScroll();
-        if (m_touchOnSettingsBtn) {
+        if (m_touchOnSettingsBtn || m_touchOnActionBtn) {
             app().requestRedraw();
         }
     }
@@ -2683,12 +2789,19 @@ void XciFlowActivity::onUpdate(float dt) {
             app().requestRedraw();
         }
     }
+    if (in.isTouching() && m_touchOnActionBtn) {
+        if (!m_topBar.hitTestAction(in.touchX(), in.touchY())) {
+            m_touchOnActionBtn = false;
+            app().requestRedraw();
+        }
+    }
     if (in.isTouching() && m_touchOnCarousel && !activeList().empty()) {
         const float dx = in.touchX() - in.touchStartX();
         if (!m_touchDragging && std::abs(dx) > 16.f) m_touchDragging = true;
         if (m_touchDragging) {
             const float last = static_cast<float>(activeList().size() - 1);
-            activeScroll() = std::clamp(m_touchStartScroll - dx / 220.f, -0.35f, last + 0.35f);
+            const float dragDiv = std::max(80.f, activeVis.dragPixelsPerItem);
+            activeScroll() = std::clamp(m_touchStartScroll - dx / dragDiv, -0.35f, last + 0.35f);
             const int near = std::clamp(static_cast<int>(std::lround(activeScroll())), 0, static_cast<int>(last));
             if (near != activeSel()) selectIndex(near, true);
         }
@@ -2697,7 +2810,9 @@ void XciFlowActivity::onUpdate(float dt) {
         const float tx = in.touchX();
         const float ty = in.touchY();
         const bool wasSettingsPressed = m_touchOnSettingsBtn;
+        const bool wasActionPressed = m_touchOnActionBtn;
         m_touchOnSettingsBtn = false;
+        m_touchOnActionBtn = false;
         if (wasSettingsPressed) {
             m_touchOnCarousel = false;
             m_touchDragging = false;
@@ -2705,6 +2820,15 @@ void XciFlowActivity::onUpdate(float dt) {
             if (m_topBar.hitTestSettings(tx, ty)) {
                 if (m_rDown) m_rConsumed = true;
                 openQuickMenu();
+                return;
+            }
+        } else if (wasActionPressed) {
+            m_touchOnCarousel = false;
+            m_touchDragging = false;
+            app().requestRedraw();
+            if (m_topBar.hitTestAction(tx, ty)) {
+                if (m_rDown) m_rConsumed = true;
+                activateFocusedItem(in.isHeld(B::R));
                 return;
             }
         } else if (m_touchDragging) {
@@ -2717,29 +2841,21 @@ void XciFlowActivity::onUpdate(float dt) {
                 if (m_rDown) m_rConsumed = true;
                 openQuickMenu();
                 return;
-            } else if (const int arrowDir = m_carousel.hitTestArrow(tx, ty); arrowDir != 0 && !activeList().empty()) {
+            } else if (m_topBar.hitTestAction(tx, ty)) {
+                if (m_rDown) m_rConsumed = true;
+                activateFocusedItem(in.isHeld(B::R));
+                return;
+            } else if (const int arrowDir = m_carousel.hitTestArrow(tx, ty, activeStyle, m_layoutManager);
+                       arrowDir != 0 && !activeList().empty()) {
                 selectIndex(activeSel() + arrowDir, true);
             } else if (m_touchOnCarousel && !activeList().empty()) {
-                const ArtStyle style = (m_category == Category::Cartridges)
-                    ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
                 const int hit = m_carousel.hitTest(tx, ty, static_cast<int>(activeList().size()),
-                                                   activeScroll(), style);
+                                                   activeScroll(), activeStyle, m_layoutManager);
                 if (hit >= 0) {
                     if (hit != activeSel()) {
                         selectIndex(hit, true);
                     } else if (m_actionCooldown <= 0.f) {
-                        if (const cards::Game* g = focusedItem()) {
-                            const cards::Game copy = *g;
-                            if (m_category == Category::Cartridges) {
-                                if (m_xci.isMounted(copy)) launchMountedCartridge(copy);
-                                else if (hasMountedCartridge()) beginEject(copy.xciPath);
-                                else beginMount(copy);
-                            } else if (m_category == Category::InstalledApps) {
-                                launchInstalledApp(copy, in.isHeld(B::R));
-                            } else {
-                                launchAppletNro(copy);
-                            }
-                        }
+                        activateFocusedItem(in.isHeld(B::R));
                     }
                 }
             }
@@ -2749,16 +2865,25 @@ void XciFlowActivity::onUpdate(float dt) {
 }
 
 void XciFlowActivity::drawBackground(nxui::Renderer& r) {
-    // Solid pure black background (#000000), completely clean without bottom bar
+    // Solid pure black background (#000000)
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
 
-    // Subtle radial ambient glow behind active center item, fading smoothly into #000000
-    if (m_ambientGlowTex.valid() && m_glowCurrent.a > 0.005f) {
+    const ArtStyle style = (m_category == Category::Cartridges)
+        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(style);
+
+    // Full-screen game banner + cinematic scrims (fades smoothly in/out during layout transitions)
+    if (vis.bannerOpacity > 0.005f && !activeList().empty()) {
+        m_bannerCache.draw(r, vis.bannerOpacity * m_introAlpha, m_time, m_glowCurrent);
+    }
+
+    // Subtle radial ambient glow behind active center item, scaled by active layout style
+    if (m_ambientGlowTex.valid() && m_glowCurrent.a > 0.005f && vis.ambientGlowOpacity > 0.005f) {
         constexpr float cx = 640.f;
-        constexpr float cy = 420.f;
+        const float cy = 420.f + 150.f * vis.heroAlignT;
         constexpr float w  = 960.f;
         constexpr float h  = 640.f;
-        const float opacity = 0.80f * m_glowCurrent.a * m_introAlpha;
+        const float opacity = 0.80f * m_glowCurrent.a * m_introAlpha * vis.ambientGlowOpacity;
         r.drawTexture(&m_ambientGlowTex,
                       {cx - w * 0.5f, cy - h * 0.5f, w, h},
                       nxui::Color(m_glowCurrent.r, m_glowCurrent.g, m_glowCurrent.b, opacity));
@@ -2777,7 +2902,7 @@ void XciFlowActivity::drawEmptyState(nxui::Renderer& r) {
     const nxui::Vec2 sz = m_subFont.measure(msg);
     r.drawText(msg, {(1280.f - sz.x) * 0.5f, 380.f}, &m_subFont,
                nxui::Color(0.68f, 0.72f, 0.78f, 0.90f * m_introAlpha), 1.f);
-    const char* hint = "Pulsa [X] para re-escanear  •  [+] Menu";
+    const char* hint = "Pulsa [Y] para re-escanear  •  [+] Menu";
     const nxui::Vec2 hsz = m_subFont.measure(hint);
     r.drawText(hint, {(1280.f - hsz.x * 0.85f) * 0.5f, 418.f}, &m_subFont,
                nxui::Color(0.45f, 0.50f, 0.58f, 0.85f * m_introAlpha), 0.85f);
@@ -2790,7 +2915,12 @@ void XciFlowActivity::drawToast(nxui::Renderer& r) {
     const float padX = 28.f;
     const float w = std::min(900.f, sz.x * 0.9f + padX * 2.f);
     const float h = 40.f;
-    const nxui::Rect box{(1280.f - w) * 0.5f, 668.f, w, h};
+    const ArtStyle style = (m_category == Category::Cartridges)
+        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const float heroT = std::clamp(m_layoutManager.evaluateVisualStyle(style).heroAlignT, 0.f, 1.f);
+    // Avoid overlapping the bottom cartridge strip when banner hero layout is active
+    const float toastY = (heroT > 0.35f) ? 104.f : 668.f;
+    const nxui::Rect box{(1280.f - w) * 0.5f, toastY, w, h};
     const nxui::Color bg = m_toastError
         ? nxui::Color(0.32f, 0.08f, 0.10f, 0.94f * a)
         : nxui::Color(0.11f, 0.14f, 0.19f, 0.94f * a);
@@ -2952,6 +3082,40 @@ void XciFlowActivity::drawOverlay(nxui::Renderer& r) {
         const nxui::Vec2 lsz = m_subFont.measure(opt.label);
         r.drawText(opt.label, {row.x + 20.f, row.y + (row.height - lsz.y * 0.92f) * 0.5f},
                    &m_subFont, col, 0.92f);
+
+        // Sleek visual ON/OFF toggle switch pill on right side of toggle rows
+        if (opt.isToggle) {
+            constexpr float kSwW = 46.f;
+            constexpr float kSwH = 24.f;
+            constexpr float kSwR = kSwH * 0.5f;
+            const float swX = row.right() - 18.f - kSwW;
+            const float swY = row.y + (row.height - kSwH) * 0.5f;
+            const nxui::Rect track{swX, swY, kSwW, kSwH};
+
+            const nxui::Color trackBg = opt.toggleOn
+                ? (sel ? nxui::Color(0.22f, 0.90f, 0.62f, 0.98f)
+                       : nxui::Color(0.14f, 0.72f, 0.96f, 0.95f))
+                : nxui::Color(0.24f, 0.27f, 0.33f, 0.95f);
+            const nxui::Color trackBorder = opt.toggleOn
+                ? nxui::Color(0.68f, 0.96f, 1.0f, 0.88f)
+                : nxui::Color(0.42f, 0.46f, 0.54f, 0.75f);
+            r.drawRoundedRect(track, trackBg, kSwR);
+            r.drawRoundedRectOutline(track, trackBorder, kSwR, 1.2f);
+
+            const float knobR = 8.5f;
+            const float knobCx = opt.toggleOn ? (swX + kSwW - kSwR) : (swX + kSwR);
+            const float knobCy = swY + kSwR;
+            r.drawCircle({knobCx, knobCy}, knobR, nxui::Color(0.98f, 0.99f, 1.0f, 1.0f), 18);
+
+            const char* stateTxt = opt.toggleOn ? "ON" : "OFF";
+            const float stScale = 0.78f;
+            const nxui::Vec2 stSz = m_subFont.measure(stateTxt);
+            const nxui::Color stCol = opt.toggleOn
+                ? nxui::Color(0.92f, 0.98f, 1.0f, 0.96f)
+                : nxui::Color(0.62f, 0.66f, 0.74f, 0.92f);
+            r.drawText(stateTxt, {swX - 10.f - stSz.x * stScale, row.y + (row.height - stSz.y * stScale) * 0.5f},
+                       &m_subFont, stCol, stScale);
+        }
     }
 }
 
@@ -2963,6 +3127,9 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     const auto& list = activeList();
     const int mountedIdx = findMountedCartridgeIndex();
     const int runningInstalledIdx = (m_category == Category::InstalledApps) ? findRunningInstalledIndex() : -1;
+    const ArtStyle activeStyle = (m_category == Category::Cartridges)
+        ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+    const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(activeStyle);
 
     TopCategoryBar::DrawParams hdr{};
     hdr.active = m_category;
@@ -2975,27 +3142,50 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     hdr.sysStatus = m_sysStatus;
     hdr.nowSec = m_time;
     hdr.alpha = m_introAlpha;
+    hdr.heroAlignT = list.empty() ? 0.f : vis.heroAlignT;
     hdr.settingsPressed = m_touchOnSettingsBtn;
+    hdr.actionPressed = m_touchOnActionBtn;
 
     if (const cards::Game* cur = focusedItem()) {
         hdr.focused.title = cur->name;
         if (m_category == Category::Cartridges) {
+            const bool isCurMounted = (mountedIdx >= 0 && mountedIdx == activeSel());
             hdr.focused.versionTag = normalizeVersionTag(cur->version.empty() ? "v1.0.0" : cur->version);
             hdr.focused.latestVersionTag = cur->xciLatestVersion;
             hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
             hdr.focused.hasDlc = cur->xciHasDlc;
             hdr.focused.useUpdatePrefix = true;
             hdr.focused.sizeBytes = cur->xciSizeBytes;
+            hdr.focused.isMounted = isCurMounted;
+            // Real metadata subtitle (publisher + storage medium)
+            std::string mediaTag = cur->xciIsUsb
+                ? (cur->xciUsbLabel.empty() ? std::string("USB") : ("USB: " + cur->xciUsbLabel))
+                : std::string("microSD");
+            hdr.focused.subtitle = !cur->author.empty()
+                ? (cur->author + "  •  " + mediaTag)
+                : mediaTag;
+            if (isCurMounted) {
+                hdr.focused.actionLabel = "Iniciar";
+            } else if (hasMountedCartridge()) {
+                hdr.focused.actionLabel = "Cambiar cartucho";
+            } else {
+                hdr.focused.actionLabel = "Insertar cartucho";
+            }
         } else if (m_category == Category::InstalledApps) {
+            const bool isCurRunning = (runningInstalledIdx >= 0 && runningInstalledIdx == activeSel());
             hdr.focused.versionTag = normalizeVersionTag(cur->version);
             hdr.focused.latestVersionTag = cur->xciLatestVersion;
             hdr.focused.hasAvailableUpdate = cur->xciHasAvailableUpdate && !cur->xciLatestVersion.empty();
             hdr.focused.useUpdatePrefix = true;
-            hdr.focused.isRunning = (runningInstalledIdx >= 0 && runningInstalledIdx == activeSel());
+            hdr.focused.isRunning = isCurRunning;
+            hdr.focused.subtitle = cur->author;
+            hdr.focused.actionLabel = isCurRunning ? "Reanudar" : "Iniciar";
         } else {
             hdr.focused.versionTag = normalizeVersionTag(cur->version);
             hdr.focused.useUpdatePrefix = false;
             hdr.focused.sizeBytes = cur->xciSizeBytes;
+            hdr.focused.subtitle = cur->author;
+            hdr.focused.actionLabel = "Abrir NRO";
         }
         if (m_nextendoEnabled && !m_nextendoPlayers.empty()) {
             const std::uint64_t nxTid = cards::nextendoTitleId(*cur);
@@ -3044,7 +3234,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         drawEmptyState(r);
     } else {
         FlowCarousel::RenderParams params;
-        params.style = (m_category == Category::Cartridges) ? ArtStyle::Cartridge : ArtStyle::SquareIcon;
+        params.style = activeStyle;
         params.scroll = activeScroll();
         params.focusIndex = activeSel();
         params.mountedIndex = (m_category == Category::Cartridges) ? mountedIdx : -1;
@@ -3066,7 +3256,7 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
         params.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
         params.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
 
-        m_carousel.draw(r, list, m_artCache, m_slotView, params);
+        m_carousel.draw(r, list, m_artCache, m_slotView, m_layoutManager, params);
     }
 
     drawToast(r);

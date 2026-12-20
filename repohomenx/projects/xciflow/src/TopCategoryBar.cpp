@@ -568,28 +568,102 @@ void drawCheckmarkIcon(nxui::Renderer& r, float cx, float cy, const nxui::Color&
     r.drawLine({cx - 1.2f, cy + 3.9f}, {cx + 4.8f, cy - 3.8f}, col, 2.0f);
 }
 
-void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* subFont,
-                           const TopCategoryBar::FocusedMeta& meta, float nowSec, float alpha) {
-    if (!subFont) return;
+inline float lerpVal(float a, float b, float t) {
+    return a + (b - a) * t;
+}
 
+inline float smoothRange(float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+void drawHeroActionButton(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* subFont,
+                          float x, float y, const std::string& label,
+                          bool pressed, float alpha, nxui::Rect& outRect) {
+    if (alpha <= 0.01f || label.empty()) {
+        outRect = {};
+        return;
+    }
+    nxui::Font* textFont = tabFont ? tabFont : subFont;
+    const float textScale = tabFont ? 0.88f : 0.96f;
+    const nxui::Vec2 tsz = textFont ? textFont->measure(label) : nxui::Vec2{76.f, 20.f};
+    const float textW = tsz.x * textScale;
+
+    constexpr float kBtnH   = 46.f;
+    constexpr float kBtnR   = kBtnH * 0.5f;
+    constexpr float kPadL   = 11.f;
+    constexpr float kBadgeD = 26.f;
+    constexpr float kGap1   = 13.f;
+    constexpr float kGap2   = 18.f;
+    constexpr float kChevW  = 8.f;
+    constexpr float kPadR   = 18.f;
+
+    const float btnW = std::max(182.f, kPadL + kBadgeD + kGap1 + textW + kGap2 + kChevW + kPadR);
+    const nxui::Rect pill{x, y, btnW, kBtnH};
+    outRect = pill;
+
+    const float cy = y + kBtnH * 0.5f;
+    const nxui::Color glowOuter(0.10f, 0.72f, 1.0f, (pressed ? 0.34f : 0.20f) * alpha);
+    const nxui::Color glowInner(0.22f, 0.84f, 1.0f, (pressed ? 0.44f : 0.28f) * alpha);
+    const nxui::Color bgCol = pressed
+        ? nxui::Color(0.11f, 0.44f, 0.68f, 0.96f * alpha)
+        : nxui::Color(0.035f, 0.062f, 0.110f, 0.84f * alpha);
+    const nxui::Color borderCol = pressed
+        ? nxui::Color(0.68f, 0.96f, 1.0f, 0.98f * alpha)
+        : nxui::Color(0.26f, 0.80f, 1.0f, 0.94f * alpha);
+
+    r.drawRoundedRect({pill.x - 5.f, pill.y - 5.f, pill.width + 10.f, pill.height + 10.f}, glowOuter, kBtnR + 5.f);
+    r.drawRoundedRect({pill.x - 2.f, pill.y - 2.f, pill.width + 4.f, pill.height + 4.f}, glowInner, kBtnR + 2.f);
+    r.drawRoundedRect(pill, bgCol, kBtnR);
+    r.drawRoundedRectOutline(pill, borderCol, kBtnR, pressed ? 2.2f : 1.9f);
+
+    // Crisp white circular (A) controller button badge
+    const float badgeCx = x + kPadL + kBadgeD * 0.5f;
+    r.drawCircle({badgeCx, cy}, kBadgeD * 0.5f, nxui::Color(0.96f, 0.98f, 1.0f, alpha), 24);
+    if (textFont) {
+        const float aScale = tabFont ? 0.74f : 0.80f;
+        const nxui::Vec2 asz = textFont->measure("A");
+        r.drawText("A", {badgeCx - asz.x * aScale * 0.5f, cy - asz.y * aScale * 0.5f},
+                   textFont, nxui::Color(0.05f, 0.08f, 0.14f, alpha), aScale);
+
+        const float tx = x + kPadL + kBadgeD + kGap1;
+        const float ty = cy - tsz.y * textScale * 0.5f;
+        r.drawText(label, {tx, ty}, textFont, nxui::Color(0.98f, 0.99f, 1.0f, alpha), textScale);
+    }
+
+    // Minimalist right chevron ">"
+    const float chevX = x + btnW - kPadR - kChevW * 0.5f;
+    const nxui::Color chevCol(0.76f, 0.92f, 1.0f, 0.94f * alpha);
+    r.drawLine({chevX - 3.5f, cy - 6.0f}, {chevX + 3.5f, cy}, chevCol, 2.0f);
+    r.drawLine({chevX - 3.5f, cy + 6.0f}, {chevX + 3.5f, cy}, chevCol, 2.0f);
+    r.drawCircle({chevX + 3.5f, cy}, 1.0f, chevCol, 8);
+}
+
+void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* subFont,
+                           const TopCategoryBar::FocusedMeta& meta, float nowSec,
+                           float alpha, float heroAlignT, float& outBottomY) {
+    constexpr float kHeroX = 52.f;
     const float pillH = 30.f;
     const float pillR = pillH * 0.5f;
-    const float pillY = 150.f;
+    const float pillY = lerpVal(150.f, 236.f, heroAlignT);
     const float pillCy = pillY + pillH * 0.5f;
     const float gap = 12.f;
     const float textScale = 0.78f;
+    outBottomY = pillY;
+    if (!subFont) return;
 
     // Transient status pill (e.g. "Montando cartucho virtual...") replaces metadata row while busy
     if (!meta.statusNote.empty()) {
         const nxui::Vec2 ssz = subFont->measure(meta.statusNote);
         const float w = ssz.x * textScale + 32.f;
-        const float x = (1280.f - w) * 0.5f;
+        const float x = lerpVal((1280.f - w) * 0.5f, kHeroX, heroAlignT);
         const nxui::Rect pill{x, pillY, w, pillH};
         r.drawRoundedRect(pill, nxui::Color(0.06f, 0.14f, 0.22f, 0.94f * alpha), pillR);
         r.drawRoundedRectOutline(pill, nxui::Color(0.24f, 0.76f, 1.0f, 0.85f * alpha), pillR, 1.4f);
         r.drawText(meta.statusNote,
                    {x + (w - ssz.x * textScale) * 0.5f, pillY + (pillH - ssz.y * textScale) * 0.5f},
                    subFont, nxui::Color(0.74f, 0.93f, 1.0f, alpha), textScale);
+        outBottomY = pillY + pillH;
         return;
     }
 
@@ -598,9 +672,10 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
     const bool showDlc = meta.hasDlc;
     const bool showSize = (meta.sizeBytes > 0);
     const bool showRunning = meta.isRunning;
+    const bool showMountedHero = meta.isMounted && (heroAlignT > 0.05f);
     const bool showNextendo = meta.hasNextendo && meta.nextendoPlayers >= 0;
 
-    if (!showVer && !showDlc && !showSize && !showRunning && !showNextendo) return;
+    if (!showVer && !showDlc && !showSize && !showRunning && !showMountedHero && !showNextendo) return;
 
     // 1. Measure Update / Version badge
     std::string updLabel;
@@ -659,16 +734,27 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         runW = kDotR * 2.f + kDotGap + runTextW + 28.f;
     }
 
+    // 3b. Measure Mounted badge (shown inline in hero layouts where recessed slot is hidden)
+    const std::string mntLabel = "Insertado";
+    float mntW = 0.f;
+    float mntTextW = 0.f;
+    if (showMountedHero) {
+        mntTextW = subFont->measure(mntLabel).x * textScale;
+        mntW = kDotR * 2.f + kDotGap + mntTextW + 26.f;
+    }
+
     float totalW = 0.f;
     int count = 0;
-    if (showVer)     { totalW += updW;  ++count; }
-    if (showDlc)     { totalW += dlcW;  ++count; }
-    if (showSize)    { totalW += sizeW; ++count; }
-    if (showRunning) { totalW += runW;  ++count; }
+    if (showVer)         { totalW += updW;  ++count; }
+    if (showDlc)         { totalW += dlcW;  ++count; }
+    if (showSize)        { totalW += sizeW; ++count; }
+    if (showRunning)     { totalW += runW;  ++count; }
+    if (showMountedHero) { totalW += mntW;  ++count; }
     if (count > 1) totalW += gap * static_cast<float>(count - 1);
 
-    float curX = (1280.f - totalW) * 0.5f;
+    float curX = lerpVal((1280.f - totalW) * 0.5f, kHeroX, heroAlignT);
     const float pulse = 0.88f + 0.12f * std::sin(nowSec * 3.0f);
+    if (count > 0) outBottomY = pillY + pillH;
 
     // Draw Badge 1: Update / Version (or Amber Update-Available warning just like XCI Loader NX)
     if (showVer) {
@@ -765,9 +851,29 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         const nxui::Vec2 rsz = subFont->measure(runLabel);
         r.drawText(runLabel, {x0 + kDotR * 2.f + kDotGap, pillY + (pillH - rsz.y * textScale) * 0.5f},
                    subFont, nxui::Color(0.94f, 1.0f, 0.96f, alpha), textScale);
+        curX += runW + gap;
     }
 
-    // Second row centered directly below Update/Size: Nextendo active players pill for selected title
+    // Draw Badge 3b: Mounted cartridge pill in hero banner layouts
+    if (showMountedHero) {
+        const float ma = alpha * smoothRange(0.05f, 0.65f, heroAlignT);
+        const nxui::Rect pill{curX, pillY, mntW, pillH};
+        r.drawRoundedRect({pill.x - 3.5f, pill.y - 3.5f, pill.width + 7.f, pill.height + 7.f},
+                          nxui::Color(0.10f, 0.78f, 1.0f, 0.22f * pulse * ma), pillR + 3.5f);
+        r.drawRoundedRect(pill, nxui::Color(0.05f, 0.18f, 0.28f, 0.94f * ma), pillR);
+        r.drawRoundedRectOutline(pill, nxui::Color(0.28f, 0.86f, 1.0f, 0.94f * ma), pillR, 1.5f);
+
+        const float innerW = kDotR * 2.f + kDotGap + mntTextW;
+        const float x0 = curX + (mntW - innerW) * 0.5f;
+        r.drawCircle({x0 + kDotR, pillCy}, kDotR + 2.5f, nxui::Color(0.24f, 0.88f, 1.0f, 0.30f * ma), 16);
+        r.drawCircle({x0 + kDotR, pillCy}, kDotR, nxui::Color(0.32f, 0.92f, 1.0f, ma), 16);
+
+        const nxui::Vec2 msz = subFont->measure(mntLabel);
+        r.drawText(mntLabel, {x0 + kDotR * 2.f + kDotGap, pillY + (pillH - msz.y * textScale) * 0.5f},
+                   subFont, nxui::Color(0.94f, 0.98f, 1.0f, ma), textScale);
+    }
+
+    // Second row directly below Update/Size: Nextendo active players pill for selected title
     if (showNextendo) {
         std::string countStr;
         if (meta.nextendoPlayers >= 1000) {
@@ -784,7 +890,7 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         const float nxScale = 0.76f;
         const float nxH = 27.f;
         const float nxR = nxH * 0.5f;
-        const bool hasRowAbove = showVer || showDlc || showSize || showRunning;
+        const bool hasRowAbove = showVer || showDlc || showSize || showRunning || showMountedHero;
         const float nxY = hasRowAbove ? (pillY + pillH + 8.f) : pillY;
         const float nxCy = nxY + nxH * 0.5f;
         constexpr float kNxDotR = 4.2f;
@@ -793,8 +899,9 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         const nxui::Vec2 nsz = subFont->measure(nxLabel);
         const float innerW = kNxDotR * 2.f + kNxDotGap + nsz.x * nxScale;
         const float nxW = innerW + 28.f;
-        const float nxX = (1280.f - nxW) * 0.5f;
+        const float nxX = lerpVal((1280.f - nxW) * 0.5f, kHeroX, heroAlignT);
         const nxui::Rect nxPill{nxX, nxY, nxW, nxH};
+        outBottomY = nxY + nxH;
         const bool active = (meta.nextendoPlayers > 0);
 
         if (active) {
@@ -935,26 +1042,73 @@ void TopCategoryBar::draw(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* ti
     drawStorageCard(r, subFont, params.storage, alpha);
     drawClockAndDate(r, subFont, params.clock, params.sysStatus, alpha);
 
-    // 5. Selected game title centered above the carousel (maxW keeps clear margin from status/clock/date)
+    // 5. Selected game title (smoothly transitions between centered top header and left hero title)
+    const float heroT = std::clamp(params.heroAlignT, 0.f, 1.f);
+    constexpr float kHeroX = 52.f;
+
     if (titleFont && !params.focused.title.empty()) {
         std::string display = params.focused.title;
-        constexpr float kMaxTitleW = 700.f;
-        const float scale = 0.94f;
-        nxui::Vec2 sz = titleFont->measure(display);
-        if (sz.x * scale > kMaxTitleW && display.size() > 10) {
-            while (display.size() > 6 && titleFont->measure(display + "...").x * scale > kMaxTitleW) {
+        const float maxW = lerpVal(700.f, 650.f, heroT);
+        nxui::Vec2 rawSz = titleFont->measure(display);
+        const float heroTargetScale = (rawSz.x > 1.f)
+            ? std::clamp(650.f / rawSz.x, 0.94f, 1.24f)
+            : 1.24f;
+        const float scale = lerpVal(0.94f, heroTargetScale, heroT);
+        nxui::Vec2 sz = rawSz;
+        if (sz.x * scale > maxW && display.size() > 10) {
+            while (display.size() > 6 && titleFont->measure(display + "...").x * scale > maxW) {
                 popUtf8Char(display);
             }
             display += "...";
             sz = titleFont->measure(display);
         }
-        const float tx = (1280.f - sz.x * scale) * 0.5f;
-        const float ty = 109.f;
-        r.drawText(display, {tx, ty}, titleFont, nxui::Color(0.97f, 0.98f, 1.0f, alpha), scale);
+        const float centerX = (1280.f - sz.x * scale) * 0.5f;
+        const float tx = lerpVal(centerX, kHeroX, heroT);
+        const float ty = lerpVal(109.f, 176.f, heroT);
+        if (heroT > 0.02f) {
+            r.drawText(display, {tx + 2.f, ty + 2.5f}, titleFont,
+                       nxui::Color(0.01f, 0.02f, 0.04f, 0.68f * heroT * alpha), scale);
+        }
+        r.drawText(display, {tx, ty}, titleFont, nxui::Color(0.98f, 0.99f, 1.0f, alpha), scale);
     }
 
     // 6. Metadata badges row directly beneath the title
-    drawFocusedMetaBadges(r, tabFont, subFont, params.focused, params.nowSec, alpha);
+    float metaBottomY = lerpVal(150.f, 236.f, heroT);
+    drawFocusedMetaBadges(r, tabFont, subFont, params.focused, params.nowSec, alpha, heroT, metaBottomY);
+
+    // 7. Banner hero real metadata subtitle & interactive (A) primary action pill
+    m_actionVisible = false;
+    m_actionRect = {};
+    if (heroT > 0.04f && !params.focused.title.empty()) {
+        const float heroAlpha = smoothRange(0.20f, 1.0f, heroT) * alpha;
+        const float slideX = (1.f - smoothRange(0.15f, 1.0f, heroT)) * -14.f;
+        float curY = std::max(276.f, metaBottomY + 14.f);
+
+        if (subFont && !params.focused.subtitle.empty() && !params.focused.hasNextendo && params.focused.statusNote.empty()) {
+            std::string subDisp = params.focused.subtitle;
+            const float subScale = 0.88f;
+            if (subFont->measure(subDisp).x * subScale > 560.f && subDisp.size() > 10) {
+                while (subDisp.size() > 6 && subFont->measure(subDisp + "...").x * subScale > 560.f) {
+                    popUtf8Char(subDisp);
+                }
+                subDisp += "...";
+            }
+            r.drawText(subDisp, {kHeroX + slideX + 1.5f, curY + 1.5f}, subFont,
+                       nxui::Color(0.01f, 0.02f, 0.04f, 0.65f * heroAlpha), subScale);
+            r.drawText(subDisp, {kHeroX + slideX, curY}, subFont,
+                       nxui::Color(0.86f, 0.90f, 0.96f, 0.92f * heroAlpha), subScale);
+            curY += 32.f;
+        } else if (params.focused.hasNextendo || !params.focused.statusNote.empty()) {
+            curY += 6.f;
+        }
+
+        if (!params.focused.actionLabel.empty() && params.focused.statusNote.empty()) {
+            const float btnY = std::min(curY + 8.f, 368.f);
+            drawHeroActionButton(r, tabFont, subFont, kHeroX + slideX, btnY,
+                                 params.focused.actionLabel, params.actionPressed, heroAlpha, m_actionRect);
+            m_actionVisible = (heroT >= 0.45f && heroAlpha > 0.25f && m_actionRect.width > 0.f);
+        }
+    }
 }
 
 int TopCategoryBar::hitTestTab(float x, float y) const {
@@ -971,6 +1125,17 @@ bool TopCategoryBar::hitTestSettings(float x, float y) const {
         m_settingsRect.y - 8.f,
         m_settingsRect.width + 16.f,
         m_settingsRect.height + 16.f,
+    };
+    return hit.contains(x, y);
+}
+
+bool TopCategoryBar::hitTestAction(float x, float y) const {
+    if (!m_actionVisible || m_actionRect.width <= 0.f || m_actionRect.height <= 0.f) return false;
+    const nxui::Rect hit{
+        m_actionRect.x - 6.f,
+        m_actionRect.y - 6.f,
+        m_actionRect.width + 12.f,
+        m_actionRect.height + 12.f,
     };
     return hit.contains(x, y);
 }

@@ -20,11 +20,12 @@ enum class Category : int {
 };
 
 // Complete top bar and selected-item header for XCI Flow:
-// - Top-left: "XCI Flow" branding ("XCI" white, "Flow" cyan accent)
+// - Top-left: "XCI Flow" branding ("XCI" white, "Flow" cyan accent) + touch settings button
 // - Top-center: [L] [Cartuchos | Apps instaladas | Apps NRO] [R] + "X / Y" counter
 // - Top-right: microSD & USB storage card with vector icons and cyan progress bars,
 //              plus compact 12-hour 7-segment digital clock (AM/PM) and full Spanish date
-// - Center above carousel: focused game title + Update (with newer-version warning) & Size badges
+// - Focused game info block: smoothly morphs between centered CoverFlow header (heroAlignT = 0)
+//   and left-aligned banner hero layout with interactive (A) action pill (heroAlignT = 1).
 class TopCategoryBar {
 public:
     static constexpr int kTabCount = static_cast<int>(Category::Count);
@@ -50,6 +51,8 @@ public:
 
     struct FocusedMeta {
         std::string title;
+        std::string subtitle;          // Real metadata line (publisher / storage media) shown in banner hero
+        std::string actionLabel;       // Primary (A) button action label (e.g. "Iniciar", "Insertar cartucho")
         std::string versionTag;        // e.g. "v1.3.2"
         std::string latestVersionTag;  // e.g. "v4.0.1" when hasAvailableUpdate is true
         bool hasAvailableUpdate = false;
@@ -57,6 +60,7 @@ public:
         bool useUpdatePrefix = true;   // true -> "Update v1.3.2", false -> "v1.3.2"
         std::uint64_t sizeBytes = 0;   // > 0 renders glowing cyan storage-size pill
         bool isRunning = false;
+        bool isMounted = false;        // Shows "● INSERTADO" pill in hero mode when recessed slot is hidden
         bool hasNextendo = false;
         int nextendoPlayers = 0;       // >= 0 when hasNextendo is true
         std::string statusNote;        // transient status (e.g. "Montando cartucho virtual...")
@@ -72,7 +76,9 @@ public:
         FocusedMeta focused{};
         float nowSec = 0.f;
         float alpha = 1.f;
+        float heroAlignT = 0.f;        // 0 = CoverFlow centered top header, 1 = left hero block over banner
         bool settingsPressed = false;
+        bool actionPressed = false;
     };
 
     void update(float dt, Category active);
@@ -83,6 +89,8 @@ public:
     int hitTestTab(float x, float y) const;
     // Hit-test for the top-left touch Settings button beneath "XCI Flow".
     bool hitTestSettings(float x, float y) const;
+    // Hit-test for the interactive "(A) Iniciar / Insertar" pill shown in banner hero layouts.
+    bool hitTestAction(float x, float y) const;
 
     bool isAnimating() const;
 
@@ -90,6 +98,8 @@ private:
     float m_activePos = 0.f;
     std::array<nxui::Rect, kTabCount> m_tabRects{};
     nxui::Rect m_settingsRect{};
+    nxui::Rect m_actionRect{};
+    bool m_actionVisible = false;
 };
 
 } // namespace xciflow

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ArtStyle.hpp"
 #include "Library.hpp"
 #include "XciManager.hpp"
 #include <nxui/core/GpuDevice.hpp>
@@ -19,11 +20,6 @@
 #include <vector>
 
 namespace xciflow {
-
-enum class ArtStyle {
-    Cartridge,  // 320x448 Nintendo Switch physical cartridge sprite
-    SquareIcon, // 256x256 square icon for installed apps & NROs
-};
 
 // Asynchronous texture builder and VRAM-budgeted LRU cache for XCIFlow.
 // Runs CPU composition (cartridge frame + Nintendo Switch header + cover + code,

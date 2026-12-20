@@ -508,6 +508,17 @@ void JingleManager::stop(cards::Audio& audio) {
     }
 }
 
+void JingleManager::setEnabled(bool enabled, cards::Audio& audio) {
+    m_enabled.store(enabled, std::memory_order_release);
+    if (!enabled) {
+        {
+            std::lock_guard<std::mutex> lk(m_decodeMu);
+            m_hasDecodeReq = false;
+        }
+        stopPlayback(audio);
+    }
+}
+
 void JingleManager::stopPlayback(cards::Audio& audio) {
     m_playGen.fetch_add(1, std::memory_order_acq_rel);
     audio.stopJingle();
@@ -524,6 +535,12 @@ void JingleManager::onNavigateToCartridge(std::uint64_t baseTid, cards::Audio& a
     {
         std::lock_guard<std::mutex> lk(m_readyMu);
         m_readyPcm.reset();
+    }
+
+    if (!m_enabled.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(m_decodeMu);
+        m_hasDecodeReq = false;
+        return;
     }
 
     baseTid &= ~0xFFFULL;
@@ -671,8 +688,11 @@ void JingleManager::decodeLoop() {
             m_hasDecodeReq = false;
         }
 
-        // Skip stale request immediately if user already moved on
-        if (gen != m_playGen.load(std::memory_order_acquire)) continue;
+        // Skip stale request immediately if user already moved on or disabled sounds
+        if (!m_enabled.load(std::memory_order_acquire) ||
+            gen != m_playGen.load(std::memory_order_acquire)) {
+            continue;
+        }
 
         const std::string oggPath = std::string(kJinglesDir) + "/" + formatTitleIdHex(tid) + ".ogg";
         struct stat st{};
@@ -703,10 +723,12 @@ void JingleManager::decodeLoop() {
             }
         }
 
-        // Deliver only if still the current navigation target
-        if (gen == m_playGen.load(std::memory_order_acquire)) {
+        // Deliver only if still enabled and still the current navigation target
+        if (m_enabled.load(std::memory_order_acquire) &&
+            gen == m_playGen.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> lk(m_readyMu);
-            if (gen == m_playGen.load(std::memory_order_acquire)) {
+            if (m_enabled.load(std::memory_order_acquire) &&
+                gen == m_playGen.load(std::memory_order_acquire)) {
                 m_readyGen = gen;
                 m_readyPcm = std::move(pcm);
             }
@@ -717,7 +739,10 @@ void JingleManager::decodeLoop() {
 void JingleManager::syncForCartridges(const std::vector<cards::Game>& cartridges,
                                       bool wifiConnected,
                                       bool forceRecheck) {
-    if (!wifiConnected || m_stop.load(std::memory_order_acquire) || cartridges.empty()) return;
+    if (!m_enabled.load(std::memory_order_acquire) || !wifiConnected ||
+        m_stop.load(std::memory_order_acquire) || cartridges.empty()) {
+        return;
+    }
 
     std::vector<CartTarget> targets;
     std::unordered_set<std::uint64_t> seen;
@@ -1037,18 +1062,19 @@ void JingleManager::runSyncJob(std::vector<CartTarget> targets) {
 bool JingleManager::update(float dt, cards::Audio& audio) {
     bool needsRedraw = false;
 
-    // 1. Poll decoded jingle ready from worker thread (only plays if generation still matches)
+    // 1. Poll decoded jingle ready from worker thread (only plays if enabled and generation matches)
     if (audio.isOpen()) {
         std::shared_ptr<std::vector<std::uint8_t>> toPlay;
         {
             std::lock_guard<std::mutex> lk(m_readyMu);
-            if (m_readyPcm && m_readyGen == m_playGen.load(std::memory_order_acquire)) {
+            if (m_readyPcm && m_enabled.load(std::memory_order_acquire) &&
+                m_readyGen == m_playGen.load(std::memory_order_acquire)) {
                 toPlay = std::move(m_readyPcm);
             } else if (m_readyPcm) {
                 m_readyPcm.reset();
             }
         }
-        if (toPlay) {
+        if (toPlay && m_enabled.load(std::memory_order_acquire)) {
             audio.playJinglePcm(std::move(toPlay));
         }
     }

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "Audio.hpp"
+#include "BannerArtCache.hpp"
 #include "CartridgeArt.hpp"
 #include "CartridgeSlotView.hpp"
 #include "FlowCarousel.hpp"
 #include "JingleManager.hpp"
+#include "LayoutManager.hpp"
 #include "Library.hpp"
 #include "TopCategoryBar.hpp"
 #include "XciManager.hpp"
@@ -71,6 +73,8 @@ private:
         std::string label;
         std::function<void()> run;
         bool danger = false;
+        bool isToggle = false;
+        bool toggleOn = false;
     };
 
     struct UserProfile {
@@ -118,6 +122,10 @@ private:
     void switchCategory(int delta);
     void setCategory(Category cat);
     void selectIndex(int idx, bool playSfx = true);
+    void cycleCartridgeLayout();
+    void requestBannerForFocused();
+    void setCartridgeSoundsEnabled(bool enabled);
+    void activateFocusedItem(bool titleOverride = false);
 
     // Data loading & XCI operations
     void startInitialScans();
@@ -172,7 +180,7 @@ private:
     void saveSelectedUserPreference(AccountUid uid) const;
 
     // Quick menu (+) & confirmation overlay
-    void openQuickMenu();
+    void openQuickMenu(int preserveSel = -1, bool playOpenSfx = true);
     void ensureConsoleSettings();
     void openConsoleSettings();
     void launchControllerSync();
@@ -218,6 +226,8 @@ private:
     FlowCarousel m_carousel;
     CartridgeSlotView m_slotView;
     CartridgeArtCache m_artCache;
+    BannerArtCache m_bannerCache;
+    LayoutManager m_layoutManager;
     cards::XciManager m_xci;
     cards::Audio m_audio;
     JingleManager m_jingles;
@@ -279,6 +289,7 @@ private:
     bool m_touchOnCarousel = false;
     bool m_touchDragging = false;
     bool m_touchOnSettingsBtn = false;
+    bool m_touchOnActionBtn = false;
     float m_touchStartScroll = 0.f;
 
     // Background async jobs
@@ -341,8 +352,9 @@ private:
     AccountUid m_selectedUid{};
     std::string m_selectedUserName;
 
-    // Nextendo online player counts (shared disk cache + abortable async polling)
+    // Nextendo online player counts & per-cartridge navigation sound preference
     bool m_nextendoEnabled = true;
+    bool m_cartridgeSoundsEnabled = true;
     std::map<std::uint64_t, int> m_nextendoPlayers;
     bool m_nextendoHasData = false;
     float m_nextendoNextPollAt = 6.0f;
