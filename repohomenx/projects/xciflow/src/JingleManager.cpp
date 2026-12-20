@@ -1136,6 +1136,14 @@ bool JingleManager::isHudVisible() const {
     return m_hud.visible && (m_hud.active || m_hud.alpha > 0.004f);
 }
 
+float JingleManager::hudBottomY() const {
+    std::lock_guard<std::mutex> lk(m_hudMu);
+    if (!m_hud.visible || m_hud.alpha <= 0.005f || m_hud.items.empty()) return 0.f;
+    const int visRows = std::min(static_cast<int>(m_hud.items.size()), 3);
+    const float cardH = 34.f + static_cast<float>(visRows) * 31.f + 9.f;
+    return 110.f + cardH + 10.f;
+}
+
 void JingleManager::drawDownloadHud(nxui::Renderer& r, nxui::Font* titleFont, nxui::Font* subFont,
                                     float nowSec, float globalAlpha) const {
     DownloadHudState snap;

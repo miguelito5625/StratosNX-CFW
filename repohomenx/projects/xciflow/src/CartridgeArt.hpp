@@ -65,6 +65,10 @@ public:
     // (avoids flickering or re-baking covers already loaded from control_cache).
     void invalidateFallbackCartridges();
 
+    // Hot-reloads a single item's texture in the background without erasing its
+    // currently displayed texture (zero flicker when a newly downloaded box cover arrives).
+    void requeueItem(const cards::Game& g, ArtStyle style);
+
     // Returns (lazily building & caching on GPU thread) a crisp 2x supersampled
     // dark-glass pill texture ("● 29", "● 1.2K") for 3D rendering on cartridges/icons.
     const nxui::Texture* getNextendoBadge(nxui::GpuDevice& gpu, nxui::Renderer& ren,

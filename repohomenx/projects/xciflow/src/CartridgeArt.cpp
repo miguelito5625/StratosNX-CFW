@@ -1,4 +1,5 @@
 #include "CartridgeArt.hpp"
+#include "BoxArtDownloader.hpp"
 #include <nxui/core/ImageDecode.hpp>
 #include <switchu/control_cache.hpp>
 #include <SDL2/SDL.h>
@@ -1116,6 +1117,20 @@ void CartridgeArtCache::invalidateFallbackCartridges() {
     }
 }
 
+void CartridgeArtCache::requeueItem(const cards::Game& g, ArtStyle style) {
+    const int curGen = m_gen.load(std::memory_order_acquire);
+    const CacheKey key{g.id, style};
+    {
+        std::lock_guard<std::mutex> lk(m_queueMutex);
+        auto& entry = m_entries[key];
+        entry.lastTouch = ++m_touchSerial;
+        entry.requested = true;
+        // Push to front with priority -1 so freshly downloaded box art updates immediately
+        m_jobs.push_front(Job{g, style, -1, curGen});
+    }
+    m_queueCv.notify_one();
+}
+
 void CartridgeArtCache::prefetch(const std::vector<cards::Game>& items, int focusIndex, ArtStyle style) {
     if (items.empty()) return;
     const int n = static_cast<int>(items.size());
@@ -1371,20 +1386,23 @@ void CartridgeArtCache::workerLoop() {
             bool isVerticalBoxArt = false;
 
             // For BoxCase mode, prefer official vertical box cover art cached on SD first
-            if (job.style == ArtStyle::BoxCase && job.game.xciTitleId != 0) {
-                const std::string hex = cards::idText(job.game.xciTitleId & ~0xFFFULL);
-                const std::string boxCandidates[] = {
-                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".coverme",
-                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".grid",
-                    std::string("sdmc:/config/SwitchU/cards/") + hex + ".box",
-                    std::string("sdmc:/switch/xci_loader/boxart/") + hex + ".jpg",
-                    std::string("sdmc:/switch/xci_loader/boxart/") + hex + ".png",
-                };
-                for (const std::string& p : boxCandidates) {
-                    if (loadJpegCoverFromFile(p, coverRgba, cw, ch) && cw > 0 && ch > 0) {
-                        gotCover = true;
-                        isVerticalBoxArt = (static_cast<float>(ch) / static_cast<float>(cw)) >= 1.15f;
-                        break;
+            if (job.style == ArtStyle::BoxCase) {
+                const std::uint64_t baseTid = BoxArtDownloader::resolveBaseTitleId(job.game);
+                if (baseTid != 0) {
+                    const std::string hex = BoxArtDownloader::formatTitleIdHex(baseTid);
+                    const std::string boxCandidates[] = {
+                        std::string("sdmc:/config/SwitchU/cards/") + hex + ".coverme",
+                        std::string("sdmc:/config/SwitchU/cards/") + hex + ".grid",
+                        std::string("sdmc:/config/SwitchU/cards/") + hex + ".box",
+                        std::string("sdmc:/switch/xci_loader/boxart/") + hex + ".jpg",
+                        std::string("sdmc:/switch/xci_loader/boxart/") + hex + ".png",
+                    };
+                    for (const std::string& p : boxCandidates) {
+                        if (loadJpegCoverFromFile(p, coverRgba, cw, ch) && cw > 0 && ch > 0) {
+                            gotCover = true;
+                            isVerticalBoxArt = (static_cast<float>(ch) / static_cast<float>(cw)) >= 1.15f;
+                            break;
+                        }
                     }
                 }
             }

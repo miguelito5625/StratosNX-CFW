@@ -275,6 +275,7 @@ bool XciFlowActivity::onCreate() {
     requestBannerForFocused();
     m_jingles.setEnabled(m_cartridgeSoundsEnabled, m_audio);
     m_jingles.start([this]() { return ensureNextendoNetworkReady(); });
+    m_boxArt.start([this]() { return ensureNextendoNetworkReady(); });
 
     // Load user profiles & avatars asynchronously on core 1 (never stalls HOME return)
     m_usersJob = std::async(std::launch::async, []() {
@@ -306,6 +307,7 @@ void XciFlowActivity::onDestroy() {
     m_artCache.stop();
     m_bannerCache.stop();
     m_jingles.stop(m_audio);
+    m_boxArt.stop();
 
     if (m_mountJob.valid()) m_mountJob.wait();
     if (m_ejectJob.valid()) m_ejectJob.wait();
@@ -473,6 +475,7 @@ bool XciFlowActivity::wantsFullRate() const {
     if (m_layoutManager.isTransitioning()) return true;
     if (m_bannerCache.isAnimating()) return true;
     if (m_jingles.isHudVisible()) return true;
+    if (m_boxArt.isHudVisible()) return true;
     if (m_toastTimer > 0.f) return true;
     if (m_userPickerOpen && (m_userPickerClosing || m_userPickerAnim < 0.999f)) return true;
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
@@ -1083,6 +1086,9 @@ void XciFlowActivity::cycleCartridgeLayout() {
     m_audio.play("tab_transition");
     prefetchActiveArt();
     requestBannerForFocused();
+    if (isBoxCaseMode() && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+        m_boxArt.syncForCartridges(m_lists[0], m_sel[0], true, false);
+    }
     saveViewState();
     showToast(std::string("Vista: ") + m_layoutManager.activeDisplayName(), false, 1.8f);
     app().requestRedraw();
@@ -2262,9 +2268,31 @@ void XciFlowActivity::onUpdate(float dt) {
     if (m_jingles.update(clampedDt, m_audio)) {
         app().requestRedraw();
     }
+    if (m_boxArt.update(clampedDt)) {
+        app().requestRedraw();
+    }
+    {
+        const auto newlyDownloaded = m_boxArt.takeCompleted();
+        if (!newlyDownloaded.empty()) {
+            for (const auto& doneArt : newlyDownloaded) {
+                for (const cards::Game& g : m_lists[0]) {
+                    if (g.id == doneArt.gameId ||
+                        BoxArtDownloader::resolveBaseTitleId(g) == doneArt.baseTid) {
+                        m_artCache.requeueItem(g, ArtStyle::BoxCase);
+                        break;
+                    }
+                }
+            }
+            app().requestRedraw();
+        }
+    }
     if (m_initialScansStarted && m_cartridgeSoundsEnabled &&
         m_sysStatus.wifiConnected && !m_lists[0].empty() && !isBusy()) {
         m_jingles.syncForCartridges(m_lists[0], true, false);
+    }
+    if (m_initialScansStarted && isBoxCaseMode() &&
+        m_sysStatus.wifiConnected && !m_lists[0].empty() && !isBusy()) {
+        m_boxArt.syncForCartridges(m_lists[0], m_sel[0], true, false);
     }
     if (m_introAlpha < 1.f) {
         m_introAlpha = std::min(1.f, m_introAlpha + clampedDt * 6.0f);
@@ -2370,6 +2398,9 @@ void XciFlowActivity::onUpdate(float dt) {
         if (m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
             m_jingles.syncForCartridges(m_lists[0], true, m_xciScanWasForced);
         }
+        if (isBoxCaseMode() && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+            m_boxArt.syncForCartridges(m_lists[0], m_sel[0], true, m_xciScanWasForced);
+        }
         app().requestRedraw();
     }
 
@@ -2418,6 +2449,9 @@ void XciFlowActivity::onUpdate(float dt) {
             }
             if (m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
                 m_jingles.syncForCartridges(m_lists[0], true, false);
+            }
+            if (isBoxCaseMode() && m_sysStatus.wifiConnected && !m_lists[0].empty()) {
+                m_boxArt.syncForCartridges(m_lists[0], m_sel[0], true, false);
             }
             app().requestRedraw();
         }
@@ -3422,6 +3456,8 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
     drawViewModeHint(r);
     drawToast(r);
     m_jingles.drawDownloadHud(r, &m_tabFont, &m_subFont, m_time, m_introAlpha);
+    const float boxHudTopY = std::max(110.f, m_jingles.hudBottomY());
+    m_boxArt.drawDownloadHud(r, &m_tabFont, &m_subFont, m_time, m_introAlpha, boxHudTopY);
     drawOverlay(r);
     drawUserPicker(r);
     if (m_settings && m_settings->isActive()) {

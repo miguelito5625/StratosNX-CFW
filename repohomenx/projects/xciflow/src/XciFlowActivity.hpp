@@ -2,6 +2,7 @@
 
 #include "Audio.hpp"
 #include "BannerArtCache.hpp"
+#include "BoxArtDownloader.hpp"
 #include "CartridgeArt.hpp"
 #include "CartridgeSlotView.hpp"
 #include "FlowCarousel.hpp"
@@ -236,6 +237,7 @@ private:
     cards::XciManager m_xci;
     cards::Audio m_audio;
     JingleManager m_jingles;
+    BoxArtDownloader m_boxArt;
 
     nxui::Font m_tabFont;
     nxui::Font m_titleFont;

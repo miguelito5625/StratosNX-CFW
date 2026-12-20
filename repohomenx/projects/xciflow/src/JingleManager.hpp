@@ -98,6 +98,10 @@ public:
     // True while download HUD is visible or actively animating (keeps 60 FPS redraws).
     bool isHudVisible() const;
 
+    // Bottom Y (+ gap) of the floating download HUD when visible, or 0 if hidden
+    // (allows other top-left download notices to stack cleanly without overlapping).
+    float hudBottomY() const;
+
     // Draws the compact animated top-left download indicator & per-file progress bars.
     void drawDownloadHud(nxui::Renderer& r, nxui::Font* titleFont, nxui::Font* subFont,
                          float nowSec, float globalAlpha) const;
