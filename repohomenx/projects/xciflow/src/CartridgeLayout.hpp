@@ -77,6 +77,7 @@ struct LayoutContext {
     int focusIndex = 0;
     float insertDepth = 0.f;
     bool boxOpenActive = false;
+    float openBoxRelD = 0.f;      // Signed carousel offset (mountedIdx - scroll) of opened box
     float descentDeltaY = 0.f;
     float nowSec = 0.f;
     float screenW = 1280.f;

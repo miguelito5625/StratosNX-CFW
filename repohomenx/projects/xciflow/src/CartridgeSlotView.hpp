@@ -73,6 +73,7 @@ public:
         float frontHalfW = 162.f;// Half-width at frontY (wider in 3D perspective)
         float cornerR = 9.f;     // Smooth rounded corners on the front neon rim
         float labelY = 640.f;    // Vertical center for the "● INSERTADO" status label
+        float visualScale = 1.f; // Relative scale for perspective/side slots (1.0 = centered full size)
     };
 
     struct DrawParams {
@@ -96,6 +97,12 @@ public:
     // (allows compact layouts such as BottomRowLayout to host a proportionally sized slot).
     static Layout computeLayoutAt(float screenW, float screenH, float cartScreenW,
                                   float cutY720, float slotScale);
+
+    // Computes slot geometry anchored at an arbitrary projected screen position (centerX, cutY)
+    // and perspective scale so the virtual slot travels seamlessly with a mounted cartridge.
+    static Layout computeLayoutForPose(float screenW, float screenH,
+                                       float centerX, float cutY,
+                                       float cartScreenW, float visualScale);
 
     void drawBack(nxui::Renderer& r, const DrawParams& p) const;
     void drawFront(nxui::Renderer& r, const DrawParams& p) const;

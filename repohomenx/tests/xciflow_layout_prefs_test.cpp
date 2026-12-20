@@ -372,6 +372,39 @@ void testBoxFlowOpenNeighborSpreading() {
     ctx.insertDepth = 0.f;
     const xciflow::LayoutPose reclosedRight1 = mgr.evaluatePose(+1.f, ctx, false);
     assert(maxPoseDiff(reclosedRight1, closedRight1) < 1e-4f);
+
+    // Navigating away while mounted: openBoxRelD = -1 keeps focused box (d=0) pinned at x=0
+    // while shifting the opened box (d=-1) and further-left boxes cleanly away to avoid overlap!
+    ctx.boxOpenActive = true;
+    ctx.insertDepth = 1.f;
+    ctx.openBoxRelD = -1.f;
+    const xciflow::LayoutPose focusedWhileSideOpen = mgr.evaluatePose(0.f, ctx, false);
+    const xciflow::LayoutPose openedAtMinus1 = mgr.evaluatePose(-1.f, ctx, true);
+    const xciflow::LayoutPose boxAtMinus2 = mgr.evaluatePose(-2.f, ctx, false);
+    assert(approx(focusedWhileSideOpen.x, 0.f, 1e-3f));
+    assert(openedAtMinus1.x < closedLeft1.x - 60.f);
+    assert(boxAtMinus2.x < openedAtMinus1.x - 160.f);
+
+    // CoverFlow & BottomRow also keep mounted cartridge lowered when scrolled to d = -1
+    assert(mgr.setActiveById("coverflow", false));
+    xciflow::LayoutContext cfCtx{};
+    cfCtx.style = xciflow::ArtStyle::Cartridge;
+    cfCtx.itemCount = 20;
+    cfCtx.focusIndex = 10;
+    cfCtx.scroll = 10.f;
+    cfCtx.insertDepth = 1.f;
+    const xciflow::LayoutPose cfSideRest = mgr.evaluatePose(-1.f, cfCtx, false);
+    const xciflow::LayoutPose cfSideIns  = mgr.evaluatePose(-1.f, cfCtx, true);
+    const xciflow::LayoutPose cfCenter   = mgr.evaluatePose(0.f, cfCtx, false);
+    assert(approx(cfCenter.x, 0.f));
+    assert(cfSideIns.y < cfSideRest.y - 60.f);
+
+    assert(mgr.setActiveById("bottom_row", false));
+    const xciflow::LayoutPose brSideRest = mgr.evaluatePose(-1.f, cfCtx, false);
+    const xciflow::LayoutPose brSideIns  = mgr.evaluatePose(-1.f, cfCtx, true);
+    const xciflow::LayoutPose brCenter   = mgr.evaluatePose(0.f, cfCtx, false);
+    assert(approx(brCenter.x, 0.f));
+    assert(brSideIns.y < brSideRest.y - 50.f);
     std::cout << "[PASS] testBoxFlowOpenNeighborSpreading\n";
 }
 

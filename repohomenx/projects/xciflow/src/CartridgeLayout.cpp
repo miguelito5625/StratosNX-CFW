@@ -97,7 +97,21 @@ LayoutPose CoverFlowLayout::computePose(float d, const LayoutContext& ctx, bool 
         p.scale = 1.0f - 0.15f * sideMix - 0.04f * std::max(0.f, ad - 1.f);
 
         if (isSlotItem && ctx.insertDepth > 0.0005f) {
-            p.y += ctx.descentDeltaY * ctx.insertDepth;
+            // Perspective-aware vertical descent into the cartridge's own virtual slot so
+            // it stays cleanly ~47% submerged both at center (d=0) and while browsing away (d!=0).
+            const float projScale = computeProjScale(720.f);
+            const float depthFactor = layout_metrics::kCamZ / std::max(100.f, layout_metrics::kCamZ - p.z);
+            const float worldToScreen = projScale * depthFactor;
+            const float restBotY = 360.f - (p.y - layout_metrics::kCartHalfH * p.scale) * worldToScreen;
+            const float localCutY = std::min(restBotY + 6.f * depthFactor, 720.f * 0.836f);
+            const float insertedScale = p.scale * layout_metrics::kInsertScale;
+            const float insertedCartH = 2.f * layout_metrics::kCartHalfH * insertedScale * worldToScreen;
+            const float targetTopY = localCutY - (1.f - layout_metrics::kSubmergedRatio) * insertedCartH;
+            const float targetMidY = targetTopY + 0.5f * insertedCartH;
+            const float insertedWorldY = (360.f - targetMidY) / worldToScreen;
+            const float localDescentDeltaY = insertedWorldY - p.y;
+
+            p.y += localDescentDeltaY * ctx.insertDepth;
             const float clamped = std::clamp(ctx.insertDepth, 0.f, 1.f);
             p.scale *= (1.0f - (1.0f - layout_metrics::kInsertScale) * clamped);
         }
@@ -210,13 +224,30 @@ LayoutPose BoxFlowLayout::computePose(float d, const LayoutContext& ctx, bool /*
         p.rotYDeg = -sign * (42.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
         p.scale = 1.02f - 0.16f * sideMix - 0.045f * std::max(0.f, ad - 1.f);
 
-        // When the focused center box swings open like a book, smoothly glide neighboring
-        // boxes outward in sync so they frame the opened case cleanly without clipping or overlap.
-        if (ctx.boxOpenActive && ctx.insertDepth > 0.0005f && ad > 0.05f) {
+        // When any visible box is opened like a book (at center OR while browsing away),
+        // smoothly spread boxes around ctx.openBoxRelD while pinning the focused box (d=0) at x=0.
+        if (ctx.boxOpenActive && ctx.insertDepth > 0.0005f) {
             const float openSpread = smoothstep(0.0f, 0.42f, std::clamp(ctx.insertDepth, 0.f, 1.f));
-            const float neighborMask = smoothstep(0.05f, 0.85f, ad);
-            p.x += sign * (108.f * openSpread * neighborMask);
-            p.z -= 28.f * openSpread * neighborMask;
+            const float absOpenD = std::abs(ctx.openBoxRelD);
+            const float visibilityFade = 1.f - smoothstep(3.5f, 4.6f, absOpenD);
+            const float spreadMag = 108.f * openSpread * visibilityFade *
+                                    (1.f - 0.16f * smoothstep(0.f, 1.5f, absOpenD));
+
+            auto rawShift = [&](float sampleD) -> float {
+                const float rel = sampleD - ctx.openBoxRelD;
+                const float aRel = std::abs(rel);
+                if (aRel <= 0.05f) return 0.f;
+                const float rSign = (rel < 0.f) ? -1.f : 1.f;
+                return rSign * spreadMag * smoothstep(0.05f, 0.85f, aRel);
+            };
+            const float centerPin = rawShift(0.f);
+            p.x += rawShift(d) - centerPin;
+
+            const float relToOpen = std::abs(d - ctx.openBoxRelD);
+            if (relToOpen > 0.05f && ad > 0.05f) {
+                p.z -= 28.f * openSpread * visibilityFade * smoothstep(0.05f, 0.85f, relToOpen)
+                                                          * smoothstep(0.05f, 0.85f, ad);
+            }
         }
     } else {
         constexpr float kBaseGap   = 278.f;

@@ -270,6 +270,33 @@ CartridgeSlotView::Layout CartridgeSlotView::computeLayoutAt(float screenW, floa
     L.frontHalfW = halfCartW + 28.f * sc;
     L.cornerR = 8.5f * sc;
     L.labelY = std::min(L.frontY + 24.f * sc, L.screenH - 16.f * sy);
+    L.visualScale = std::clamp(slotScale, 0.55f, 1.25f);
+    return L;
+}
+
+CartridgeSlotView::Layout CartridgeSlotView::computeLayoutForPose(float screenW, float screenH,
+                                                                  float centerX, float cutY,
+                                                                  float cartScreenW,
+                                                                  float visualScale) {
+    Layout L{};
+    L.screenW = (screenW > 0.f) ? screenW : 1280.f;
+    L.screenH = (screenH > 0.f) ? screenH : 720.f;
+    const float sy = L.screenH / 720.f;
+    const float vs = std::clamp(visualScale, 0.45f, 1.25f);
+    const float sc = vs * sy;
+
+    L.centerX = centerX;
+    L.cartW = std::max(24.f * sc, cartScreenW);
+    L.cutY = cutY;
+    L.backY = L.cutY - 17.f * sc;
+    L.frontY = L.cutY + 14.f * sc;
+
+    const float halfCartW = L.cartW * 0.5f;
+    L.backHalfW = halfCartW + 13.f * sc;
+    L.frontHalfW = halfCartW + 28.f * sc;
+    L.cornerR = 8.5f * sc;
+    L.labelY = std::min(L.frontY + 24.f * sc, L.screenH - 14.f * sy);
+    L.visualScale = vs;
     return L;
 }
 
@@ -278,7 +305,7 @@ void CartridgeSlotView::drawBack(nxui::Renderer& r, const DrawParams& p) const {
     if (vis <= 0.005f) return;
 
     const Layout& L = p.layout;
-    const float sy = L.screenH / 720.f;
+    const float sy = (L.screenH / 720.f) * std::clamp(L.visualScale, 0.45f, 1.25f);
     const nxui::Color acc = resolveAccent(p.accent);
     const float glowBase = std::clamp(p.glow, 0.f, 1.f);
     const float flash = std::clamp(p.impactFlash, 0.f, 1.f);
@@ -337,7 +364,7 @@ void CartridgeSlotView::drawFront(nxui::Renderer& r, const DrawParams& p) const 
     if (vis <= 0.005f) return;
 
     const Layout& L = p.layout;
-    const float sy = L.screenH / 720.f;
+    const float sy = (L.screenH / 720.f) * std::clamp(L.visualScale, 0.45f, 1.25f);
     const nxui::Color acc = resolveAccent(p.accent);
     const float glowBase = std::clamp(p.glow, 0.f, 1.f);
     const float flash = std::clamp(p.impactFlash, 0.f, 1.f);

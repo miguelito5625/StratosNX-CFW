@@ -495,8 +495,7 @@ bool XciFlowActivity::wantsFullRate() const {
     const int mountedIdx = findMountedCartridgeIndex();
     const bool wantSlot = (m_category == Category::Cartridges) &&
                           (m_state == FlowState::Mounted) &&
-                          (mountedIdx >= 0) &&
-                          (activeSel() == mountedIdx);
+                          (mountedIdx >= 0);
     const float target = wantSlot ? 1.f : 0.f;
     if (m_insertTweenT < 0.999f ||
         std::abs(m_slotVis - target) > 0.002f ||
@@ -967,9 +966,8 @@ void XciFlowActivity::syncMountedCartridgeState(bool focusIfMounted) {
             } else {
                 snapSlotState(false, mountedIdx);
             }
-        } else if (!isBusy() && m_category == Category::Cartridges &&
-                   mountedIdx >= 0 && m_sel[0] == mountedIdx && m_slotVis > 0.5f) {
-            m_slotCartIndex = mountedIdx;
+        } else if (!isBusy() && m_category == Category::Cartridges && mountedIdx >= 0) {
+            snapSlotState(true, mountedIdx);
         }
     } else if (m_state == FlowState::Mounted) {
         m_state = FlowState::Idle;
@@ -995,8 +993,10 @@ void XciFlowActivity::setCategory(Category cat) {
         if (anyMounted && m_state == FlowState::Idle) m_state = FlowState::Mounted;
         else if (!anyMounted && m_state == FlowState::Mounted) m_state = FlowState::Idle;
 
-        if (m_state == FlowState::Mounted && mountedIdx >= 0 && m_sel[0] == mountedIdx) {
-            m_scroll[0] = static_cast<float>(mountedIdx);
+        if (m_state == FlowState::Mounted && mountedIdx >= 0) {
+            if (m_sel[0] == mountedIdx) {
+                m_scroll[0] = static_cast<float>(mountedIdx);
+            }
             snapSlotState(true, mountedIdx);
         } else {
             snapSlotState(false, anyMounted ? mountedIdx : -1);
@@ -1049,7 +1049,7 @@ void XciFlowActivity::selectIndex(int idx, bool playSfx) {
     if (m_category == Category::Cartridges) {
         m_slotParticles.clear();
         m_slotImpactFlash = 0.f;
-        if (clamped != m_slotCartIndex) {
+        if (m_state != FlowState::Mounted && clamped != m_slotCartIndex) {
             m_insertImpactFired = false;
         }
         // Exclusively during cartridge navigation: immediately stop previous jingle and play new one if enabled
@@ -2618,15 +2618,12 @@ void XciFlowActivity::onUpdate(float dt) {
             m_slotCartIndex = -1;
         }
 
-        const bool focusedOnMounted =
+        const bool keepMountedInserted =
             (m_category == Category::Cartridges) &&
             (m_state == FlowState::Mounted) &&
-            (mountedIdx >= 0) &&
-            (activeSel() == mountedIdx) &&
-            !m_touchDragging &&
-            (std::abs(activeScroll() - static_cast<float>(mountedIdx)) < 0.30f);
+            (mountedIdx >= 0);
 
-        if (focusedOnMounted) {
+        if (keepMountedInserted) {
             setInsertTarget(1.f, boxMode ? 1.15f : 0.34f);
             stepInsertTween(clampedDt);
             if (boxMode) {

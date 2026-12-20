@@ -304,10 +304,13 @@ void FlowCarousel::draw(nxui::Renderer& r,
     layoutCtx.focusIndex = params.focusIndex;
     layoutCtx.insertDepth = params.insertDepth;
     layoutCtx.boxOpenActive = (params.style == ArtStyle::BoxCase) &&
-                              (params.slotCartIndex >= 0 && params.slotCartIndex == params.focusIndex) &&
+                              (params.slotCartIndex >= 0 && params.slotCartIndex < n) &&
                               (params.insertDepth > 0.005f) &&
                               (slotStrength > 0.10f) &&
                               !artFx.active;
+    layoutCtx.openBoxRelD = layoutCtx.boxOpenActive
+        ? (static_cast<float>(params.slotCartIndex) - params.scroll)
+        : 0.f;
     layoutCtx.descentDeltaY = descentDeltaY;
     layoutCtx.nowSec = params.nowSec;
     layoutCtx.screenW = screenW;
@@ -428,16 +431,13 @@ void FlowCarousel::draw(nxui::Renderer& r,
         const bool isMountedCart = isCartCategory && (idx == params.mountedIndex);
         const bool isRunning = (idx == params.runningIndex);
 
-        // Pass 1 of slot: for CoverFlow/BottomRow draw recessed bay behind the slot cartridge.
-        // (For openBoxInsert, we draw the opened case FIRST and slot back right behind the extracted card.)
+        // Pass 1 of slot: for CoverFlow/BottomRow compute position-aware slot layout matching the
+        // mounted cartridge's current carousel position so it remains inserted while browsing!
         const bool willOpenBoxInsert = (params.style == ArtStyle::BoxCase) &&
                                        isSlotCart &&
                                        (params.insertDepth > 0.005f) &&
                                        (slotStrength > 0.10f) &&
                                        !artFx.active;
-        if (showSlot && idx == params.slotCartIndex && !slotDrawn && !willOpenBoxInsert) {
-            slotView.drawBack(r, slotDraw);
-        }
 
         LayoutPose pose = layoutManager.evaluatePose(d, layoutCtx, isSlotCart);
         if (params.enterProgress && idx >= 0 &&
@@ -461,6 +461,8 @@ void FlowCarousel::draw(nxui::Renderer& r,
         //                         glides in a smooth 3D arc to center while scaling up above the slot.
         //   Stage 3 (0.70..1.00): The cartridge descends smoothly and deliberately into the luminous
         //                         virtual slot with cushioned seating & scissor clipping at cutY.
+        // Anchored to the mounted box's own (pose.x, pose.y, pose.z, pose.scale) so the opened case
+        // and its inserted cartridge move cleanly with the carousel when browsing other games!
         if (willOpenBoxInsert) {
             const float openT = std::clamp(params.insertDepth, 0.f, 1.f);
             const float openPhase   = easeInOutCubicLocal(phase01(openT, 0.00f, 0.42f));
@@ -475,12 +477,39 @@ void FlowCarousel::draw(nxui::Renderer& r,
             const nxui::Texture* boxTex = artCache.find(item.id, ArtStyle::BoxCase, params.nowSec, boxTexFade);
             const nxui::Texture* interiorTex = artCache.getBoxInteriorTexture(r.gpu(), r);
 
+            const float relScale = pose.scale / 1.02f;
+            const float depthShade = std::clamp(0.5f * (pose.shadeL + pose.shadeR), 0.42f, 1.0f);
             const float boxScale = pose.scale * (1.0f - 0.06f * openPhase);
-            const float boxY = pose.y + 18.f * openPhase;
-            const float boxZ = pose.z - 46.f * openPhase;
+            const float boxY = pose.y + 18.f * relScale * openPhase;
+            const float boxZ = pose.z - 46.f * relScale * openPhase;
+
+            // Perspective-accurate target slot geometry anchored directly in front of this opened box
+            const float centerProximity = 1.f - std::clamp(std::abs(d), 0.f, 1.f);
+            const float targetCartX = pose.x;
+            const float targetCartZ = pose.z - 18.f * centerProximity;
+            const float targetCartScale = relScale * kInsertScale;
+            const float cartDepthFactor = kCamZ / std::max(120.f, kCamZ - targetCartZ);
+            const float cartWorldToScreen = projScale * cartDepthFactor;
+            const float cartScreenW = 2.f * kCartHalfW * targetCartScale * cartWorldToScreen;
+            const float cartScreenH = 2.f * kCartHalfH * targetCartScale * cartWorldToScreen;
+            const float restCartBotY = screenH * 0.5f - (kBaseY - kCartHalfH * relScale) * cartWorldToScreen;
+            const float localCutY = std::min(restCartBotY + 6.f * sy * cartDepthFactor, baseSlotLayout.cutY);
+            const float localTargetTopY = localCutY - (1.f - kSubmergedRatio) * cartScreenH;
+            const float localTargetMidY = localTargetTopY + 0.5f * cartScreenH;
+            const float localInsertedWorldY = (screenH * 0.5f - localTargetMidY) / cartWorldToScreen;
+            const float localHoverY = pose.y + 18.f * relScale;
+            const float localSlotCenterX = screenW * 0.5f + targetCartX * cartWorldToScreen;
+            const float localSlotScale = std::clamp(cartDepthFactor * relScale, 0.45f, 1.0f);
+
+            CartridgeSlotView::DrawParams localSlotDraw = slotDraw;
+            if (showSlot) {
+                localSlotDraw.layout = CartridgeSlotView::computeLayoutForPose(
+                    screenW, screenH, localSlotCenterX, localCutY, cartScreenW, localSlotScale);
+                localSlotDraw.vis = params.slotVis * a * slotStrength;
+            }
 
             // Spine hinge starts at the left edge of the closed case (pose.x - kBoxHalfW * boxScale)
-            // and glides smoothly to center (pose.x) as the front cover swings open like a book.
+            // and glides smoothly to pose.x as the front cover swings open like a book.
             const float hingeX = pose.x - kBoxHalfW * boxScale * (1.f - openPhase);
             const float hingeHalfW = 7.5f * boxScale * openPhase;
             const float leftHingeX = hingeX - hingeHalfW;
@@ -499,7 +528,6 @@ void FlowCarousel::draw(nxui::Renderer& r,
             const float coverX = leftHingeX + kBoxHalfW * boxScale * std::cos(coverThetaRad);
             const float coverZ = boxZ + kBoxHalfW * boxScale * std::sin(coverThetaRad);
             const bool coverPastMid = (coverThetaDeg > 90.f);
-            // Cross 90° seamlessly keeping the front cover art upright & un-mirrored on the left leaf
             const float coverRotY = coverPastMid ? (180.f - coverThetaDeg) : (-coverThetaDeg);
 
             auto drawExtractedCartridge = [&](bool allowSlotClip) {
@@ -517,25 +545,25 @@ void FlowCarousel::draw(nxui::Renderer& r,
                 const float trayWorldZ = rightZ + (-kTrayLocalX * sinR + kTrayLocalZ * cosR) * boxScale;
                 const float trayScale = 0.39f * boxScale;
 
-                const float hoverY = kBaseY + 18.f;
                 const float arcSin = std::sin(kPi * glidePhase);
 
-                const float cartX = trayWorldX + (0.f - trayWorldX) * glidePhase;
-                const float cartY = trayWorldY + (hoverY - trayWorldY) * glidePhase
-                                  + 54.f * arcSin
-                                  + (descentDeltaY - 18.f) * seatMain
-                                  + settleDip;
-                const float cartZ = trayWorldZ + (0.f - trayWorldZ) * glidePhase
-                                  + 28.f * unclipPhase * (1.f - glidePhase)
-                                  + 72.f * arcSin;
-                const float cartScale = trayScale + (kInsertScale - trayScale) * glidePhase;
+                const float cartX = trayWorldX + (targetCartX - trayWorldX) * glidePhase;
+                const float cartY = trayWorldY + (localHoverY - trayWorldY) * glidePhase
+                                  + 54.f * relScale * arcSin
+                                  + (localInsertedWorldY - localHoverY) * seatMain
+                                  + settleDip * relScale;
+                const float cartZ = trayWorldZ + (targetCartZ - trayWorldZ) * glidePhase
+                                  + 28.f * relScale * unclipPhase * (1.f - glidePhase)
+                                  + 72.f * relScale * arcSin;
+                const float cartScale = trayScale + (targetCartScale - trayScale) * glidePhase;
                 const float cartRotY = rightRotY * (1.f - glidePhase);
                 const float cartRotX = -8.0f * arcSin;
                 const float cartRotZ = +4.5f * arcSin;
 
                 const bool clipCart = allowSlotClip && showSlot && (seatMain > 0.005f);
                 if (clipCart) {
-                    const float clipBottomY = slotLayout.cutY + (screenH - slotLayout.cutY) * (1.f - slotStrength);
+                    const float clipBottomY = localSlotDraw.layout.cutY +
+                        (screenH - localSlotDraw.layout.cutY) * (1.f - slotStrength);
                     r.pushClipRect({0.f, 0.f, screenW, clipBottomY});
                 }
 
@@ -551,11 +579,11 @@ void FlowCarousel::draw(nxui::Renderer& r,
                 const nxui::Texture* cartTex = artCache.find(item.id, ArtStyle::Cartridge, params.nowSec, cartTexFade);
                 if (!cartTex || cartTexFade < 0.99f) {
                     r.drawQuad3D(nullptr, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
-                                 nxui::Color(0.13f, 0.14f, 0.18f, cartAlpha));
+                                 nxui::Color(0.13f * depthShade, 0.14f * depthShade, 0.18f * depthShade, cartAlpha));
                 }
                 if (cartTex) {
                     r.drawQuad3D(cartTex, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
-                                 nxui::Color(1.f, 1.f, 1.f, cartAlpha * cartTexFade));
+                                 nxui::Color(depthShade, depthShade, depthShade, cartAlpha * cartTexFade));
                 }
                 const float rimGlow = 0.18f + 0.52f * seatMain;
                 r.drawQuad3D(nullptr, cartMvp.m, kCartHalfW, kCartHalfH, 20.f,
@@ -575,10 +603,10 @@ void FlowCarousel::draw(nxui::Renderer& r,
                 const float ha = openPhase * a;
                 const float spineW = std::max(1.5f, 8.0f * openPhase);
                 r.drawQuad3D(nullptr, spineMvp.m, spineW, kBoxHalfH * 0.985f, 3.f,
-                             nxui::Color(0.82f, 0.85f, 0.90f, 0.86f * ha),
-                             nxui::Color(0.70f, 0.74f, 0.80f, 0.86f * ha));
+                             nxui::Color(0.82f * depthShade, 0.85f * depthShade, 0.90f * depthShade, 0.86f * ha),
+                             nxui::Color(0.70f * depthShade, 0.74f * depthShade, 0.80f * depthShade, 0.86f * ha));
                 r.drawQuad3D(nullptr, spineMvp.m, 1.2f, kBoxHalfH * 0.95f, 0.f,
-                             nxui::Color(0.30f, 0.34f, 0.42f, 0.50f * ha));
+                             nxui::Color(0.30f * depthShade, 0.34f * depthShade, 0.42f * depthShade, 0.50f * ha));
             }
 
             // 2. Right interior tray (already sitting directly behind the closed front cover!)
@@ -602,20 +630,20 @@ void FlowCarousel::draw(nxui::Renderer& r,
                         Mat4::rotateY(+90.f));
                     const Mat4 rEdgeMvp = Mat4::multiply(vp, Mat4::multiply(rEdgeWorld, rEdgeLocal));
                     r.drawQuad3D(nullptr, rEdgeMvp.m, halfLeafD, kBoxHalfH, 3.f,
-                                 nxui::Color(0.90f, 0.93f, 0.97f, 0.82f * rightAlpha),
-                                 nxui::Color(0.72f, 0.76f, 0.82f, 0.72f * rightAlpha));
+                                 nxui::Color(0.90f * depthShade, 0.93f * depthShade, 0.97f * depthShade, 0.82f * rightAlpha),
+                                 nxui::Color(0.72f * depthShade, 0.76f * depthShade, 0.82f * depthShade, 0.72f * rightAlpha));
                 }
 
                 if (interiorTex) {
                     r.drawQuad3D(interiorTex, rightMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
-                                 nxui::Color(0.98f, 0.99f, 1.0f, rightAlpha),
-                                 nxui::Color(0.84f, 0.87f, 0.92f, rightAlpha));
+                                 nxui::Color(0.98f * depthShade, 0.99f * depthShade, 1.0f * depthShade, rightAlpha),
+                                 nxui::Color(0.84f * depthShade, 0.87f * depthShade, 0.92f * depthShade, rightAlpha));
                 } else {
                     r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
-                                 nxui::Color(0.55f, 0.58f, 0.64f, 0.75f * rightAlpha));
+                                 nxui::Color(0.55f * depthShade, 0.58f * depthShade, 0.64f * depthShade, 0.75f * rightAlpha));
                 }
                 r.drawQuad3D(nullptr, rightMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
-                             nxui::Color(0.95f, 0.97f, 1.0f, 0.45f * rightAlpha), 1.6f);
+                             nxui::Color(0.95f * depthShade, 0.97f * depthShade, 1.0f * depthShade, 0.45f * rightAlpha), 1.6f);
             }
 
             // 3. While the book cover is swinging open (openT < 0.36), draw the cartridge inside the
@@ -646,12 +674,12 @@ void FlowCarousel::draw(nxui::Renderer& r,
                         Mat4::rotateY(edgeSideRot));
                     const Mat4 cEdgeMvp = Mat4::multiply(vp, Mat4::multiply(cEdgeWorld, cEdgeLocal));
                     r.drawQuad3D(nullptr, cEdgeMvp.m, halfLeafD, kBoxHalfH, 3.f,
-                                 nxui::Color(0.76f, 0.80f, 0.86f, 0.84f * a),
-                                 nxui::Color(0.92f, 0.95f, 0.98f, 0.92f * a));
+                                 nxui::Color(0.76f * depthShade, 0.80f * depthShade, 0.86f * depthShade, 0.84f * a),
+                                 nxui::Color(0.92f * depthShade, 0.95f * depthShade, 0.98f * depthShade, 0.92f * a));
                 }
 
                 // Natural directional shading as the book lid turns through 3D space
-                const float turnLight = 0.80f + 0.20f * std::abs(std::cos(coverThetaRad));
+                const float turnLight = (0.80f + 0.20f * std::abs(std::cos(coverThetaRad))) * depthShade;
                 const float shL = coverPastMid ? (turnLight * 0.90f) : turnLight;
                 const float shR = coverPastMid ? turnLight : (turnLight * 0.90f);
 
@@ -666,12 +694,12 @@ void FlowCarousel::draw(nxui::Renderer& r,
                                  nxui::Color(shR, shR, shR, a * boxTexFade));
                 }
                 r.drawQuad3D(nullptr, coverMvp.m, kBoxHalfW, kBoxHalfH, 13.f,
-                             nxui::Color(0.95f, 0.97f, 1.0f, 0.42f * a), 1.6f);
+                             nxui::Color(0.95f * depthShade, 0.97f * depthShade, 1.0f * depthShade, 0.42f * a), 1.6f);
             }
 
             // 5. Pass 1 of slot: dark recessed slot mouth & ambient glow sits IN FRONT of open case bottom
             if (showSlot && !slotDrawn) {
-                slotView.drawBack(r, slotDraw);
+                slotView.drawBack(r, localSlotDraw);
             }
 
             // 6. Once open, draw the cartridge IN FRONT of both leaves as it unclips, arcs & seats into slot
@@ -681,19 +709,10 @@ void FlowCarousel::draw(nxui::Renderer& r,
 
             // 7. Pass 2 of slot: glowing front lip, neon U-rim & "● INSERTADO" OVER the clipped cartridge
             if (showSlot && !slotDrawn) {
-                slotView.drawFront(r, slotDraw);
+                slotView.drawFront(r, localSlotDraw);
                 slotDrawn = true;
             }
             continue;
-        }
-
-        // Hardware scissor clip applied smoothly ONLY while CoverFlow slot is active.
-        // During layout transition away from CoverFlow, the clip line glides smoothly off-screen.
-        const bool clipForSlot = showSlot && (slotStrength > 0.05f) &&
-                                 (idx == params.slotCartIndex) && (params.insertDepth > 0.005f);
-        if (clipForSlot) {
-            const float clipBottomY = slotLayout.cutY + (screenH - slotLayout.cutY) * (1.f - slotStrength);
-            r.pushClipRect({0.f, 0.f, screenW, clipBottomY});
         }
 
         const Mat4 rotM = buildRotation(pose);
@@ -701,6 +720,49 @@ void FlowCarousel::draw(nxui::Renderer& r,
             Mat4::translate(pose.x, pose.y, pose.z),
             Mat4::multiply(rotM, Mat4::scale(pose.scale, pose.scale, 1.f)));
         const Mat4 mvp = Mat4::multiply(vp, modelBase);
+
+        // Compute dynamic position- & perspective-aware slot geometry anchored directly to this
+        // mounted cartridge so the glowing slot travels seamlessly with it in CoverFlow & BottomRow.
+        CartridgeSlotView::DrawParams localSlotDraw = slotDraw;
+        if (showSlot && idx == params.slotCartIndex && !slotDrawn) {
+            nxui::Vec2 pCenter{screenW * 0.5f, screenH * 0.5f};
+            nxui::Vec2 pLeft{};
+            nxui::Vec2 pRight{};
+            const bool gotCenter = projectLocalPoint(mvp, 0.f, 0.f, screenW, screenH, pCenter);
+            const bool gotSpan = projectLocalPoint(mvp, -halfW, 0.f, screenW, screenH, pLeft) &&
+                                 projectLocalPoint(mvp, +halfW, 0.f, screenW, screenH, pRight);
+            const float depthFactor = kCamZ / std::max(120.f, kCamZ - pose.z);
+            const float worldToScreen = projScale * depthFactor;
+            const float spanW = gotSpan ? std::abs(pRight.x - pLeft.x)
+                                        : (2.f * halfW * pose.scale * worldToScreen);
+
+            // Smoothly blend perspective floor cutY (CoverFlow) with horizontal row cutY (BottomRow)
+            const float flatMix = std::clamp((vis.slotCutY - 600.f) / 74.f, 0.f, 1.f);
+            const float uninsertedScale = pose.scale / std::max(0.15f,
+                1.f - (1.f - kInsertScale) * std::clamp(params.insertDepth, 0.f, 1.f));
+            const float restBotY = screenH * 0.5f - (kBaseY - kCartHalfH * uninsertedScale) * worldToScreen;
+            const float perspCutY = std::min(restBotY + 6.f * sy * depthFactor, screenH * 0.836f);
+            const float flatCutY = vis.slotCutY * sy;
+            const float dynCutY = perspCutY + (flatCutY - perspCutY) * flatMix;
+
+            const float perspSlotScale = std::clamp(depthFactor * uninsertedScale, 0.45f, 1.0f);
+            const float flatSlotScale = vis.slotScale * std::clamp(uninsertedScale / 0.605f, 0.58f, 1.05f);
+            const float dynSlotScale = perspSlotScale + (flatSlotScale - perspSlotScale) * flatMix;
+
+            localSlotDraw.layout = CartridgeSlotView::computeLayoutForPose(
+                screenW, screenH, gotCenter ? pCenter.x : (screenW * 0.5f), dynCutY, spanW, dynSlotScale);
+            localSlotDraw.vis = params.slotVis * a * slotStrength;
+            slotView.drawBack(r, localSlotDraw);
+        }
+
+        // Hardware scissor clip applied smoothly ONLY to the mounted cartridge at its exact slot cutY.
+        const bool clipForSlot = showSlot && (slotStrength > 0.05f) &&
+                                 (idx == params.slotCartIndex) && (params.insertDepth > 0.005f);
+        if (clipForSlot) {
+            const float clipBottomY = localSlotDraw.layout.cutY +
+                (screenH - localSlotDraw.layout.cutY) * (1.f - slotStrength);
+            r.pushClipRect({0.f, 0.f, screenW, clipBottomY});
+        }
 
         const cards::Game& item = items[static_cast<std::size_t>(idx)];
         float texFade = 0.f;
@@ -893,7 +955,7 @@ void FlowCarousel::draw(nxui::Renderer& r,
 
         // Pass 2 of slot: render upward glow, front lip, neon U-rim & "● INSERTADO" OVER the cut line
         if (showSlot && idx == params.slotCartIndex && !slotDrawn) {
-            slotView.drawFront(r, slotDraw);
+            slotView.drawFront(r, localSlotDraw);
             slotDrawn = true;
         }
     }
