@@ -60,6 +60,9 @@ LayoutVisualStyle LayoutVisualStyle::lerp(const LayoutVisualStyle& a, const Layo
     out.ambientGlowOpacity = lerpScalar(a.ambientGlowOpacity, b.ambientGlowOpacity, t);
     out.heroAlignT         = lerpScalar(a.heroAlignT, b.heroAlignT, t);
     out.slotStrength       = lerpScalar(a.slotStrength, b.slotStrength, t);
+    out.slotCutY           = lerpScalar(a.slotCutY, b.slotCutY, t);
+    out.slotCartWidth      = lerpScalar(a.slotCartWidth, b.slotCartWidth, t);
+    out.slotScale          = lerpScalar(a.slotScale, b.slotScale, t);
     out.arrowY             = lerpScalar(a.arrowY, b.arrowY, t);
     out.arrowMarginX       = lerpScalar(a.arrowMarginX, b.arrowMarginX, t);
     out.chevronArrowMix    = lerpScalar(a.chevronArrowMix, b.chevronArrowMix, t);
@@ -154,6 +157,9 @@ LayoutVisualStyle CoverFlowLayout::visualStyle(ArtStyle /*style*/) const {
     s.ambientGlowOpacity = 1.f;
     s.heroAlignT         = 0.f;
     s.slotStrength       = 1.f;
+    s.slotCutY           = 600.f;
+    s.slotCartWidth      = 262.f;
+    s.slotScale          = 1.f;
     s.arrowY             = 405.f;
     s.arrowMarginX       = 32.f;
     s.chevronArrowMix    = 0.f;
@@ -257,6 +263,9 @@ LayoutVisualStyle BoxFlowLayout::visualStyle(ArtStyle /*style*/) const {
     s.ambientGlowOpacity = 1.f;
     s.heroAlignT         = 0.f;
     s.slotStrength       = 1.f;
+    s.slotCutY           = 600.f;
+    s.slotCartWidth      = 262.f;
+    s.slotScale          = 1.f;
     s.arrowY             = 405.f;
     s.arrowMarginX       = 32.f;
     s.chevronArrowMix    = 0.f;
@@ -302,16 +311,29 @@ LayoutPose BottomRowLayout::computePose(float d, const LayoutContext& ctx, bool 
         constexpr float kExtraStep = 156.f;
         p.x = (ad <= 1.f) ? (d * kBaseGap)
                           : (sign * (kBaseGap + (ad - 1.f) * kExtraStep));
-        p.y = -228.f + 17.f * focusMix;
+        // Focused cartridge sits at wy=-201 (bottom ~672.9 px, strictly above cutY=674 px -> 0 px clip at rest)
+        p.y = -226.f + 25.f * focusMix;
         p.z = 26.f * focusMix;
         p.rotYDeg = 0.f;
         p.scale = 0.475f + 0.130f * focusMix; // 0.605 center (~168x234 px), 0.475 side (~128x179 px)
 
-        // Subtle tactile dip during mount transition without hiding the cartridge in a slot
-        if (isSlotItem && ctx.insertDepth > 0.0005f && ctx.insertDepth < 0.995f) {
-            const float pulse = std::sin(std::clamp(ctx.insertDepth, 0.f, 1.f) * layout_metrics::kPi);
-            p.y -= 7.f * pulse;
-            p.scale *= (1.f - 0.025f * pulse);
+        if (isSlotItem && ctx.insertDepth > 0.0005f) {
+            // Smoothly lowers the selected cartridge into the proportional bottom virtual slot
+            // so at insertDepth == 1.0 exactly ~47% is submerged below slotCutY = 674 px.
+            constexpr float kBottomSlotCutY = 674.f;
+            const float projScale = computeProjScale(720.f);
+            const float depthFactor = layout_metrics::kCamZ / std::max(100.f, layout_metrics::kCamZ - p.z);
+            const float worldToScreen = projScale * depthFactor;
+            const float insertedScale = p.scale * layout_metrics::kInsertScale;
+            const float insertedCartH = 2.f * layout_metrics::kCartHalfH * insertedScale * worldToScreen;
+            const float targetTopY = kBottomSlotCutY - (1.f - layout_metrics::kSubmergedRatio) * insertedCartH;
+            const float targetMidY = targetTopY + 0.5f * insertedCartH;
+            const float insertedWorldY = (360.f - targetMidY) / worldToScreen;
+            const float bottomDescentDeltaY = insertedWorldY - p.y;
+
+            p.y += bottomDescentDeltaY * ctx.insertDepth;
+            const float clamped = std::clamp(ctx.insertDepth, 0.f, 1.f);
+            p.scale *= (1.0f - (1.0f - layout_metrics::kInsertScale) * clamped);
         }
     } else {
         // Matching 7-card bottom strip for square installed apps and NRO homebrew icons.
@@ -332,9 +354,12 @@ LayoutPose BottomRowLayout::computePose(float d, const LayoutContext& ctx, bool 
 
     // 7 items [-3..+3] stay at full opacity; smooth fade-out near left/right arrows
     p.alpha = std::clamp(1.0f - std::max(0.f, ad - 3.15f) * 1.15f, 0.f, 1.f);
-    p.focusHighlight = focusMix;
-    p.pointerStrength = smoothstep(0.55f, 1.0f, focusMix);
-    p.reflectionAlpha = 0.28f * (0.72f + 0.28f * focusMix);
+    const float slotFadeOut = (isSlotItem && ctx.insertDepth > 0.0005f)
+        ? (1.f - smoothstep(0.f, 0.28f, std::clamp(ctx.insertDepth, 0.f, 1.f)))
+        : 1.f;
+    p.focusHighlight = focusMix * (0.28f + 0.72f * slotFadeOut);
+    p.pointerStrength = smoothstep(0.55f, 1.0f, focusMix) * slotFadeOut;
+    p.reflectionAlpha = 0.28f * (0.72f + 0.28f * focusMix) * slotFadeOut;
     p.thicknessEdge = 0.f;
     return p;
 }
@@ -361,20 +386,23 @@ LayoutVisualStyle BottomRowLayout::visualStyle(ArtStyle /*style*/) const {
     s.bannerOpacity      = 1.f;
     s.ambientGlowOpacity = 0.14f;
     s.heroAlignT         = 1.f;
-    s.slotStrength       = 0.f;
+    s.slotStrength       = 1.f;
+    s.slotCutY           = 674.f;
+    s.slotCartWidth      = 163.f;
+    s.slotScale          = 0.78f;
     s.arrowY             = 576.f;
     s.arrowMarginX       = 34.f;
     s.chevronArrowMix    = 1.f;
     s.dragPixelsPerItem  = 152.f;
     s.visibleHalfSpan    = 4.2f;
     s.visibleRadius      = 5;
-    s.impactOriginY      = 676.f;
-    s.impactCartWidth    = 168.f;
+    s.impactOriginY      = 674.f;
+    s.impactCartWidth    = 163.f;
     return s;
 }
 
 int BottomRowLayout::hitTest(float x, float y, const LayoutContext& ctx) const {
-    if (ctx.itemCount <= 0 || y < 436.f || y > 704.f) return -1;
+    if (ctx.itemCount <= 0 || y < 430.f || y > 708.f) return -1;
 
     const float projScale = computeProjScale(720.f);
     const float halfW = (ctx.style == ArtStyle::Cartridge) ? layout_metrics::kCartHalfW : layout_metrics::kIconHalf;

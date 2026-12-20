@@ -214,18 +214,25 @@ void FlowCarousel::draw(nxui::Renderer& r,
     const Mat4 view = Mat4::translate(0.f, 0.f, -kCamZ);
     const Mat4 vp = Mat4::multiply(proj, view);
 
+    const LayoutVisualStyle vis = layoutManager.evaluateVisualStyle(params.style);
+    const float slotStrength = std::clamp(vis.slotStrength, 0.f, 1.f);
+
     // Exact screen-space projection factor at z = 0 (proportional to screenH -> 720p/1080p invariant)
     const float projScale = (screenH * 0.5f) / (kCamZ * std::tan(kFovYDeg * 0.5f * kPi / 180.f));
     const float insertedCartH = 2.f * kCartHalfH * kInsertScale * projScale;
 
-    const CartridgeSlotView::Layout slotLayout = computeSlotLayout(screenW, screenH);
-    const float targetTopY = slotLayout.cutY - (1.f - kSubmergedRatio) * insertedCartH;
+    // CoverFlow/BoxFlow use the canonical CoverFlow slot geometry; compact layouts (e.g. BottomRow)
+    // seamlessly morph slot position, width and rim scale using LayoutVisualStyle.
+    const CartridgeSlotView::Layout baseSlotLayout = computeSlotLayout(screenW, screenH);
+    const CartridgeSlotView::Layout slotLayout = (std::abs(vis.slotCutY - 600.f) > 0.5f ||
+                                                  std::abs(vis.slotScale - 1.f) > 0.005f)
+        ? CartridgeSlotView::computeLayoutAt(screenW, screenH, vis.slotCartWidth * sy, vis.slotCutY, vis.slotScale)
+        : baseSlotLayout;
+
+    const float targetTopY = baseSlotLayout.cutY - (1.f - kSubmergedRatio) * insertedCartH;
     const float targetMidY = targetTopY + 0.5f * insertedCartH;
     const float insertedWorldY = (screenH * 0.5f - targetMidY) / projScale;
     const float descentDeltaY = insertedWorldY - kBaseY;
-
-    const LayoutVisualStyle vis = layoutManager.evaluateVisualStyle(params.style);
-    const float slotStrength = std::clamp(vis.slotStrength, 0.f, 1.f);
 
     LayoutContext layoutCtx{};
     layoutCtx.style = params.style;

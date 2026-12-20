@@ -92,6 +92,11 @@ public:
     // center cartridge so clipping and borders align identically at 720p and 1080p.
     static Layout computeLayout(float screenW, float screenH, float cartScreenW, float cartBottomY);
 
+    // Computes resolution-proportional slot geometry at an explicit 720p cutY and scale
+    // (allows compact layouts such as BottomRowLayout to host a proportionally sized slot).
+    static Layout computeLayoutAt(float screenW, float screenH, float cartScreenW,
+                                  float cutY720, float slotScale);
+
     void drawBack(nxui::Renderer& r, const DrawParams& p) const;
     void drawFront(nxui::Renderer& r, const DrawParams& p) const;
 };

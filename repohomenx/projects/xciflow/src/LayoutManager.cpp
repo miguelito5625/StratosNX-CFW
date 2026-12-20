@@ -274,6 +274,9 @@ LayoutVisualStyle LayoutManager::evaluateVisualStyle(ArtStyle style) const {
     acc.ambientGlowOpacity = 0.f;
     acc.heroAlignT = 0.f;
     acc.slotStrength = 0.f;
+    acc.slotCutY = 0.f;
+    acc.slotCartWidth = 0.f;
+    acc.slotScale = 0.f;
     acc.arrowY = 0.f;
     acc.arrowMarginX = 0.f;
     acc.chevronArrowMix = 0.f;
@@ -290,6 +293,9 @@ LayoutVisualStyle LayoutManager::evaluateVisualStyle(ArtStyle style) const {
         acc.ambientGlowOpacity += s.ambientGlowOpacity * w;
         acc.heroAlignT         += s.heroAlignT * w;
         acc.slotStrength       += s.slotStrength * w;
+        acc.slotCutY           += s.slotCutY * w;
+        acc.slotCartWidth      += s.slotCartWidth * w;
+        acc.slotScale          += s.slotScale * w;
         acc.arrowY             += s.arrowY * w;
         acc.arrowMarginX       += s.arrowMarginX * w;
         acc.chevronArrowMix    += s.chevronArrowMix * w;

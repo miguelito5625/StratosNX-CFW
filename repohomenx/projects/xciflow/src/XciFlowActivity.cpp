@@ -409,13 +409,14 @@ void XciFlowActivity::triggerInsertImpact() {
     const float screenW = static_cast<float>(app().renderer().width());
     const float screenH = static_cast<float>(app().renderer().height());
     const float sy = screenH / 720.f;
-    const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(ArtStyle::Cartridge);
-    if (vis.slotStrength >= 0.5f) {
+    const LayoutVisualStyle vis = m_layoutManager.evaluateVisualStyle(activeArtStyle());
+    if (std::abs(vis.slotCutY - 600.f) <= 0.5f && std::abs(vis.slotScale - 1.f) <= 0.005f) {
         const CartridgeSlotView::Layout L = FlowCarousel::computeSlotLayout(screenW, screenH);
         m_slotParticles.emitBurst(L.centerX, L.cutY, L.cartW, sy, m_slotAccent, 34);
     } else {
-        m_slotParticles.emitBurst(screenW * 0.5f, vis.impactOriginY * sy,
-                                  vis.impactCartWidth * sy, sy, m_slotAccent, 28);
+        const CartridgeSlotView::Layout L = CartridgeSlotView::computeLayoutAt(
+            screenW, screenH, vis.slotCartWidth * sy, vis.slotCutY, vis.slotScale);
+        m_slotParticles.emitBurst(L.centerX, L.cutY, L.cartW, sy * vis.slotScale, m_slotAccent, 30);
     }
 
     // Anti-spam debounce (420 ms) prevents overlapping or repeated insertion clicks

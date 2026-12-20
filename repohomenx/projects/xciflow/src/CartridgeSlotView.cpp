@@ -249,6 +249,30 @@ CartridgeSlotView::Layout CartridgeSlotView::computeLayout(float screenW, float 
     return L;
 }
 
+CartridgeSlotView::Layout CartridgeSlotView::computeLayoutAt(float screenW, float screenH,
+                                                             float cartScreenW,
+                                                             float cutY720,
+                                                             float slotScale) {
+    Layout L{};
+    L.screenW = (screenW > 0.f) ? screenW : 1280.f;
+    L.screenH = (screenH > 0.f) ? screenH : 720.f;
+    const float sy = L.screenH / 720.f;
+    const float sc = std::clamp(slotScale, 0.55f, 1.25f) * sy;
+
+    L.centerX = L.screenW * 0.5f;
+    L.cartW = cartScreenW;
+    L.cutY = cutY720 * sy;
+    L.backY = L.cutY - 17.f * sc;
+    L.frontY = L.cutY + 14.f * sc;
+
+    const float halfCartW = cartScreenW * 0.5f;
+    L.backHalfW = halfCartW + 13.f * sc;
+    L.frontHalfW = halfCartW + 28.f * sc;
+    L.cornerR = 8.5f * sc;
+    L.labelY = std::min(L.frontY + 24.f * sc, L.screenH - 16.f * sy);
+    return L;
+}
+
 void CartridgeSlotView::drawBack(nxui::Renderer& r, const DrawParams& p) const {
     const float vis = easeOutCubic(p.vis);
     if (vis <= 0.005f) return;

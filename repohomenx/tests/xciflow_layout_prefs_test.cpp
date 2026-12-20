@@ -183,13 +183,41 @@ void testSmoothBidirectionalTransitionsAndMidFlightInterrupt() {
     const xciflow::LayoutVisualStyle brVis = mgr.evaluateVisualStyle(xciflow::ArtStyle::Cartridge);
     assert(approx(brVis.bannerOpacity, 1.f));
     assert(approx(brVis.heroAlignT, 1.f));
-    assert(approx(brVis.slotStrength, 0.f));
+    assert(approx(brVis.slotStrength, 1.f));
+    assert(approx(brVis.slotCutY, 674.f));
+    assert(approx(brVis.slotCartWidth, 163.f));
+    assert(approx(brVis.slotScale, 0.78f));
     assert(brCenter.y < cfCenter.y - 120.f); // Moved down to bottom strip
     assert(brCenter.scale > brSide1.scale);  // Focused cartridge larger than neighbors
     assert(approx(brSide1.rotYDeg, 0.f));    // Forward-facing row
     assert(brCenter.focusHighlight > 0.99f);
     assert(brCenter.pointerStrength > 0.99f);
     assert(brCenter.reflectionAlpha > 0.1f);
+
+    // 1b. Verify BottomRow cartridge insertion & ejection animation (0 -> 1 -> 0)
+    {
+        xciflow::LayoutContext insCtx = ctx;
+        insCtx.insertDepth = 0.f;
+        const xciflow::LayoutPose restPose = mgr.evaluatePose(0.f, insCtx, true);
+        assert(maxPoseDiff(restPose, brCenter) < 1e-4f);
+
+        insCtx.insertDepth = 0.5f;
+        const xciflow::LayoutPose midPose = mgr.evaluatePose(0.f, insCtx, true);
+        assert(midPose.y < restPose.y - 40.f);
+        assert(midPose.pointerStrength < 0.05f);
+
+        insCtx.insertDepth = 1.f;
+        const xciflow::LayoutPose seatedPose = mgr.evaluatePose(0.f, insCtx, true);
+        assert(seatedPose.y < midPose.y - 40.f);
+        assert(approx(seatedPose.scale, restPose.scale * xciflow::layout_metrics::kInsertScale, 2e-3f));
+        assert(approx(seatedPose.pointerStrength, 0.f));
+        assert(approx(seatedPose.reflectionAlpha, 0.f));
+
+        // Ejecting back to insertDepth == 0 restores resting pose identically
+        insCtx.insertDepth = 0.f;
+        const xciflow::LayoutPose ejectedPose = mgr.evaluatePose(0.f, insCtx, true);
+        assert(maxPoseDiff(ejectedPose, restPose) < 1e-4f);
+    }
 
     // 2. Reverse transition BottomRow -> CoverFlow with mid-flight interruption!
     assert(mgr.setActiveById("coverflow", true));

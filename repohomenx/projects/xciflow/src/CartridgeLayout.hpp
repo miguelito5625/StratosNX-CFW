@@ -53,6 +53,9 @@ struct LayoutVisualStyle {
     float ambientGlowOpacity = 1.f;   // 0..1 intensity of CoverFlow radial ambient glow
     float heroAlignT = 0.f;           // 0 = centered top metadata, 1 = left-aligned hero block + action pill
     float slotStrength = 1.f;         // 0..1 presence of recessed 3D virtual cartridge slot & scissor clip
+    float slotCutY = 600.f;           // 720p logical Y of inner slot mouth clipping line
+    float slotCartWidth = 262.f;      // 720p logical screen width of inserted cartridge for slot sizing
+    float slotScale = 1.f;            // Proportional visual scale of slot depth, bevels & rim
     float arrowY = 405.f;             // Vertical center of left/right navigation arrows (720p logical space)
     float arrowMarginX = 32.f;        // Horizontal edge margin of navigation arrows (720p logical space)
     float chevronArrowMix = 0.f;      // 0 = CoverFlow hollow triangle, 1 = clean modern "<" / ">" chevron
