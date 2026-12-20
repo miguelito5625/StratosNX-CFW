@@ -5,6 +5,8 @@ description: Regla obligatoria de control de versiones con Git (commit local y p
 
 # Regla Obligatoria: Control de Versiones con Git y Push Automático a GitHub y GitLab
 
+> **Requisito previo obligatorio:** Antes de iniciar cualquier tarea solicitada por el usuario, comprobar siempre si hay cambios nuevos en GitHub (`origin`) siguiendo [`verificar_cambios_github.md`](./verificar_cambios_github.md).
+
 Cada vez que el usuario solicite realizar modificaciones en el proyecto (código fuente de `src_xci_loader`, código fuente de Atmosphère en `repoatmosphere/`, scripts, configuraciones, UI o binarios desplegados):
 
 0. **Repositorio único unificado (sin `.git` internos):**
