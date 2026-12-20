@@ -210,10 +210,10 @@ LayoutPose BoxFlowLayout::computePose(float d, const LayoutContext& ctx, bool /*
         p.rotYDeg = -sign * (42.f * sideMix + 5.f * std::min(ad - 1.f, 2.f) * (ad > 1.f ? 1.f : 0.f));
         p.scale = 1.02f - 0.16f * sideMix - 0.045f * std::max(0.f, ad - 1.f);
 
-        // When the focused center box opens into a double-wide case, smoothly glide neighboring
-        // boxes outward so they frame the opened case cleanly without clipping or overlap.
+        // When the focused center box swings open like a book, smoothly glide neighboring
+        // boxes outward in sync so they frame the opened case cleanly without clipping or overlap.
         if (ctx.boxOpenActive && ctx.insertDepth > 0.0005f && ad > 0.05f) {
-            const float openSpread = smoothstep(0.0f, 0.36f, std::clamp(ctx.insertDepth, 0.f, 1.f));
+            const float openSpread = smoothstep(0.0f, 0.42f, std::clamp(ctx.insertDepth, 0.f, 1.f));
             const float neighborMask = smoothstep(0.05f, 0.85f, ad);
             p.x += sign * (108.f * openSpread * neighborMask);
             p.z -= 28.f * openSpread * neighborMask;
