@@ -6,6 +6,7 @@
 #include "Library.hpp"
 #include "QLaunchArcOverlay.hpp"
 #include "QLaunchHomeBackdrop.hpp"
+#include "QLaunchMountAnim.hpp"
 #include "TopCategoryBar.hpp"
 #include "XciManager.hpp"
 
@@ -152,7 +153,7 @@ private:
 
     int findMountedCartridgeIndex() const;
     int findRunningIndexIn(const std::vector<cards::Game>& list) const;
-    bool isBusy() const { return m_opState != OpState::Idle; }
+    bool isBusy() const { return m_opState != OpState::Idle || m_mountAnim.active(); }
     bool hasMountedCartridge() const;
     void clearTransientInputState();
 
@@ -269,8 +270,10 @@ private:
     float m_actionCooldown = 0.f;
     float m_hotplugTimer = 0.f;
 
-    // Operation state machine
+    // Operation state machine & 4-stage cartridge mount/insertion choreography
     OpState m_opState = OpState::Idle;
+    MountAnimState m_mountAnim{};
+    cards::XciMountResult m_mountResult{};
     std::string m_pendingMountPath;
     std::function<void()> m_pendingAfterClose;
 

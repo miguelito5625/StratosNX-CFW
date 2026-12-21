@@ -4,6 +4,7 @@
 #include "CartridgeArt.hpp"
 #include "Library.hpp"
 #include "QLaunchArcLayout.hpp"
+#include "QLaunchMountAnim.hpp"
 
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Renderer.hpp>
@@ -49,6 +50,9 @@ public:
         const std::vector<float>* enterProgress = nullptr;
         const std::vector<ExitingItem>* exitingItems = nullptr;
         const std::map<std::uint64_t, int>* nextendoPlayers = nullptr;
+        const MountAnimFrame* mountAnim = nullptr;
+        int mountTargetIndex = -1;
+        std::uint64_t mountTargetId = 0;
     };
 
     void draw(nxui::Renderer& r,
@@ -74,6 +78,11 @@ private:
                        nxui::Font* subFont, const DrawParams& params, float uiT) const;
     void drawBottomGuidePill(nxui::Renderer& r, nxui::Font* subFont,
                              nxui::Font* badgeFont, float uiT) const;
+    void drawTopCartridgeSlotBack(nxui::Renderer& r, const MountAnimFrame& mf, bool darkMode) const;
+    void drawTopCartridgeSlotFront(nxui::Renderer& r, const MountAnimFrame& mf, float nowSec) const;
+    void drawSelectedInsertCartridge(nxui::Renderer& r, xciflow::CartridgeArtCache& artCache,
+                                     std::uint64_t targetId, const MountAnimFrame& mf, float nowSec) const;
+    void drawTileArrivalFeedback(nxui::Renderer& r, float flash) const;
 };
 
 } // namespace qlaunchmod

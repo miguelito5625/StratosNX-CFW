@@ -333,6 +333,7 @@ xciflow::ArtStyle QLaunchModActivity::activeArtStyle() const {
 }
 
 void QLaunchModActivity::openArcOverlay(OverlayCategory cat, bool playSfx) {
+    if (m_mountAnim.active()) return;
     if (m_category != cat) {
         m_category = cat;
         m_pillCrossfade = 0.25f;
@@ -346,7 +347,7 @@ void QLaunchModActivity::openArcOverlay(OverlayCategory cat, bool playSfx) {
 }
 
 void QLaunchModActivity::closeArcOverlay(bool playSfx) {
-    if (!m_overlayOpenTarget) return;
+    if (m_mountAnim.active() || !m_overlayOpenTarget) return;
     m_overlayOpenTarget = false;
     m_overlayAnimDur = 0.34f;
     clearTransientInputState();
@@ -418,9 +419,17 @@ void QLaunchModActivity::activateFocusedOverlayItem(bool titleOverride) {
     if (m_category == OverlayCategory::Cartridges) {
         if (m_xci.isMounted(copy)) {
             launchMountedCartridge(copy);
-        } else if (hasMountedCartridge()) {
-            beginEject(copy.xciPath);
         } else {
+            // If a different mounted cartridge is currently running, confirm closing it first
+            // before launching the uninterrupted mount & insertion choreography.
+            if (hasMountedCartridge()) {
+                const std::uint64_t running = runningTitleId();
+                const std::uint64_t mountedTid = m_xci.mountedTitleId();
+                if (running != 0 && mountedTid != 0 && (running & ~0xFFFULL) == (mountedTid & ~0xFFFULL)) {
+                    openConfirmClose(running, "cambiar de cartucho", [this, copy]() { beginMount(copy); });
+                    return;
+                }
+            }
             beginMount(copy);
         }
     } else if (m_category == OverlayCategory::InstalledApps) {
@@ -895,16 +904,42 @@ void QLaunchModActivity::beginMount(const cards::Game& g) {
         return;
     }
 
+    // Locate the exact cartridge index in m_lists[0] and snap it cleanly to center
+    int targetIdx = activeSel();
+    for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
+        if (strcasecmp(m_lists[0][i].xciPath.c_str(), g.xciPath.c_str()) == 0) {
+            targetIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (targetIdx < 0 || targetIdx >= static_cast<int>(m_lists[0].size())) return;
+
     clearTransientInputState();
+    m_category = OverlayCategory::Cartridges;
+    m_sel[0] = targetIdx;
+    m_scroll[0] = static_cast<float>(targetIdx);
+
     m_opState = OpState::Mounting;
+    m_mountResult = {};
+    mount_anim::start(m_mountAnim, targetIdx, g.id);
+    // Pre-decode the SquareIcon cover on core 1 during the 1.1s insertion animation so
+    // Tile 0 reveals the crisp official artwork immediately upon impact with zero placeholder flash.
+    m_artCache.requeueItem(g, xciflow::ArtStyle::SquareIcon);
+
     m_jingles.stopPlayback(m_audio);
     m_audio.play("activation");
 
+    // Run optional unmount of previous non-running cartridge + mount of new XCI asynchronously
+    // on core 1 so the 4-stage insertion animation runs smoothly at 60 FPS with zero stutter.
+    const bool needUnmountFirst = hasMountedCartridge();
     const std::string path = g.xciPath;
     const std::uint64_t tid = g.xciTitleId;
     const std::uint64_t pid = g.xciPackageId;
-    m_mountJob = std::async(std::launch::async, [this, path, tid, pid]() {
+    m_mountJob = std::async(std::launch::async, [this, needUnmountFirst, path, tid, pid]() {
         pinWorkerCore();
+        if (needUnmountFirst) {
+            m_xci.unmount();
+        }
         return m_xci.mount(path, {}, tid, pid);
     });
     app().requestRedraw();
@@ -1814,6 +1849,7 @@ void QLaunchModActivity::saveViewState() const {
 }
 
 void QLaunchModActivity::handleHomeButton() {
+    if (m_mountAnim.active()) return; // Keep insertion animation atomic and conflict-free
     if (m_dialog && m_dialog->isActive()) { m_dialog->hide(); app().requestRedraw(); return; }
     if (m_settings && m_settings->isActive()) { m_settings->hide(); app().requestRedraw(); return; }
     if (m_userPickerOpen) { closeUserPicker(); return; }
@@ -2212,22 +2248,24 @@ void QLaunchModActivity::onUpdate(float dt) {
     if (m_pillCrossfade < 1.f) m_pillCrossfade = std::min(1.f, m_pillCrossfade + clampedDt * 5.2f);
     maintainFontCaches(false);
 
-    // Advance smooth overlay open/close animation
-    const float animTarget = m_overlayOpenTarget ? 1.f : 0.f;
-    if (std::abs(m_overlayAnim - animTarget) > 0.0005f) {
-        const float step = clampedDt / std::max(0.10f, m_overlayAnimDur);
-        if (m_overlayAnim < animTarget) {
-            m_overlayAnim = std::min(animTarget, m_overlayAnim + step);
+    // Advance smooth overlay open/close animation (only when insertion choreography is not driving it)
+    if (!m_mountAnim.active()) {
+        const float animTarget = m_overlayOpenTarget ? 1.f : 0.f;
+        if (std::abs(m_overlayAnim - animTarget) > 0.0005f) {
+            const float step = clampedDt / std::max(0.10f, m_overlayAnimDur);
+            if (m_overlayAnim < animTarget) {
+                m_overlayAnim = std::min(animTarget, m_overlayAnim + step);
+            } else {
+                m_overlayAnim = std::max(animTarget, m_overlayAnim - step);
+            }
+            app().requestRedraw();
         } else {
-            m_overlayAnim = std::max(animTarget, m_overlayAnim - step);
+            m_overlayAnim = animTarget;
         }
-        app().requestRedraw();
-    } else {
-        m_overlayAnim = animTarget;
     }
 
     // Smooth exponential scroll for arched carousel
-    if (!m_touchDragging) {
+    if (!m_touchDragging && !m_mountAnim.active()) {
         const float targetScroll = static_cast<float>(activeSel());
         const float k = 1.f - std::exp(-12.5f * clampedDt);
         activeScroll() += (targetScroll - activeScroll()) * k;
@@ -2372,25 +2410,65 @@ void QLaunchModActivity::onUpdate(float dt) {
         }
     }
 
-    // Poll XCI mount / eject jobs
+    // Poll XCI mount / eject jobs & advance 4-stage cartridge insertion choreography
     if (m_opState == OpState::Mounting && m_mountJob.valid() &&
         m_mountJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        const cards::XciMountResult res = m_mountJob.get();
-        m_opState = OpState::Idle;
-        m_actionCooldown = 0.22f;
-        if (res.ok) {
+        m_mountResult = m_mountJob.get();
+        if (m_mountAnim.active()) {
+            m_mountAnim.mountResultReady = true;
+            m_mountAnim.mountSucceeded = m_mountResult.ok;
+        } else {
+            m_opState = OpState::Idle;
+            m_actionCooldown = 0.22f;
+            if (m_mountResult.ok) {
+                m_audio.play("select");
+                rebuildFilteredInstalled();
+                m_artCache.invalidateFallbackCartridges();
+                prefetchArt();
+                m_homeFocusZone = HomeFocusZone::Games;
+                m_homeTileSel = 0;
+                closeArcOverlay(false);
+                showToast("Cartucho montado • Listo para jugar", false, 2.4f);
+            } else {
+                m_audio.play("hide_modal");
+                showToast(m_mountResult.status.empty() ? "Error al montar el cartucho XCI" : m_mountResult.status, true, 3.2f);
+            }
+        }
+        app().requestRedraw();
+    }
+
+    if (m_mountAnim.active()) {
+        const MountAnimStepEvents ev = mount_anim::step(m_mountAnim, clampedDt);
+        if (ev.enteredInsertSlide) {
+            m_audio.play("tab_transition");
+        }
+        if (ev.enteredImpact) {
             m_audio.play("select");
             rebuildFilteredInstalled();
             m_artCache.invalidateFallbackCartridges();
             prefetchArt();
             m_homeFocusZone = HomeFocusZone::Games;
             m_homeTileSel = 0;
-            // Automatically close the overlay smoothly once the virtual cartridge finishes mounting
-            closeArcOverlay(/*playSfx=*/false);
-            showToast("Cartucho montado • Listo para jugar", false, 2.4f);
-        } else {
+            m_homeTileScroll = 0.f;
+            m_overlayOpenTarget = false;
+            m_overlayAnim = 0.f;
+        }
+        if (ev.enteredErrorRevert) {
             m_audio.play("hide_modal");
-            showToast(res.status.empty() ? "Error al montar el cartucho XCI" : res.status, true, 3.2f);
+        }
+        if (ev.finishedSuccess) {
+            m_opState = OpState::Idle;
+            m_overlayOpenTarget = false;
+            m_overlayAnim = 0.f;
+            m_actionCooldown = 0.20f;
+            showToast("Cartucho montado • Listo para jugar", false, 2.2f);
+        } else if (ev.finishedError) {
+            m_opState = OpState::Idle;
+            m_overlayOpenTarget = false;
+            m_overlayAnim = 0.f;
+            m_actionCooldown = 0.20f;
+            rebuildFilteredInstalled();
+            showToast(m_mountResult.status.empty() ? "Error al montar el cartucho XCI" : m_mountResult.status, true, 3.2f);
         }
         app().requestRedraw();
     }
@@ -2438,6 +2516,11 @@ void QLaunchModActivity::onUpdate(float dt) {
     }
     if (m_modalOpen) {
         updateModalInput();
+        return;
+    }
+
+    // Block all overlay/HOME navigation & close input while the mount/insertion choreography runs
+    if (m_mountAnim.active()) {
         return;
     }
 
@@ -2603,11 +2686,13 @@ void QLaunchModActivity::drawModal(nxui::Renderer& r) {
 void QLaunchModActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
+    const MountAnimFrame mountFrame = mount_anim::evaluate(m_mountAnim);
+
     // 1. Classic Nintendo Switch HOME Menu Base Layer (always live underneath!)
     QLaunchHomeBackdrop::DrawParams bg{};
     bg.darkMode = m_darkMode;
     bg.nowSec = m_time;
-    bg.overlayAnim = m_overlayAnim;
+    bg.overlayAnim = mountFrame.active ? mountFrame.overlayChromeAlpha : m_overlayAnim;
     bg.focusZone = m_homeFocusZone;
     bg.focusedTile = m_homeTileSel;
     bg.tileScroll = m_homeTileScroll;
@@ -2619,16 +2704,17 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     bg.hour24 = m_hour24;
     bg.minute = m_minute;
     bg.sysStatus = m_sysStatus;
-    bg.showBaseControlHints = true;
+    bg.showBaseControlHints = !mountFrame.active;
+    bg.suppressBaseFocus = (mountFrame.active && m_mountAnim.phase != MountAnimPhase::InsertImpact);
     m_backdrop.draw(r, m_homeTiles, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, bg);
 
-    // 2. Animated Minimalist Arched Cartridge Overlay
-    if (m_overlayAnim > 0.002f) {
+    // 2. Animated Minimalist Arched Cartridge Overlay (or 4-Stage Mount & Insertion Choreography)
+    if (m_overlayAnim > 0.002f || mountFrame.active) {
         const auto& list = activeList();
         std::vector<float> enterProgress;
         std::vector<QLaunchArcOverlay::ExitingItem> exitingItems;
 
-        if (m_category == OverlayCategory::Cartridges) {
+        if (!mountFrame.active && m_category == OverlayCategory::Cartridges) {
             if (!m_usbEnterAnims.empty() && !list.empty()) {
                 enterProgress.assign(list.size(), 1.f);
                 for (std::size_t i = 0; i < list.size(); ++i) {
@@ -2667,6 +2753,9 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
         op.enterProgress = enterProgress.empty() ? nullptr : &enterProgress;
         op.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
         op.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
+        op.mountAnim = mountFrame.active ? &mountFrame : nullptr;
+        op.mountTargetIndex = m_mountAnim.targetIndex;
+        op.mountTargetId = m_mountAnim.targetGameId;
 
         m_arcOverlay.draw(r, list, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, op);
     }

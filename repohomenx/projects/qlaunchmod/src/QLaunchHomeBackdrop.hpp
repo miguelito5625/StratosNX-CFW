@@ -50,6 +50,7 @@ public:
         int minute = 16;
         xciflow::TopCategoryBar::SystemStatus sysStatus{};
         bool showBaseControlHints = true;
+        bool suppressBaseFocus = false;
     };
 
     void initResources(nxui::GpuDevice& gpu, nxui::Renderer& ren);

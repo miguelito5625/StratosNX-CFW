@@ -1,4 +1,5 @@
 #include "QLaunchArcLayout.hpp"
+#include "QLaunchMountAnim.hpp"
 #include <switchu/frontend_style.hpp>
 
 #include <cassert>
@@ -71,6 +72,96 @@ int main() {
     assert(pL2Closed.alpha < 0.01f && pL2Open.alpha > 0.95f);
     assert(pL2Closed.x < pL2Open.x && pL2Closed.y < pL2Open.y); // slides in from upper-left corner
     assert(pR2Closed.x > pR2Open.x && pR2Closed.y < pR2Open.y); // slides out toward upper-right corner
+
+    // 6. 4-stage mount & insertion choreography (happy path: mount finishes during animation)
+    {
+        qlaunchmod::MountAnimState st{};
+        qlaunchmod::mount_anim::start(st, 2, 0x12345678ULL);
+        assert(st.active());
+        assert(st.phase == qlaunchmod::MountAnimPhase::ConfirmPulse);
+
+        // Stage 1: ConfirmPulse keeps overlay chrome & selected cartridge visible with scale pulse
+        for (int i = 0; i < 2; ++i) qlaunchmod::mount_anim::step(st, 0.04f); // 0.08s
+        auto f1 = qlaunchmod::mount_anim::evaluate(st);
+        assert(f1.overlayChromeAlpha > 0.99f);
+        assert(f1.drawSelectedCart && f1.cartScale > 1.04f && f1.confirmGlow > 0.8f);
+
+        // Advance into Stage 2: OverlayExit fades chrome & exits secondary cartridges while keeping center cart
+        for (int i = 0; i < 3; ++i) qlaunchmod::mount_anim::step(st, 0.04f); // +0.12s -> OverlayExit
+        assert(st.phase == qlaunchmod::MountAnimPhase::OverlayExit);
+        for (int i = 0; i < 5; ++i) qlaunchmod::mount_anim::step(st, 0.04f); // +0.20s into OverlayExit
+        auto f2 = qlaunchmod::mount_anim::evaluate(st);
+        assert(f2.overlayChromeAlpha > 0.f && f2.overlayChromeAlpha < 0.7f);
+        assert(f2.secondaryExitT > 0.3f && f2.secondaryExitT < 1.f);
+        assert(f2.drawSelectedCart && std::abs(f2.cartX - 640.f) < 0.01f);
+
+        // Advance into Stage 3a: InsertPrep -> overlay is completely gone, only selected cartridge + top slot
+        for (int i = 0; i < 6; ++i) qlaunchmod::mount_anim::step(st, 0.04f);
+        assert(st.phase == qlaunchmod::MountAnimPhase::InsertPrep);
+        auto f3a = qlaunchmod::mount_anim::evaluate(st);
+        assert(!f3a.renderOverlayLayer && f3a.overlayChromeAlpha == 0.f);
+        assert(f3a.drawSelectedCart && f3a.cartY >= kCenterY && f3a.slotVis > 0.f);
+
+        // Async mount finishes cleanly during prep/slide
+        st.mountResultReady = true;
+        st.mountSucceeded = true;
+
+        // Advance into Stage 3b: InsertSlide -> upward accelerated slide with top clip
+        bool sawSlide = false;
+        bool sawImpact = false;
+        bool sawFinished = false;
+        for (int i = 0; i < 40; ++i) {
+            const auto ev = qlaunchmod::mount_anim::step(st, 0.03f);
+            if (ev.enteredInsertSlide) sawSlide = true;
+            if (ev.enteredImpact) sawImpact = true;
+            if (ev.finishedSuccess) { sawFinished = true; break; }
+            if (st.phase == qlaunchmod::MountAnimPhase::InsertSlide && st.phaseTime > 0.12f) {
+                const auto fs = qlaunchmod::mount_anim::evaluate(st);
+                assert(fs.useTopClip && fs.clipTopY > 0.f);
+                assert(fs.cartY < qlaunchmod::mount_anim::kPrepPeakY);
+                assert(fs.slotGlow > 0.25f);
+            }
+            if (st.phase == qlaunchmod::MountAnimPhase::InsertImpact && st.phaseTime > 0.06f && st.phaseTime < 0.26f) {
+                const auto fi = qlaunchmod::mount_anim::evaluate(st);
+                assert(!fi.drawSelectedCart);
+                assert(fi.tileArrivalFlash > 0.1f);
+            }
+        }
+        assert(sawSlide && sawImpact && sawFinished);
+        assert(!st.active());
+    }
+
+    // 7. Mount choreography async-wait path (slow USB mount finishes AFTER slide completes)
+    {
+        qlaunchmod::MountAnimState st{};
+        qlaunchmod::mount_anim::start(st, 0, 0xCAFEULL);
+        for (int i = 0; i < 45; ++i) qlaunchmod::mount_anim::step(st, 0.03f);
+        assert(st.phase == qlaunchmod::MountAnimPhase::InsertWaitMount);
+        auto fw = qlaunchmod::mount_anim::evaluate(st);
+        assert(fw.waitingMount && !fw.drawSelectedCart && fw.slotVis > 0.99f);
+
+        st.mountResultReady = true;
+        st.mountSucceeded = true;
+        const auto ev = qlaunchmod::mount_anim::step(st, 0.016f);
+        assert(ev.enteredImpact && st.phase == qlaunchmod::MountAnimPhase::InsertImpact);
+    }
+
+    // 8. Mount choreography error recovery path (never locks controls)
+    {
+        qlaunchmod::MountAnimState st{};
+        qlaunchmod::mount_anim::start(st, 1, 0xBADULL);
+        qlaunchmod::mount_anim::step(st, 0.10f);
+        st.mountResultReady = true;
+        st.mountSucceeded = false;
+        const auto evErr = qlaunchmod::mount_anim::step(st, 0.016f);
+        assert(evErr.enteredErrorRevert && st.phase == qlaunchmod::MountAnimPhase::ErrorRevert);
+        bool finishedErr = false;
+        for (int i = 0; i < 20; ++i) {
+            const auto ev = qlaunchmod::mount_anim::step(st, 0.03f);
+            if (ev.finishedError) { finishedErr = true; break; }
+        }
+        assert(finishedErr && !st.active());
+    }
 
     std::printf("qlaunchmod_arc_and_default_test: ALL PASSED\n");
     return 0;

@@ -261,7 +261,7 @@ void QLaunchHomeBackdrop::drawTopBar(nxui::Renderer& r, nxui::Font* subFont,
         : nxui::Color(0.00f, 0.72f, 0.85f, 1.f);
 
     // 1. Top-left circular user profile icon (matching Nintendo Switch HOME)
-    const bool profileFocused = (p.overlayAnim < 0.05f && p.focusZone == HomeFocusZone::Profile);
+    const bool profileFocused = (!p.suppressBaseFocus && p.overlayAnim < 0.05f && p.focusZone == HomeFocusZone::Profile);
     if (profileFocused) {
         const float pulse = 0.5f + 0.5f * std::sin(p.nowSec * 5.2f);
         r.drawCircle({kProfileCx, kProfileCy}, kProfileR + 6.f,
@@ -338,7 +338,7 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
 
     const int nReal = static_cast<int>(tiles.size());
     const int totalSlots = std::max(5, nReal + 1);
-    const bool gamesFocused = (p.overlayAnim < 0.05f && p.focusZone == HomeFocusZone::Games && nReal > 0);
+    const bool gamesFocused = (!p.suppressBaseFocus && p.overlayAnim < 0.05f && p.focusZone == HomeFocusZone::Games && nReal > 0);
     const int focusIdx = std::clamp(p.focusedTile, 0, std::max(0, nReal - 1));
 
     for (int i = 0; i < totalSlots; ++i) {
@@ -455,12 +455,12 @@ void QLaunchHomeBackdrop::drawActionBar(nxui::Renderer& r, nxui::Font* subFont,
         p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 4: Power
     };
 
-    const bool actionZoneActive = (p.focusZone == HomeFocusZone::Actions);
+    const bool actionZoneActive = (!p.suppressBaseFocus && p.focusZone == HomeFocusZone::Actions);
     const int hlIdx = (p.overlayAnim > 0.05f) ? 0 : std::clamp(p.focusedAction, 0, kActionCount - 1);
 
     for (int i = 0; i < kActionCount; ++i) {
         const float cx = kActionStartX + i * kActionSpacing;
-        const bool isHighlighted = (p.overlayAnim > 0.05f) ? (i == 0) : (actionZoneActive && i == hlIdx);
+        const bool isHighlighted = (p.overlayAnim > 0.05f) ? (i == 0 && !p.suppressBaseFocus) : (actionZoneActive && i == hlIdx);
 
         // Soft drop shadow
         r.drawCircle({cx, kActionY + 3.f}, kActionR, circleShadow, 40);
