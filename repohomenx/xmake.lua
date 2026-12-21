@@ -195,8 +195,10 @@ target("SwitchU")
     add_files("projects/xciflow/src/*.cpp")
     -- PS Vita LiveArea as HOME (NXToggle > Home screen): circular bubbles & dynamic silk waves.
     add_files("projects/psvita/src/*.cpp")
+    -- qLaunch Mod as HOME (NXToggle > Home screen, default): classic HOME backdrop + arched cartridge overlay.
+    add_files("projects/qlaunchmod/src/*.cpp")
     add_files("projects/updater/src/Catalog.cpp") -- homebrew updates, as the Homebrew Manager finds them
-    add_includedirs("projects/cards/src", "projects/cards/src/vgc", "projects/xciflow/src", "projects/psvita/src", {public = false})
+    add_includedirs("projects/cards/src", "projects/cards/src/vgc", "projects/xciflow/src", "projects/psvita/src", "projects/qlaunchmod/src", {public = false})
     add_defines("HOMENX_UPDATER_SHARED_NETWORK", homenx_build_define)
     add_links("minizip")
     add_packages("nlohmann_json", "fmt", "libsdl", "libsdl_mixer", "libsdl_ttf", "zlib", "libwebp", "libcurl", "curlpp")

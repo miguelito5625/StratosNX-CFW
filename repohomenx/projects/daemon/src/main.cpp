@@ -11,6 +11,7 @@
 #include <switchu/time_budget.hpp>
 #include <switchu/lock_screen_policy.hpp>
 #include <switchu/lock_screen_preferences.hpp>
+#include <switchu/frontend_style.hpp>
 #include "achievements_watch.hpp"
 #include "app_manager.hpp"
 #include "ecs.hpp"
@@ -921,10 +922,9 @@ static Result launchPendingHomeMenu() {
     // game) -- unless its Settings > Home > Keep homebrew open is off (this file).
     // Otherwise it closes, and that game isn't left "open".
     std::error_code closeEc;
-    std::string frontend;
-    std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), frontend);
+    const auto frontendKind = switchu::frontend::readConfiguredKind();
     const auto mode = g_pendingHomeMenuMode;
-    const bool keepHomebrew = (frontend.rfind("cards", 0) == 0 || frontend.rfind("xciflow", 0) == 0 || frontend.rfind("psvita", 0) == 0)
+    const bool keepHomebrew = (frontendKind != switchu::frontend::Kind::HomeNX)
         && !std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc);
     if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
         closeHomebrewApp("home");

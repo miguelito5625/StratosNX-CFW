@@ -25,6 +25,7 @@ namespace switchu::manager {
 class ManagerActivity final : public nxui::Activity {
 public:
     enum class HomeStyle {
+        QLaunchMod,
         HomeNX,
         CardsNX,
         XCIFlow,
@@ -88,8 +89,8 @@ private:
     std::shared_ptr<nxui::Label> m_helpLabel;
     ButtonView m_toggleButton;
     ButtonView m_updateButton;
-    ButtonView m_styleButton;   // Home screen: HomeNX, CardsNX, XCIFlow or PS Vita
-    HomeStyle m_homeStyle = HomeStyle::HomeNX; // what sdmc:/config/SwitchU/frontend.txt says
+    ButtonView m_styleButton;   // Home screen: qLaunch Mod, HomeNX, CardsNX, XCIFlow or PS Vita
+    HomeStyle m_homeStyle = HomeStyle::QLaunchMod; // what sdmc:/config/SwitchU/frontend.txt says (defaults to qLaunch Mod)
     bool m_styleChanged = false;
     ButtonView m_rebootButton;
     ButtonView m_laterButton;

@@ -1,17 +1,19 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include <switchu/frontend_style.hpp>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
 namespace switchu::lock_screen {
 inline bool enabled() {
-    std::string frontend;
-    std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), frontend);
-    if (frontend.rfind("xciflow", 0) == 0 || frontend.rfind("psvita", 0) == 0) {
+    const auto kind = switchu::frontend::readConfiguredKind();
+    if (kind == switchu::frontend::Kind::QLaunchMod ||
+        kind == switchu::frontend::Kind::XCIFlow ||
+        kind == switchu::frontend::Kind::PSVita) {
         return false;
     }
-    if (frontend.rfind("cards", 0) == 0) {
+    if (kind == switchu::frontend::Kind::CardsNX) {
         std::ifstream in("sdmc:/config/CardsNX/settings.json");
         const auto settings = nlohmann::json::parse(in, nullptr, false);
         if (!settings.is_object()) return false;

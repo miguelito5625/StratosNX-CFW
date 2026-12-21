@@ -1896,6 +1896,14 @@ void XciFlowActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
         launchControllerSync();
     }, false});
 
+    m_overlayItems.push_back({"Cambiar tema a qLaunch Mod", [this]() {
+        m_jingles.stopPlayback(m_audio);
+        saveFrontendAndPromptReboot("qlaunchmod", "qLaunch Mod");
+    }, false});
+    m_overlayItems.push_back({"Cambiar tema a PS Vita", [this]() {
+        m_jingles.stopPlayback(m_audio);
+        saveFrontendAndPromptReboot("psvita", "PS Vita");
+    }, false});
     m_overlayItems.push_back({"Cambiar tema a CardsNX", [this]() {
         m_jingles.stopPlayback(m_audio);
         saveFrontendAndPromptReboot("cards", "CardsNX");

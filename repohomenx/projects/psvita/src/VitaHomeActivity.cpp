@@ -1382,6 +1382,9 @@ void VitaHomeActivity::saveFrontendAndPromptReboot(const char* styleId, const ch
 void VitaHomeActivity::openThemeSwitchMenu() {
     m_overlayTitle = "Cambiar Tema HOME";
     m_overlayItems.clear();
+    m_overlayItems.push_back({"qLaunch Mod (Overlay)", [this]() {
+        saveFrontendAndPromptReboot("qlaunchmod", "qLaunch Mod");
+    }, false});
     m_overlayItems.push_back({"XCIFlow (Carrusel 3D)", [this]() {
         saveFrontendAndPromptReboot("xciflow", "XCIFlow");
     }, false});

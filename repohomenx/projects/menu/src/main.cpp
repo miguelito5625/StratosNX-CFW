@@ -9,6 +9,8 @@
 #include "CardsActivity.hpp"
 #include "XciFlowActivity.hpp"
 #include "VitaHomeActivity.hpp"
+#include "QLaunchModActivity.hpp"
+#include <switchu/frontend_style.hpp>
 #include <nxui/core/Renderer.hpp>
 #include <filesystem>
 #include <fstream>
@@ -353,16 +355,18 @@ int main(int argc, char* argv[]) {
             activity->setTutorialStartupFade(fromTutorial);
             return activity;
         };
-        std::string hbHomeStyle;
-        std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), hbHomeStyle);
+        const auto hbKind = switchu::frontend::readConfiguredKind();
         std::error_code cardsEc;
-        const bool hbUseXciFlow = hbHomeStyle.rfind("xciflow", 0) == 0;
-        const bool hbUsePsVita = !hbUseXciFlow && hbHomeStyle.rfind("psvita", 0) == 0;
-        const bool hbUseCards = !hbUseXciFlow && !hbUsePsVita && hbHomeStyle.rfind("cards", 0) == 0
+        const bool hbUseQLaunchMod = (hbKind == switchu::frontend::Kind::QLaunchMod);
+        const bool hbUseXciFlow = (hbKind == switchu::frontend::Kind::XCIFlow);
+        const bool hbUsePsVita = (hbKind == switchu::frontend::Kind::PSVita);
+        const bool hbUseCards = (hbKind == switchu::frontend::Kind::CardsNX)
             && std::filesystem::exists("sdmc:/switch/SwitchU/cards/fonts/Inter-500.ttf", cardsEc);
         AppConfig startupConfig;
         startupConfig.load();
-        if (hbUseXciFlow)
+        if (hbUseQLaunchMod)
+            app.setActivity(std::make_unique<qlaunchmod::QLaunchModActivity>());
+        else if (hbUseXciFlow)
             app.setActivity(std::make_unique<xciflow::XciFlowActivity>());
         else if (hbUsePsVita)
             app.setActivity(std::make_unique<psvita::VitaHomeActivity>());
@@ -395,10 +399,25 @@ int main(int argc, char* argv[]) {
         };
         AppConfig startupConfig;
         startupConfig.load();
-        // NXToggle's Home screen choice: XCIFlow (3D CoverFlow), PS Vita (LiveArea), CardsNX (card row), or HomeNX.
+        // NXToggle's Home screen choice: qLaunch Mod (default on clean SD), XCIFlow, PS Vita, CardsNX, or HomeNX.
         std::string homeStyle;
-        std::getline(std::ifstream("sdmc:/config/SwitchU/frontend.txt"), homeStyle);
-        bool useXciFlow = homeStyle.rfind("xciflow", 0) == 0;
+        std::getline(std::ifstream(switchu::frontend::kFrontendPath), homeStyle);
+        const auto homeKind = switchu::frontend::parseKind(homeStyle);
+        bool useQLaunchMod = (homeKind == switchu::frontend::Kind::QLaunchMod);
+        if (useQLaunchMod) {
+            const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
+            int starts = 0;
+            std::ifstream(qlaunchmod::kQLaunchModStarting) >> starts;
+            if (atBoot) starts = 0;
+            useQLaunchMod = starts < 2;
+            if (useQLaunchMod) {
+                std::ofstream(qlaunchmod::kQLaunchModStarting) << starts + 1;
+            } else {
+                DebugLog::log("[menu] qLaunch Mod stopped %d times just after starting: HomeNX's HOME instead (frontend.txt=\"%s\", start mode %d)",
+                              starts, homeStyle.c_str(), (int)startMode);
+            }
+        }
+        bool useXciFlow = !useQLaunchMod && (homeKind == switchu::frontend::Kind::XCIFlow);
         if (useXciFlow) {
             const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
             int starts = 0;
@@ -412,7 +431,7 @@ int main(int argc, char* argv[]) {
                               starts, homeStyle.c_str(), (int)startMode);
             }
         }
-        bool usePsVita = !useXciFlow && homeStyle.rfind("psvita", 0) == 0;
+        bool usePsVita = !useQLaunchMod && !useXciFlow && (homeKind == switchu::frontend::Kind::PSVita);
         if (usePsVita) {
             const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
             int starts = 0;
@@ -429,7 +448,7 @@ int main(int argc, char* argv[]) {
         // A CardsNX start that crashes is followed by a safe one; if that crashes too, HomeNX's
         // HOME until the console restarts, not a black screen that flickers for ever.
         // (The count is cleared once CardsNX has run a moment.)
-        bool useCards = !useXciFlow && !usePsVita && homeStyle.rfind("cards", 0) == 0;
+        bool useCards = !useQLaunchMod && !useXciFlow && !usePsVita && (homeKind == switchu::frontend::Kind::CardsNX);
         if (useCards) {
             const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
             std::error_code ec;
@@ -456,7 +475,14 @@ int main(int argc, char* argv[]) {
                               starts, homeStyle.c_str(), (int)startMode);
             }
         }
-        if (useXciFlow) {
+        if (useQLaunchMod) {
+            auto activity = std::make_unique<qlaunchmod::QLaunchModActivity>(
+                sysStatus.suspended_app_id, sysStatus.app_running,
+                startMode == switchu::smi::MenuStartMode::StartupBoot,
+                startMode == switchu::smi::MenuStartMode::AppletReturn);
+            app.setActivity(std::move(activity));
+        }
+        else if (useXciFlow) {
             auto activity = std::make_unique<xciflow::XciFlowActivity>(
                 sysStatus.suspended_app_id, sysStatus.app_running,
                 startMode == switchu::smi::MenuStartMode::StartupBoot,
