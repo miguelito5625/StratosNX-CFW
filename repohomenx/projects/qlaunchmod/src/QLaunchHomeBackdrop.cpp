@@ -16,8 +16,8 @@ constexpr float kTileStride  = kTileSize + kTileGap; // 272.f
 
 constexpr float kActionY       = 546.f;
 constexpr float kActionR       = 42.f;
-constexpr float kActionSpacing = 104.f;
-constexpr float kActionStartX  = 640.f - 3.f * kActionSpacing; // 328.f
+constexpr float kActionSpacing = 108.f;
+constexpr float kActionStartX  = 640.f - 2.f * kActionSpacing; // 424.f (5 centered circles)
 
 constexpr float kProfileCx = 92.f;
 constexpr float kProfileCy = 64.f;
@@ -141,25 +141,16 @@ void drawFallbackActionVector(nxui::Renderer& r, int idx, float cx, float cy,
         case 0: // Mis Cartuchos (XCI) — red circle with crisp Switch mark
             drawSwitchJoyConMark(r, cx, cy - 6.f, 24.f, nxui::Color::white(), iconCol);
             break;
-        case 1: // Apps NRO (News-like speech/card icon in coral red)
-            r.drawRoundedRectOutline({cx - 14.f, cy - 11.f, 28.f, 20.f}, iconCol, 4.f, 2.5f);
-            r.drawRect({cx - 8.f, cy - 5.f, 16.f, 2.4f}, iconCol);
-            r.drawRect({cx - 8.f, cy + 1.f, 11.f, 2.4f}, iconCol);
-            break;
-        case 2: // Temas HOME (eShop-like golden bag/palette icon)
-            r.drawRoundedRectOutline({cx - 13.f, cy - 6.f, 26.f, 20.f}, iconCol, 3.5f, 2.5f);
-            r.drawRoundedRectOutline({cx - 7.f, cy - 14.f, 14.f, 11.f}, iconCol, 5.f, 2.3f);
-            break;
-        case 3: // Album (blue landscape photo frame)
+        case 1: // Album (blue landscape photo frame)
             r.drawRoundedRectOutline({cx - 15.f, cy - 11.f, 30.f, 22.f}, iconCol, 3.5f, 2.5f);
             r.drawTriangle({cx - 11.f, cy + 8.f}, {cx - 2.f, cy - 2.f}, {cx + 5.f, cy + 8.f}, iconCol);
             r.drawTriangle({cx + 1.f, cy + 8.f}, {cx + 7.f, cy + 1.f}, {cx + 12.f, cy + 8.f}, iconCol);
             r.drawCircle({cx + 7.f, cy - 4.f}, 2.4f, iconCol, 10);
             break;
-        case 4: // Controllers
+        case 2: // Controllers
             drawSwitchJoyConMark(r, cx, cy, 24.f, iconCol, circleBg);
             break;
-        case 5: { // Settings gear
+        case 3: { // Settings gear
             r.drawCircle({cx, cy}, 11.f, iconCol, 24);
             r.drawCircle({cx, cy}, 5.8f, circleBg, 18);
             for (int k = 0; k < 8; ++k) {
@@ -172,7 +163,7 @@ void drawFallbackActionVector(nxui::Renderer& r, int idx, float cx, float cy,
             }
             break;
         }
-        case 6: { // Power symbol
+        case 4: { // Power symbol
             constexpr int segs = 22;
             const float a0 = -kPi * 0.28f;
             const float a1 = kPi * 1.28f;
@@ -197,21 +188,15 @@ void QLaunchHomeBackdrop::initResources(nxui::GpuDevice& gpu, nxui::Renderer& re
     // Load transparent official-style Switch HOME circular icons shipped with SwitchU
     // (drawn untinted with Color::white() since they carry authentic Switch colors).
     tryLoadIcon(gpu, ren, m_actionIcons[1],
-                "sdmc:/switch/SwitchU/icons/news.png",
-                "romfs:/icons/news.png");
-    tryLoadIcon(gpu, ren, m_actionIcons[2],
-                "sdmc:/switch/SwitchU/icons/eshop.png",
-                "romfs:/icons/eshop.png");
-    tryLoadIcon(gpu, ren, m_actionIcons[3],
                 "sdmc:/switch/SwitchU/icons/album.png",
                 "romfs:/icons/album.png");
-    tryLoadIcon(gpu, ren, m_actionIcons[4],
+    tryLoadIcon(gpu, ren, m_actionIcons[2],
                 "sdmc:/switch/SwitchU/icons/controller.png",
                 "romfs:/icons/controller.png");
-    tryLoadIcon(gpu, ren, m_actionIcons[5],
+    tryLoadIcon(gpu, ren, m_actionIcons[3],
                 "sdmc:/switch/SwitchU/icons/settings.png",
                 "romfs:/icons/settings.png");
-    tryLoadIcon(gpu, ren, m_actionIcons[6],
+    tryLoadIcon(gpu, ren, m_actionIcons[4],
                 "sdmc:/switch/SwitchU/icons/power.png",
                 "romfs:/icons/power.png");
 }
@@ -225,12 +210,10 @@ void QLaunchHomeBackdrop::clearResources() {
 const char* QLaunchHomeBackdrop::actionLabel(int idx) {
     switch (idx) {
         case 0: return "Mis Cartuchos (XCI)";
-        case 1: return "Apps NRO (Homebrew)";
-        case 2: return "Temas HOME";
-        case 3: return "Album";
-        case 4: return "Controles";
-        case 5: return "Configuracion";
-        case 6: return "Modo de espera";
+        case 1: return "Album";
+        case 2: return "Controles";
+        case 3: return "Configuracion";
+        case 4: return "Modo de espera";
         default: return "";
     }
 }
@@ -396,18 +379,26 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
 
             // Mounted / Running micro status strip at bottom of tile when overlay is closed
             if (entry.isRunning) {
-                r.drawRoundedRect({rc.x + 8.f, rc.bottom() - 30.f, 108.f, 22.f},
-                                  nxui::Color(0.05f, 0.62f, 0.32f, 0.92f), 11.f);
+                const char* txt = "En ejecucion";
+                constexpr float sc = 0.68f;
+                const nxui::Vec2 sz = subFont ? subFont->measure(txt) : nxui::Vec2{88.f, 14.f};
+                const float pw = sz.x * sc + 18.f;
+                const nxui::Rect pill{rc.x + 8.f, rc.bottom() - 30.f, pw, 22.f};
+                r.drawRoundedRect(pill, nxui::Color(0.05f, 0.62f, 0.32f, 0.92f), 11.f);
                 if (subFont) {
-                    r.drawText("En ejecucion", {rc.x + 17.f, rc.bottom() - 27.f},
-                               subFont, nxui::Color::white(), 0.68f);
+                    r.drawText(txt, {pill.x + (pw - sz.x * sc) * 0.5f, pill.y + (22.f - sz.y * sc) * 0.5f},
+                               subFont, nxui::Color::white(), sc);
                 }
             } else if (entry.isMounted) {
-                r.drawRoundedRect({rc.x + 8.f, rc.bottom() - 30.f, 92.f, 22.f},
-                                  nxui::Color(0.08f, 0.52f, 0.92f, 0.92f), 11.f);
+                const char* txt = "Cartucho";
+                constexpr float sc = 0.68f;
+                const nxui::Vec2 sz = subFont ? subFont->measure(txt) : nxui::Vec2{64.f, 14.f};
+                const float pw = sz.x * sc + 18.f;
+                const nxui::Rect pill{rc.x + 8.f, rc.bottom() - 30.f, pw, 22.f};
+                r.drawRoundedRect(pill, nxui::Color(0.08f, 0.52f, 0.92f, 0.92f), 11.f);
                 if (subFont) {
-                    r.drawText("Cartucho", {rc.x + 18.f, rc.bottom() - 27.f},
-                               subFont, nxui::Color::white(), 0.68f);
+                    r.drawText(txt, {pill.x + (pw - sz.x * sc) * 0.5f, pill.y + (22.f - sz.y * sc) * 0.5f},
+                               subFont, nxui::Color::white(), sc);
                 }
             }
 
@@ -457,13 +448,11 @@ void QLaunchHomeBackdrop::drawActionBar(nxui::Renderer& r, nxui::Font* subFont,
         : nxui::Color(0.00f, 0.64f, 0.72f, 1.f);
 
     const nxui::Color iconColors[kActionCount] = {
-        nxui::Color(0.90f, 0.04f, 0.11f, 1.f), // 0: Red filled circle (Cartuchos XCI / NSO style)
-        nxui::Color(0.86f, 0.28f, 0.26f, 1.f), // 1: Coral red (Apps NRO)
-        nxui::Color(0.92f, 0.58f, 0.06f, 1.f), // 2: Warm orange (Temas HOME)
-        nxui::Color(0.14f, 0.48f, 0.88f, 1.f), // 3: Switch blue (Album)
-        p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 4: Controllers
-        p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 5: Settings
-        p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 6: Power
+        nxui::Color(0.90f, 0.04f, 0.11f, 1.f), // 0: Red filled circle (Mis Cartuchos XCI)
+        nxui::Color(0.14f, 0.48f, 0.88f, 1.f), // 1: Switch blue (Album)
+        p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 2: Controllers
+        p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 3: Settings
+        p.darkMode ? nxui::Color(0.82f, 0.84f, 0.88f, 1.f) : nxui::Color(0.32f, 0.33f, 0.36f, 1.f), // 4: Power
     };
 
     const bool actionZoneActive = (p.focusZone == HomeFocusZone::Actions);

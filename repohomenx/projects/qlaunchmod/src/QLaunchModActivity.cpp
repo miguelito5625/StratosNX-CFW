@@ -223,11 +223,16 @@ bool QLaunchModActivity::onCreate() {
         return cards::listUsers();
     });
 
-    // Smooth opening entrance of the arched cartridge overlay
-    m_overlayOpenTarget = true;
+    // Start on the classic HOME Menu without opening the overlay automatically;
+    // the user opens the arched cartridge overlay on demand by pressing Y (or the XCI button).
+    m_overlayOpenTarget = false;
     m_overlayAnim = 0.f;
-    m_overlayAnimDur = m_atBoot ? 0.50f : 0.28f;
+    m_overlayAnimDur = 0.42f;
     m_pillCrossfade = 1.f;
+    m_homeFocusZone = m_homeTiles.empty() ? HomeFocusZone::Actions : HomeFocusZone::Games;
+    m_homeTileSel = 0;
+    m_homeTileScroll = 0.f;
+    m_homeActionSel = 0;
     app().requestRedraw();
 
 #ifdef SWITCHU_MENU
@@ -453,26 +458,20 @@ void QLaunchModActivity::activateHomeAction(int idx) {
         case 0: // Mis Cartuchos (XCI)
             openArcOverlay(OverlayCategory::Cartridges, true);
             break;
-        case 1: // Apps NRO
-            openArcOverlay(OverlayCategory::AppletNro, true);
-            break;
-        case 2: // Temas HOME
-            openThemeSwitchMenu();
-            break;
-        case 3: // Album
+        case 1: // Album
             m_audio.play("select");
             saveViewState();
             cards::flushWrites();
             m_launcher.launchAlbum();
             break;
-        case 4: // Controles
+        case 2: // Controles
             m_audio.play("select");
             launchControllerSync();
             break;
-        case 5: // Configuracion
+        case 3: // Configuracion
             openConsoleSettings();
             break;
-        case 6: // Modo de espera / Energia
+        case 4: // Modo de espera / Energia
             openPowerMenu();
             break;
         default:
@@ -2041,7 +2040,7 @@ void QLaunchModActivity::updateHomeBaseInput(float dt) {
         toggleDarkMode();
         return;
     }
-    if (in.isDown(B::Y) || in.isDown(B::L) || in.isDown(B::R)) {
+    if (in.isDown(B::Y)) {
         openArcOverlay(OverlayCategory::Cartridges, true);
         return;
     }
@@ -2321,6 +2320,7 @@ void QLaunchModActivity::onUpdate(float dt) {
         m_hasUsbBaseline = true;
         if (m_xciScanWasForced) {
             m_artCache.invalidateStyle(xciflow::ArtStyle::Cartridge);
+            m_artCache.invalidateStyle(xciflow::ArtStyle::SquareIcon);
         } else {
             m_artCache.invalidateFallbackCartridges();
         }
@@ -2381,8 +2381,13 @@ void QLaunchModActivity::onUpdate(float dt) {
         if (res.ok) {
             m_audio.play("select");
             rebuildFilteredInstalled();
+            m_artCache.invalidateFallbackCartridges();
             prefetchArt();
-            showToast("Cartucho montado • Pulsa A para jugar", false, 2.6f);
+            m_homeFocusZone = HomeFocusZone::Games;
+            m_homeTileSel = 0;
+            // Automatically close the overlay smoothly once the virtual cartridge finishes mounting
+            closeArcOverlay(/*playSfx=*/false);
+            showToast("Cartucho montado • Listo para jugar", false, 2.4f);
         } else {
             m_audio.play("hide_modal");
             showToast(res.status.empty() ? "Error al montar el cartucho XCI" : res.status, true, 3.2f);

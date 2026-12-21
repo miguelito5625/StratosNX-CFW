@@ -1212,7 +1212,8 @@ void CartridgeArtCache::invalidateFallbackCartridges() {
     for (auto it = m_entries.begin(); it != m_entries.end();) {
         if ((it->first.style == ArtStyle::Cartridge ||
              it->first.style == ArtStyle::BoxCase ||
-             it->first.style == ArtStyle::WiiChannel) &&
+             it->first.style == ArtStyle::WiiChannel ||
+             it->first.style == ArtStyle::SquareIcon) &&
             !it->second.hasRealCover) {
             m_vramUsed = (m_vramUsed >= it->second.bytes) ? (m_vramUsed - it->second.bytes) : 0;
             it = m_entries.erase(it);
@@ -1709,10 +1710,92 @@ void CartridgeArtCache::workerLoop() {
             done.hasRealCover = gotArt;
             done.accentColor = extractedAccent;
         } else {
-            done.rgba = bakeSquareIconTexture(job.game, fontFallback);
+            // SquareIcon: support both installed HOS/NRO apps AND mounted/catalog XCI covers!
+            std::vector<std::uint8_t> coverRgba;
+            int cw = 0, ch = 0;
+            bool gotCover = false;
+
+            if (job.game.isXci()) {
+                gotCover = (m_xci && m_xci->copyCoverRgba(job.game.xciPath, coverRgba, cw, ch));
+                if (!gotCover && job.game.xciCoverKey != 0) {
+                    char vgcbPath[256]{};
+                    std::snprintf(vgcbPath, sizeof(vgcbPath), "%s/K%016llX.vgcc",
+                                  kVgcbDir, static_cast<unsigned long long>(job.game.xciCoverKey));
+                    gotCover = loadVgcbCoverFromFile(vgcbPath, coverRgba, cw, ch);
+                }
+                if (!gotCover) {
+                    if (!vgcbIndexed) {
+                        vgcbIndexed = true;
+                        buildVgcbTitleIndex(vgcbByTid, vgcbByPkg);
+                    }
+                    if (job.game.xciTitleId != 0) {
+                        const auto it = vgcbByTid.find(job.game.xciTitleId & ~0xFFFULL);
+                        if (it != vgcbByTid.end()) {
+                            gotCover = loadVgcbCoverFromFile(it->second, coverRgba, cw, ch);
+                        }
+                    }
+                    if (!gotCover && job.game.xciPackageId != 0) {
+                        const auto it = vgcbByPkg.find(job.game.xciPackageId);
+                        if (it != vgcbByPkg.end()) {
+                            gotCover = loadVgcbCoverFromFile(it->second, coverRgba, cw, ch);
+                        }
+                    }
+                }
+                if (!gotCover && job.game.xciTitleId != 0) {
+                    const std::string jpgPath = std::string(switchu::control_cache::kCacheDir) + "/"
+                        + switchu::control_cache::formatTitleId(job.game.xciTitleId) + ".jpg";
+                    gotCover = loadJpegCoverFromFile(jpgPath, coverRgba, cw, ch);
+                }
+                if (!gotCover && !job.game.name.empty()) {
+                    const std::string customJpg = "sdmc:/switch/xci_loader/covers/" + job.game.name + ".jpg";
+                    gotCover = loadJpegCoverFromFile(customJpg, coverRgba, cw, ch);
+                }
+                if (!gotCover && job.game.xciTitleId != 0) {
+                    // Fallback: query HOS ns / control cache by real xciTitleId (mounted virtual cartridge)
+                    cards::Game tidProbe = job.game;
+                    tidProbe.id = job.game.xciTitleId;
+                    tidProbe.xciPath.clear();
+                    const std::vector<std::uint8_t> encoded = cards::gameIcon(tidProbe);
+                    if (!encoded.empty()) {
+                        int iw = 0, ih = 0, chn = 0;
+                        if (stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn) &&
+                            nxui::image::sizeAllowed(iw, ih, "xciflow-xci-sq")) {
+                            nxui::image::BigDecode bigGuard(iw, ih);
+                            unsigned char* px = stbi_load_from_memory(
+                                encoded.data(), static_cast<int>(encoded.size()), &iw, &ih, &chn, 4);
+                            if (px) {
+                                coverRgba.assign(px, px + static_cast<std::size_t>(iw) * ih * 4);
+                                cw = iw;
+                                ch = ih;
+                                gotCover = true;
+                                stbi_image_free(px);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (gotCover && !coverRgba.empty() && cw > 0 && ch > 0) {
+                constexpr int S = kIconSize;
+                std::vector<std::uint8_t> out(static_cast<std::size_t>(S) * S * 4, 0);
+                if (cw == S && ch == S) {
+                    std::memcpy(out.data(), coverRgba.data(), out.size());
+                } else {
+                    const float scale = std::max(static_cast<float>(S) / cw, static_cast<float>(S) / ch);
+                    const float dw = cw * scale;
+                    const float dh = ch * scale;
+                    blitScaledRounded(out.data(), S, S, coverRgba.data(), cw, ch,
+                                      (S - dw) * 0.5f, (S - dh) * 0.5f, dw, dh,
+                                      0.f, 0.f, static_cast<float>(S), static_cast<float>(S), 0.f);
+                }
+                done.rgba = std::move(out);
+                done.hasRealCover = true;
+            } else {
+                done.rgba = bakeSquareIconTexture(job.game, fontFallback);
+                done.hasRealCover = !job.game.isXci();
+            }
             done.w = kIconSize;
             done.h = kIconSize;
-            done.hasRealCover = true;
             done.accentColor = extractDominantAccentColor(done.rgba.data(), kIconSize, kIconSize);
         }
 

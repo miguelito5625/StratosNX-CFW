@@ -32,7 +32,7 @@ struct HomeTileEntry {
 
 class QLaunchHomeBackdrop {
 public:
-    static constexpr int kActionCount = 7;
+    static constexpr int kActionCount = 5;
 
     struct DrawParams {
         bool darkMode = false;
