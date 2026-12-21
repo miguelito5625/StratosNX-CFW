@@ -51,6 +51,7 @@ public:
         xciflow::TopCategoryBar::SystemStatus sysStatus{};
         bool showBaseControlHints = true;
         bool suppressBaseFocus = false;
+        bool focusedTileIsRunning = false;
     };
 
     void initResources(nxui::GpuDevice& gpu, nxui::Renderer& ren);

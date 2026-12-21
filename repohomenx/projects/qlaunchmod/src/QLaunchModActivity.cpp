@@ -232,6 +232,16 @@ bool QLaunchModActivity::onCreate() {
     m_homeFocusZone = m_homeTiles.empty() ? HomeFocusZone::Actions : HomeFocusZone::Games;
     m_homeTileSel = 0;
     m_homeTileScroll = 0.f;
+    if (runningTitleId() != 0 && !m_homeTiles.empty()) {
+        for (std::size_t i = 0; i < m_homeTiles.size(); ++i) {
+            if (m_homeTiles[i].isRunning) {
+                m_homeTileSel = static_cast<int>(i);
+                const float maxScroll = static_cast<float>(std::max(0, static_cast<int>(m_homeTiles.size()) - 4));
+                m_homeTileScroll = std::clamp(static_cast<float>(m_homeTileSel) - 1.f, 0.f, maxScroll);
+                break;
+            }
+        }
+    }
     m_homeActionSel = 0;
     app().requestRedraw();
 
@@ -300,7 +310,7 @@ bool QLaunchModActivity::wantsFullRate() const {
     if (m_asleep) return false;
     if (m_dialog && m_dialog->isActive()) return true;
     if (m_settings && m_settings->isActive()) return true;
-    if (m_userPickerOpen || m_modalOpen || m_modalWarmupTimer > 0.f) return true;
+    if (m_userPickerOpen || m_closeDlgOpen || m_modalOpen || m_modalWarmupTimer > 0.f) return true;
     if (isBusy() || m_toastTimer > 0.f) return true;
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
 
@@ -1588,43 +1598,267 @@ void QLaunchModActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
     app().requestRedraw();
 }
 
-void QLaunchModActivity::openConfirmClose(std::uint64_t /*runningTid*/, const std::string& nextName,
-                                          std::function<void()> onClosed) {
+void QLaunchModActivity::openCloseDialog(std::uint64_t runningTid,
+                                         const std::string& line1,
+                                         const std::string& line2,
+                                         std::function<void()> onConfirmClose) {
     maintainFontCaches(true);
-    m_modalTitle = "Hay un juego abierto";
-    m_modalItems.clear();
-    m_modalItems.push_back({"Cerrar juego actual y " + nextName, [this, cb = std::move(onClosed)]() {
-        closeModal();
-#ifdef SWITCHU_MENU
-        m_pendingAfterClose = cb;
-        m_launcher.terminateApplication();
-#else
-        if (cb) cb();
-#endif
-    }, true});
-    m_modalItems.push_back({"Cancelar", [this]() { closeModal(); }, false});
-    m_modalSel = 0;
-    m_modalOpen = true;
+    ensureUsersLoaded();
+
+    // Resolve the running software's art cache key & ensure its 256x256 SquareIcon is prefetched
+    std::uint64_t artId = runningTid;
+    const std::uint64_t baseTid = runningTid & ~0xFFFULL;
+    const cards::Game* matched = nullptr;
+    for (const auto& t : m_homeTiles) {
+        const std::uint64_t tid = t.game.isXci() ? t.game.xciTitleId : t.game.id;
+        if (tid != 0 && (tid & ~0xFFFULL) == baseTid) { matched = &t.game; break; }
+    }
+    if (!matched) {
+        for (const auto& g : m_lists[0]) {
+            if (g.xciTitleId != 0 && (g.xciTitleId & ~0xFFFULL) == baseTid) { matched = &g; break; }
+        }
+    }
+    if (!matched) {
+        for (const auto& g : m_lists[1]) {
+            if (g.id != 0 && (g.id & ~0xFFFULL) == baseTid) { matched = &g; break; }
+        }
+    }
+    if (matched) {
+        artId = matched->id;
+        m_artCache.prefetchRange({*matched}, 0, 1, 0, xciflow::ArtStyle::SquareIcon);
+    } else if (runningTid != 0) {
+        cards::Game probe{};
+        probe.id = runningTid;
+        m_artCache.prefetchRange({probe}, 0, 1, 0, xciflow::ArtStyle::SquareIcon);
+    }
+
+    m_closeDlgArtId = artId;
+    m_closeDlgLine1 = line1;
+    m_closeDlgLine2 = line2;
+    m_closeDlgOnConfirm = std::move(onConfirmClose);
+    m_closeDlgSel = 1; // Default focus on "Cerrar" (matches official Switch qlaunch)
+    m_closeDlgOpen = true;
+    m_closeDlgClosing = false;
+    m_closeDlgConfirmPending = false;
+    m_closeDlgAnim = 0.f;
+    m_jingles.stopPlayback(m_audio);
     m_audio.play("open_modal");
     app().requestRedraw();
 }
 
-void QLaunchModActivity::openConfirmCloseOnly(std::uint64_t /*runningTid*/, const std::string& appName) {
-    maintainFontCaches(true);
-    m_modalTitle = "Cerrar aplicacion";
-    m_modalItems.clear();
-    m_modalItems.push_back({"Cerrar " + appName, [this]() {
-        closeModal();
-#ifdef SWITCHU_MENU
-        m_pendingAfterClose = nullptr;
-        m_launcher.terminateApplication();
-#endif
-    }, true});
-    m_modalItems.push_back({"Cancelar", [this]() { closeModal(); }, false});
-    m_modalSel = 0;
-    m_modalOpen = true;
-    m_audio.play("open_modal");
+void QLaunchModActivity::closeCloseDialog(bool confirmed) {
+    if (!m_closeDlgOpen || m_closeDlgClosing) return;
+    m_closeDlgClosing = true;
+    m_closeDlgConfirmPending = confirmed;
+    m_audio.play(confirmed ? "activation" : "hide_modal");
     app().requestRedraw();
+}
+
+void QLaunchModActivity::updateCloseDialogInput() {
+    if (!m_closeDlgOpen || m_closeDlgClosing) return;
+    const auto& in = app().input();
+    using B = nxui::Button;
+
+    if (in.isDown(B::B) || in.isDown(B::X)) {
+        closeCloseDialog(false);
+        return;
+    }
+    if (in.isDown(B::DLeft) || in.isDown(B::LStickL)) {
+        if (m_closeDlgSel != 0) {
+            m_closeDlgSel = 0;
+            m_audio.play("navigation");
+            app().requestRedraw();
+        }
+    } else if (in.isDown(B::DRight) || in.isDown(B::LStickR)) {
+        if (m_closeDlgSel != 1) {
+            m_closeDlgSel = 1;
+            m_audio.play("navigation");
+            app().requestRedraw();
+        }
+    } else if (in.isDown(B::A)) {
+        closeCloseDialog(m_closeDlgSel == 1);
+    } else if (in.touchUp()) {
+        const float tx = in.touchX(), ty = in.touchY();
+        constexpr float boxX = 255.f, boxY = 185.f, boxW = 770.f, boxH = 350.f;
+        constexpr float btnY = boxY + 278.f;
+        if (tx < boxX || tx > boxX + boxW || ty < boxY || ty > boxY + boxH) {
+            closeCloseDialog(false);
+            return;
+        }
+        if (ty >= btnY && ty <= boxY + boxH) {
+            const bool isCloseBtn = (tx >= 640.f);
+            m_closeDlgSel = isCloseBtn ? 1 : 0;
+            closeCloseDialog(isCloseBtn);
+        }
+    }
+}
+
+void QLaunchModActivity::drawCloseDialog(nxui::Renderer& r) {
+    if (!m_closeDlgOpen) return;
+    const float t = arc::clamp01(m_closeDlgAnim);
+    const float ease = m_closeDlgClosing ? (t * t) : arc::easeOutCubic(t);
+    if (ease <= 0.005f) return;
+
+    const float modalScale = 0.94f + 0.06f * ease;
+    auto sx = [&](float x) { return 640.f + (x - 640.f) * modalScale; };
+    auto sy = [&](float y) { return 360.f + (y - 360.f) * modalScale; };
+    auto sRect = [&](const nxui::Rect& rc) {
+        return nxui::Rect{sx(rc.x), sy(rc.y), rc.width * modalScale, rc.height * modalScale};
+    };
+
+    // 1. Official Switch neutral dimmed backdrop scrim
+    r.drawRect({0.f, 0.f, 1280.f, 720.f},
+               nxui::Color(0.f, 0.f, 0.f, (m_darkMode ? 0.56f : 0.44f) * ease));
+
+    // 2. Centered Nintendo Switch qlaunch modal box (770x350)
+    constexpr float boxW = 770.f;
+    constexpr float boxH = 350.f;
+    constexpr float boxX = (1280.f - boxW) * 0.5f; // 255
+    constexpr float boxY = (720.f - boxH) * 0.5f;  // 185
+    constexpr float btnH = 72.f;
+    constexpr float divY = boxY + boxH - btnH;     // 463
+    constexpr float halfW = boxW * 0.5f;           // 385
+
+    const nxui::Color cardBg = m_darkMode
+        ? nxui::Color(0.196f, 0.200f, 0.212f, 0.99f * ease)
+        : nxui::Color(0.955f, 0.957f, 0.962f, 0.99f * ease);
+    const nxui::Color focusBtnBg = m_darkMode
+        ? nxui::Color(0.245f, 0.255f, 0.275f, ease)
+        : nxui::Color(1.00f, 1.00f, 1.00f, ease);
+    const nxui::Color dividerCol = m_darkMode
+        ? nxui::Color(0.32f, 0.33f, 0.36f, 0.85f * ease)
+        : nxui::Color(0.84f, 0.85f, 0.87f, 0.95f * ease);
+    const nxui::Color bodyInk = m_darkMode
+        ? nxui::Color(0.95f, 0.96f, 0.98f, ease)
+        : nxui::Color(0.16f, 0.17f, 0.19f, ease);
+    const nxui::Color btnInk = m_darkMode
+        ? nxui::Color(0.22f, 0.88f, 0.84f, ease)
+        : nxui::Color(0.16f, 0.34f, 0.82f, ease);
+
+    const nxui::Rect cardRect = sRect({boxX, boxY, boxW, boxH});
+    r.drawRoundedRect({cardRect.x, cardRect.y + 8.f * modalScale, cardRect.width, cardRect.height},
+                      nxui::Color(0.f, 0.f, 0.f, 0.26f * ease), 6.f * modalScale);
+    r.drawRoundedRect(cardRect, cardBg, 5.f * modalScale);
+
+    // 3. Running game square cover on the left + overlapping circular user profile badge at bottom-center
+    const nxui::Rect artRect = sRect({boxX + 64.f, boxY + 52.f, 170.f, 170.f});
+    float texFade = 0.f;
+    const nxui::Texture* gameTex = m_artCache.find(m_closeDlgArtId, xciflow::ArtStyle::SquareIcon, m_time, texFade);
+    if (gameTex && gameTex->valid()) {
+        r.drawTextureRounded(gameTex, artRect, 2.f * modalScale,
+                             nxui::Color(1.f, 1.f, 1.f, ease * std::max(0.25f, texFade)));
+    } else {
+        r.drawRoundedRect(artRect, m_darkMode ? nxui::Color(0.26f, 0.28f, 0.32f, ease)
+                                              : nxui::Color(0.84f, 0.85f, 0.88f, ease), 2.f * modalScale);
+    }
+    r.drawRoundedRectOutline(artRect, nxui::Color(0.f, 0.f, 0.f, (m_darkMode ? 0.30f : 0.12f) * ease),
+                             2.f * modalScale, 1.f);
+
+    // Overlapping circular profile icon at bottom-center of cover (exact Nintendo Switch detail!)
+    {
+        const float avCx = artRect.x + artRect.width * 0.5f;
+        const float avCy = artRect.bottom() - 8.f * modalScale;
+        const float avR  = 23.f * modalScale;
+        r.drawCircle({avCx, avCy + 2.f * modalScale}, avR + 3.f * modalScale,
+                     nxui::Color(0.f, 0.f, 0.f, 0.22f * ease), 28);
+        r.drawCircle({avCx, avCy}, avR + 3.2f * modalScale, nxui::Color(1.f, 1.f, 1.f, ease), 28);
+        const nxui::Texture* avTex = activeUserAvatarTex();
+        const nxui::Rect avRc{avCx - avR, avCy - avR, avR * 2.f, avR * 2.f};
+        if (avTex && avTex->valid()) {
+            r.drawTextureRounded(avTex, avRc, avR, nxui::Color(1.f, 1.f, 1.f, ease));
+        } else {
+            r.drawCircle({avCx, avCy}, avR, nxui::Color(0.88f, 0.16f, 0.20f, ease), 24);
+            std::string init = m_selectedUserName.empty() ? "U" : m_selectedUserName.substr(0, 1);
+            const float isc = 0.95f * modalScale;
+            const nxui::Vec2 isz = m_badgeFont.measure(init);
+            r.drawText(init, {avCx - isz.x * isc * 0.5f, avCy - isz.y * isc * 0.5f},
+                       &m_badgeFont, nxui::Color(1.f, 1.f, 1.f, ease), isc);
+        }
+    }
+
+    // 4. Question text aligned to the right of the cover art (matching reference spacing)
+    {
+        const float textX = sx(boxX + 278.f);
+        const float maxTextW = (boxW - 278.f - 34.f) * modalScale;
+        const float w1 = m_subFont.measure(m_closeDlgLine1).x;
+        const float w2 = m_closeDlgLine2.empty() ? 0.f : m_subFont.measure(m_closeDlgLine2).x;
+        const float rawW = std::max(w1, w2);
+        float textSc = 1.18f * modalScale;
+        if (rawW * textSc > maxTextW && rawW > 1.f) {
+            textSc = maxTextW / rawW;
+        }
+        const float lineH = m_subFont.measure("Ag").y * textSc * 1.42f;
+        const bool hasLine2 = !m_closeDlgLine2.empty();
+        const float baseY = sy(boxY + 137.f) - (hasLine2 ? lineH * 0.52f : lineH * 0.22f);
+        r.drawText(m_closeDlgLine1, {textX, baseY}, &m_subFont, bodyInk, textSc);
+        if (hasLine2) {
+            r.drawText(m_closeDlgLine2, {textX, baseY + lineH}, &m_subFont, bodyInk, textSc);
+        }
+    }
+
+    // 5. Hairline horizontal & center-vertical dividers separating the two equal bottom buttons
+    r.drawRect(sRect({boxX, divY, boxW, 1.5f}), dividerCol);
+    r.drawRect(sRect({boxX + halfW - 0.75f, divY, 1.5f, btnH}), dividerCol);
+
+    // 6. Left ("Cancelar") & Right ("Cerrar") buttons with pulsing Nintendo Switch cyan border
+    const nxui::Rect leftBtn  = sRect({boxX, divY, halfW, btnH});
+    const nxui::Rect rightBtn = sRect({boxX + halfW, divY, halfW, btnH});
+    const nxui::Rect& activeBtn = (m_closeDlgSel == 0) ? leftBtn : rightBtn;
+
+    r.drawRoundedRect(activeBtn, focusBtnBg, 4.f * modalScale);
+
+    const float pulse = 0.5f + 0.5f * std::sin(m_time * 5.2f);
+    const nxui::Color cyanBorder(
+        0.04f + 0.14f * pulse,
+        0.82f + 0.14f * pulse,
+        0.88f + 0.08f * pulse,
+        ease);
+    // Subtle outer glow + crisp animated Switch turquoise selection frame
+    r.drawRoundedRectOutline(activeBtn.expanded(3.5f * modalScale),
+                             cyanBorder.withAlpha(0.28f * ease), 6.f * modalScale, 4.5f * modalScale);
+    r.drawRoundedRectOutline(activeBtn.expanded(1.f * modalScale),
+                             cyanBorder, 4.f * modalScale, 4.2f * modalScale);
+
+    const float btnSc = 1.18f * modalScale;
+    const char* leftTxt  = "Cancelar";
+    const char* rightTxt = "Cerrar";
+    const nxui::Vec2 lsz = m_subFont.measure(leftTxt);
+    const nxui::Vec2 rsz = m_subFont.measure(rightTxt);
+    r.drawText(leftTxt,
+               {leftBtn.x + (leftBtn.width - lsz.x * btnSc) * 0.5f,
+                leftBtn.y + (leftBtn.height - lsz.y * btnSc) * 0.5f},
+               &m_subFont, btnInk, btnSc);
+    r.drawText(rightTxt,
+               {rightBtn.x + (rightBtn.width - rsz.x * btnSc) * 0.5f,
+                rightBtn.y + (rightBtn.height - rsz.y * btnSc) * 0.5f},
+               &m_subFont, btnInk, btnSc);
+}
+
+void QLaunchModActivity::openConfirmClose(std::uint64_t runningTid, const std::string& /*nextName*/,
+                                          std::function<void()> onClosed) {
+    openCloseDialog(runningTid,
+                    "¿Quieres cerrar el programa",
+                    "que estás usando para continuar?",
+                    [this, cb = std::move(onClosed)]() {
+#ifdef SWITCHU_MENU
+                        m_pendingAfterClose = cb;
+                        m_launcher.terminateApplication();
+#else
+                        if (cb) cb();
+#endif
+                    });
+}
+
+void QLaunchModActivity::openConfirmCloseOnly(std::uint64_t runningTid, const std::string& /*appName*/) {
+    openCloseDialog(runningTid,
+                    "¿Quieres cerrar el programa",
+                    "que estás usando?",
+                    [this]() {
+#ifdef SWITCHU_MENU
+                        m_pendingAfterClose = nullptr;
+                        m_launcher.terminateApplication();
+#endif
+                    });
 }
 
 void QLaunchModActivity::closeModal() {
@@ -1853,6 +2087,7 @@ void QLaunchModActivity::handleHomeButton() {
     if (m_dialog && m_dialog->isActive()) { m_dialog->hide(); app().requestRedraw(); return; }
     if (m_settings && m_settings->isActive()) { m_settings->hide(); app().requestRedraw(); return; }
     if (m_userPickerOpen) { closeUserPicker(); return; }
+    if (m_closeDlgOpen) { closeCloseDialog(false); return; }
     if (m_modalOpen) { closeModal(); return; }
 #ifdef SWITCHU_MENU
     if (runningTitleId() != 0 && !isBusy()) {
@@ -1903,6 +2138,15 @@ void QLaunchModActivity::pumpDaemon() {
                 m_launcher.setAppHasForeground(false);
                 m_launcher.setSuspendedTitleId(n.app_id);
                 rebuildHomeRowTiles();
+                for (std::size_t i = 0; i < m_homeTiles.size(); ++i) {
+                    if (m_homeTiles[i].isRunning) {
+                        m_homeFocusZone = HomeFocusZone::Games;
+                        m_homeTileSel = static_cast<int>(i);
+                        const float maxScroll = static_cast<float>(std::max(0, static_cast<int>(m_homeTiles.size()) - 4));
+                        m_homeTileScroll = std::clamp(static_cast<float>(m_homeTileSel) - 1.f, 0.f, maxScroll);
+                        break;
+                    }
+                }
                 break;
             case M::AppRecordsChanged:
                 startInstalledRefresh();
@@ -2299,6 +2543,27 @@ void QLaunchModActivity::onUpdate(float dt) {
         updateSystemStatus(true);
     }
 
+    // Advance Nintendo Switch Close Software dialog animation
+    if (m_closeDlgOpen) {
+        if (m_closeDlgClosing) {
+            const float dur = m_closeDlgConfirmPending ? 0.13f : 0.15f;
+            m_closeDlgAnim = std::max(0.f, m_closeDlgAnim - clampedDt / dur);
+            if (m_closeDlgAnim <= 0.001f) {
+                m_closeDlgAnim = 0.f;
+                m_closeDlgOpen = false;
+                m_closeDlgClosing = false;
+                const bool doConfirm = m_closeDlgConfirmPending;
+                m_closeDlgConfirmPending = false;
+                auto cb = std::move(m_closeDlgOnConfirm);
+                m_closeDlgOnConfirm = nullptr;
+                app().requestRedraw();
+                if (doConfirm && cb) cb();
+            }
+        } else if (m_closeDlgAnim < 1.f) {
+            m_closeDlgAnim = std::min(1.f, m_closeDlgAnim + clampedDt / 0.18f);
+        }
+    }
+
     // Advance user picker animation
     if (m_userPickerOpen) {
         if (m_userPickerClosing) {
@@ -2514,6 +2779,10 @@ void QLaunchModActivity::onUpdate(float dt) {
         updateUserPickerInput();
         return;
     }
+    if (m_closeDlgOpen) {
+        updateCloseDialogInput();
+        return;
+    }
     if (m_modalOpen) {
         updateModalInput();
         return;
@@ -2706,6 +2975,11 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     bg.sysStatus = m_sysStatus;
     bg.showBaseControlHints = !mountFrame.active;
     bg.suppressBaseFocus = (mountFrame.active && m_mountAnim.phase != MountAnimPhase::InsertImpact);
+    bg.focusedTileIsRunning = (!mountFrame.active &&
+                               m_homeFocusZone == HomeFocusZone::Games &&
+                               m_homeTileSel >= 0 &&
+                               m_homeTileSel < static_cast<int>(m_homeTiles.size()) &&
+                               m_homeTiles[static_cast<std::size_t>(m_homeTileSel)].isRunning);
     m_backdrop.draw(r, m_homeTiles, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, bg);
 
     // 2. Animated Minimalist Arched Cartridge Overlay (or 4-Stage Mount & Insertion Choreography)
@@ -2764,6 +3038,7 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     drawToast(r);
     m_jingles.drawDownloadHud(r, &m_badgeFont, &m_subFont, m_time, 1.f);
     drawModal(r);
+    drawCloseDialog(r);
     drawUserPicker(r);
     if (m_settings && m_settings->isActive()) {
         m_settings->render(r);

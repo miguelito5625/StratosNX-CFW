@@ -189,6 +189,11 @@ private:
     void openConfirmClose(std::uint64_t runningTid, const std::string& nextName,
                           std::function<void()> onClosed);
     void openConfirmCloseOnly(std::uint64_t runningTid, const std::string& appName);
+    void openCloseDialog(std::uint64_t runningTid, const std::string& line1, const std::string& line2,
+                         std::function<void()> onConfirmClose);
+    void closeCloseDialog(bool confirmed);
+    void updateCloseDialogInput();
+    void drawCloseDialog(nxui::Renderer& r);
     void closeModal();
     void updateModalInput();
     void drawModal(nxui::Renderer& r);
@@ -306,13 +311,24 @@ private:
     float m_sysStatusTimer = 0.f;
     cards::XciStorageSummary m_storageSummary{};
 
-    // Modal (Quick Menu / Theme Switch / Confirm Close)
+    // Modal (Quick Menu / Theme Switch / Power)
     bool m_modalOpen = false;
     std::string m_modalTitle;
     std::vector<QuickOption> m_modalItems;
     int m_modalSel = 0;
     float m_modalWarmupTimer = 0.f;
     std::uint64_t m_lastFontTrimTick = 0;
+
+    // Authentic Nintendo Switch qlaunch "Close Software" confirmation dialog (pressed X on running app)
+    bool m_closeDlgOpen = false;
+    bool m_closeDlgClosing = false;
+    bool m_closeDlgConfirmPending = false;
+    float m_closeDlgAnim = 0.f;
+    int m_closeDlgSel = 1; // 0 = Cancelar, 1 = Cerrar (Switch default)
+    std::uint64_t m_closeDlgArtId = 0;
+    std::string m_closeDlgLine1;
+    std::string m_closeDlgLine2;
+    std::function<void()> m_closeDlgOnConfirm;
 
     // Visual Nintendo Switch style User Picker
     bool m_userPickerOpen = false;

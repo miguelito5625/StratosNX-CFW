@@ -532,22 +532,33 @@ void QLaunchHomeBackdrop::drawBottomBar(nxui::Renderer& r, nxui::Font* subFont,
         const float cy = 684.f;
         const float txtY = 674.f;
         if (p.showBaseControlHints && p.overlayAnim < 0.08f) {
-            // When overlay is closed: show quick hints to re-open Cartuchos overlay + Menu + OK
+            // When overlay is closed: authentic Switch prompts (with X Cerrar + A Continuar when focused app is running)
             float rx = 1222.f;
 
-            const nxui::Vec2 okSz = subFont->measure("OK");
-            rx -= okSz.x * 0.92f;
-            r.drawText("OK", {rx, txtY}, subFont, ink, 0.92f);
+            const char* aLabel = p.focusedTileIsRunning ? "Continuar" : "OK";
+            const nxui::Vec2 aSz = subFont->measure(aLabel);
+            rx -= aSz.x * 0.92f;
+            r.drawText(aLabel, {rx, txtY}, subFont, ink, 0.92f);
             rx -= 20.f;
             drawButtonBadge(r, rx, cy, 11.5f, "A", badgeFont, ink, bg);
-            rx -= 36.f;
+            rx -= 32.f;
+
+            if (p.focusedTileIsRunning) {
+                const char* xLabel = "Cerrar programa";
+                const nxui::Vec2 xSz = subFont->measure(xLabel);
+                rx -= xSz.x * 0.90f;
+                r.drawText(xLabel, {rx, txtY + 0.5f}, subFont, ink, 0.90f);
+                rx -= 20.f;
+                drawButtonBadge(r, rx, cy, 11.5f, "X", badgeFont, ink, bg);
+                rx -= 32.f;
+            }
 
             const nxui::Vec2 menuSz = subFont->measure("Menu");
             rx -= menuSz.x * 0.88f;
             r.drawText("Menu", {rx, txtY + 0.5f}, subFont, ink.withAlpha(0.85f), 0.88f);
             rx -= 20.f;
             drawButtonBadge(r, rx, cy, 11.5f, "+", badgeFont, ink.withAlpha(0.85f), bg);
-            rx -= 36.f;
+            rx -= 32.f;
 
             const nxui::Vec2 cartSz = subFont->measure("Mis Cartuchos");
             rx -= cartSz.x * 0.90f;
