@@ -25,6 +25,11 @@ public:
     void skip(int dir);                 // the next (1) or previous (-1) track
     std::string trackName() const;      // what's playing, by its title ("" = nothing)
     void setSounds(bool on, int volume = -1);
+    bool soundsEnabled() const { return m_sounds; }
+    int soundVolume() const { return m_soundVolume; }
+    // Optional per-theme SFX directory override (must be set before start()).
+    // When empty (default), loads the standard SwitchU/wiiu SFX pack unchanged.
+    void setSfxSearchDirs(std::vector<std::string> dirs) { m_sfxSearchDirs = std::move(dirs); }
     void play(const char* sound);       // "navigation", "activation", "launch_game", ...
     // Dedicated single-voice channel (channel 0) for cartridge navigation jingles.
     // pcmBuf must be 44100 Hz 16-bit signed stereo PCM; replaces any previous jingle immediately.
@@ -74,6 +79,7 @@ private:
     };
     std::future<Loaded> m_infoJob;
     std::vector<std::pair<std::string, Mix_Chunk*>> m_chunks;
+    std::vector<std::string> m_sfxSearchDirs;
     std::shared_ptr<std::vector<std::uint8_t>> m_jinglePcm;
     Mix_Chunk* m_jingleChunk = nullptr;
 };

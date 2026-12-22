@@ -7,19 +7,17 @@
 #include "QLaunchArcOverlay.hpp"
 #include "QLaunchHomeBackdrop.hpp"
 #include "QLaunchMountAnim.hpp"
+#include "QLaunchSettingsScreen.hpp"
 #include "TopCategoryBar.hpp"
 #include "XciManager.hpp"
 
 #include <nxui/Activity.hpp>
-#include <nxui/Theme.hpp>
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Renderer.hpp>
 #include <nxui/core/Texture.hpp>
 #include <nxui/core/Types.hpp>
 
 #include "launcher/AppletLauncher.hpp"
-#include "settings/SettingsScreen.hpp"
-#include "widgets/OverlayDialog.hpp"
 
 #include <array>
 #include <atomic>
@@ -126,7 +124,7 @@ private:
     void closeArcOverlay(bool playSfx = true);
     void switchCategory(int delta);
     void setCategory(OverlayCategory cat, bool playSfx = true);
-    void selectOverlayIndex(int idx, bool playSfx = true);
+    void selectOverlayIndex(int idx, bool playSfx = true, bool allowLimitSfx = false);
     void activateFocusedOverlayItem(bool titleOverride = false);
     void activateHomeTile(int idx, bool titleOverride = false);
     void activateHomeAction(int idx);
@@ -139,6 +137,7 @@ private:
     void startInstalledRefresh();
     void startStorageRefresh();
     void applyCartridgeListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
+    void rebuildOverlayCartridgeList(bool preserveFocus);
     void rebuildFilteredInstalled();
     void rebuildHomeRowTiles();
     void prefetchArt();
@@ -151,6 +150,7 @@ private:
     void updateLocalClock(bool requestRedrawOnChange);
     void updateSystemStatus(bool requestRedrawOnChange);
 
+    const cards::Game* findMountedCartridge() const;
     int findMountedCartridgeIndex() const;
     int findRunningIndexIn(const std::vector<cards::Game>& list) const;
     bool isBusy() const { return m_opState != OpState::Idle || m_mountAnim.active(); }
@@ -245,15 +245,16 @@ private:
     nxui::Font m_badgeFont;
     nxui::Font m_menuFont;
 
-    // Console settings overlay (lazy-initialized)
-    nxui::Theme m_settingsTheme = nxui::Theme::dark();
-    std::shared_ptr<SettingsScreen> m_settings;
-    std::shared_ptr<OverlayDialog> m_dialog;
-    bool m_i18nReady = false;
+    // Authentic Nintendo Switch System Settings screen (exclusive to qLaunch Mod)
+    QLaunchSettingsScreen m_qSettings;
+    bool m_qSettingsReady = false;
+    bool m_uiSoundsEnabled = true;
+    int m_uiSoundVolume = 85;
 
     // Lists
     OverlayCategory m_category = OverlayCategory::Cartridges;
-    std::array<std::vector<cards::Game>, kCatCount> m_lists{};
+    std::vector<cards::Game> m_allCartridges; // Full scanned XCI list (including mounted)
+    std::array<std::vector<cards::Game>, kCatCount> m_lists{}; // m_lists[0] excludes currently mounted XCI
     std::vector<cards::Game> m_rawInstalledGames;
     std::vector<HomeTileEntry> m_homeTiles;
     std::array<int, kCatCount> m_sel{0, 0, 0};
@@ -279,6 +280,7 @@ private:
     OpState m_opState = OpState::Idle;
     MountAnimState m_mountAnim{};
     cards::XciMountResult m_mountResult{};
+    std::string m_ejectResultStatus;
     std::string m_pendingMountPath;
     std::function<void()> m_pendingAfterClose;
 

@@ -53,6 +53,8 @@ public:
         const MountAnimFrame* mountAnim = nullptr;
         int mountTargetIndex = -1;
         std::uint64_t mountTargetId = 0;
+        std::uint64_t ejectTargetId = 0;
+        bool hasMountedCartridge = false;
     };
 
     void draw(nxui::Renderer& r,
@@ -80,6 +82,8 @@ private:
                              nxui::Font* badgeFont, float uiT) const;
     void drawTopCartridgeSlotBack(nxui::Renderer& r, const MountAnimFrame& mf, bool darkMode) const;
     void drawTopCartridgeSlotFront(nxui::Renderer& r, const MountAnimFrame& mf, float nowSec) const;
+    void drawEjectingCartridge(nxui::Renderer& r, xciflow::CartridgeArtCache& artCache,
+                               std::uint64_t ejectId, const MountAnimFrame& mf, float nowSec) const;
     void drawSelectedInsertCartridge(nxui::Renderer& r, xciflow::CartridgeArtCache& artCache,
                                      std::uint64_t targetId, const MountAnimFrame& mf, float nowSec) const;
     void drawTileArrivalFeedback(nxui::Renderer& r, float flash) const;

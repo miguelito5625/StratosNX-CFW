@@ -353,7 +353,8 @@ void Audio::opened() {
     Mix_HookMusicFinished(onTrackEnded);
     Mix_SetPostMix(onMixed, nullptr);
 
-    // Preload synthesized tactile cartridge insertion SFX directly in RAM (zero SD I/O).
+    // Preload synthesized tactile cartridge insertion SFX directly in RAM (zero SD I/O)
+    // as an immediate fallback (overridden automatically if custom SFX pack provides cart_insert.wav).
     {
         const std::vector<unsigned char> insertWav = buildCartInsertWav();
         if (SDL_RWops* rw = SDL_RWFromConstMem(insertWav.data(), static_cast<int>(insertWav.size()))) {
@@ -362,10 +363,34 @@ void Audio::opened() {
             }
         }
     }
-    m_infoJob = std::async(std::launch::async, []() {
+    const std::vector<std::string> customDirs = m_sfxSearchDirs;
+    m_infoJob = std::async(std::launch::async, [customDirs]() {
         offTheScreensCore();
         Loaded l;
         std::error_code ec;
+        if (!customDirs.empty()) {
+            // Theme-specific SFX pack: load every *.wav across search directories (SD first, romfs fallback).
+            std::vector<std::string> seenStems;
+            for (const std::string& dir : customDirs) {
+                ec.clear();
+                if (!std::filesystem::exists(dir, ec)) continue;
+                for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                    if (!e.is_regular_file()) continue;
+                    std::string ext = e.path().extension().string();
+                    for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (ext != ".wav") continue;
+                    const std::string stem = e.path().stem().string();
+                    if (stem.empty()) continue;
+                    if (std::find(seenStems.begin(), seenStems.end(), stem) != seenStems.end()) continue;
+                    auto bytes = readAll(e.path().string());
+                    if (!bytes.empty()) {
+                        seenStems.push_back(stem);
+                        l.sounds.emplace_back(stem, std::move(bytes));
+                    }
+                }
+            }
+            return l;
+        }
         for (const auto& e : std::filesystem::directory_iterator(std::string(kSounds) + "/music", ec)) {
             const std::string ext = e.path().extension().string();
             if (ext == ".mp3" || ext == ".ogg" || ext == ".MP3" || ext == ".OGG") l.tracks.push_back(e.path().string());
@@ -466,7 +491,19 @@ void Audio::update() {
         for (auto& [name, bytes] : l.sounds)
             if (!bytes.empty())
                 if (SDL_RWops* rw = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size())))
-                    if (Mix_Chunk* c = Mix_LoadWAV_RW(rw, 1)) m_chunks.push_back({name, c}); // decoded: the bytes can go
+                    if (Mix_Chunk* c = Mix_LoadWAV_RW(rw, 1)) {
+                        // Replace any fallback chunk with the same name (e.g. cart_insert) cleanly.
+                        bool replaced = false;
+                        for (auto& [existingName, existingChunk] : m_chunks) {
+                            if (existingName == name) {
+                                if (existingChunk) Mix_FreeChunk(existingChunk);
+                                existingChunk = c;
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) m_chunks.push_back({name, c});
+                    }
     }
     if (m_trackJob.valid() && m_trackJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         std::vector<unsigned char> data = m_trackJob.get();
@@ -529,7 +566,7 @@ void Audio::setSounds(bool on, int volume) {
 }
 
 void Audio::play(const char* sound) {
-    if (!m_open || !m_sounds) return;
+    if (!m_open || !m_sounds || !sound) return;
     for (auto& [name, c] : m_chunks)
         if (name == sound) {
             Mix_PlayChannel(-1, c, 0);

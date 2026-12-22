@@ -418,18 +418,19 @@ void QLaunchArcOverlay::drawTopCartridgeSlotBack(nxui::Renderer& r, const MountA
     const float vis = arc::clamp01(mf.slotVis);
     if (vis <= 0.005f) return;
 
-    const float slotW = 236.f;
+    const float cx = mf.slotX;
+    const float slotW = 224.f;
     const float slotH = 18.f;
     const float yShift = -16.f * (1.f - vis);
-    const nxui::Rect housing{640.f - slotW * 0.5f, -4.f + yShift, slotW, slotH};
+    const nxui::Rect housing{cx - slotW * 0.5f, -4.f + yShift, slotW, slotH};
 
-    // Subtle drop shadow beneath the console top bezel lip
+    // Subtle drop shadow beneath the top-right console bezel lip
     r.drawRoundedRect({housing.x - 4.f, housing.y + 4.f, housing.width + 8.f, housing.height + 2.f},
                       nxui::Color(0.f, 0.f, 0.f, (darkMode ? 0.44f : 0.24f) * vis), 10.f);
-    // Dark matte Switch top slot bezel
+    // Dark matte Switch top-right gamecard slot bezel
     r.drawRoundedRect(housing, nxui::Color(0.11f, 0.12f, 0.145f, 0.96f * vis), 8.f);
-    // Recessed dark cartridge cavity groove where the card physically slides in
-    r.drawRoundedRect({640.f - 98.f, 2.f + yShift, 196.f, 8.f},
+    // Recessed dark cartridge cavity groove where the card physically slides in & out
+    r.drawRoundedRect({cx - 92.f, 2.f + yShift, 184.f, 8.f},
                       nxui::Color(0.03f, 0.035f, 0.045f, 0.98f * vis), 4.f);
 }
 
@@ -437,41 +438,92 @@ void QLaunchArcOverlay::drawTopCartridgeSlotFront(nxui::Renderer& r, const Mount
     const float vis = arc::clamp01(mf.slotVis);
     if (vis <= 0.005f && mf.slotFlash <= 0.005f && mf.errorFlash <= 0.005f) return;
 
+    const float cx = mf.slotX;
     const float yShift = -16.f * (1.f - vis);
-    // Crisp front top-bezel mask bar overlapping the clip edge (y = 0..10) so card clearly enters inside
+    // Crisp front top-bezel mask bar overlapping the clip edge (y = 0..10) so card clearly enters/exits inside
     if (vis > 0.005f) {
-        r.drawRoundedRect({640.f - 118.f, -4.f + yShift, 236.f, 12.f},
+        r.drawRoundedRect({cx - 112.f, -4.f + yShift, 224.f, 12.f},
                           nxui::Color(0.14f, 0.155f, 0.185f, 0.96f * vis), 5.f);
-        r.drawRect({640.f - 104.f, 7.5f + yShift, 208.f, 1.8f},
+        r.drawRect({cx - 98.f, 7.5f + yShift, 196.f, 1.8f},
                    nxui::Color(0.45f, 0.50f, 0.58f, 0.55f * vis));
     }
 
-    // Luminous LED streak along the slot lip (cyan while inserting/waiting, white-cyan burst on impact, red on error)
+    // Luminous LED streak along the top-right slot lip (cyan while inserting/ejecting, white-cyan burst on impact, red on error)
     const float glow = arc::clamp01(mf.slotGlow);
     if (glow > 0.01f && mf.errorFlash <= 0.01f) {
-        const float pulse = mf.waitingMount ? (0.75f + 0.25f * std::sin(nowSec * 8.f)) : 1.f;
+        const float pulse = mf.waitingOp ? (0.75f + 0.25f * std::sin(nowSec * 8.f)) : 1.f;
         const nxui::Color ledCol(0.10f, 0.84f, 0.98f, 1.f);
-        r.drawRoundedRect({640.f - 114.f, 5.f + yShift, 228.f, 10.f},
+        r.drawRoundedRect({cx - 108.f, 5.f + yShift, 216.f, 10.f},
                           ledCol.withAlpha(0.18f * glow * vis * pulse), 5.f);
-        r.drawRoundedRect({640.f - 102.f, 8.f + yShift, 204.f, 3.6f},
+        r.drawRoundedRect({cx - 96.f, 8.f + yShift, 192.f, 3.6f},
                           ledCol.withAlpha(0.88f * glow * vis * pulse), 2.f);
     }
 
     if (mf.slotFlash > 0.01f) {
         const float fl = arc::clamp01(mf.slotFlash);
-        const float spread = 12.f + 56.f * (1.f - fl);
-        r.drawRoundedRect({640.f - 106.f - spread, 4.f + yShift, 212.f + spread * 2.f, 14.f},
+        const float spread = 10.f + 46.f * (1.f - fl);
+        r.drawRoundedRect({cx - 100.f - spread, 4.f + yShift, 200.f + spread * 2.f, 14.f},
                           nxui::Color(0.32f, 0.92f, 1.00f, 0.34f * fl), 7.f);
-        r.drawRoundedRect({640.f - 104.f - spread * 0.4f, 7.f + yShift, 208.f + spread * 0.8f, 5.f},
+        r.drawRoundedRect({cx - 98.f - spread * 0.35f, 7.f + yShift, 196.f + spread * 0.7f, 5.f},
                           nxui::Color(0.95f, 0.99f, 1.00f, 0.95f * fl), 2.5f);
     }
 
     if (mf.errorFlash > 0.01f) {
         const float ef = arc::clamp01(mf.errorFlash);
-        r.drawRoundedRect({640.f - 112.f, 5.f + yShift, 224.f, 10.f},
+        r.drawRoundedRect({cx - 106.f, 5.f + yShift, 212.f, 10.f},
                           nxui::Color(0.96f, 0.22f, 0.26f, 0.42f * ef), 5.f);
-        r.drawRoundedRect({640.f - 102.f, 8.f + yShift, 204.f, 3.6f},
+        r.drawRoundedRect({cx - 96.f, 8.f + yShift, 192.f, 3.6f},
                           nxui::Color(1.00f, 0.45f, 0.48f, 0.95f * ef), 2.f);
+    }
+}
+
+void QLaunchArcOverlay::drawEjectingCartridge(nxui::Renderer& r,
+                                              xciflow::CartridgeArtCache& artCache,
+                                              std::uint64_t ejectId,
+                                              const MountAnimFrame& mf,
+                                              float nowSec) const {
+    if (!mf.drawEjectCart || mf.ejectAlpha <= 0.005f) return;
+
+    const float halfW = arc::kBaseCartW * 0.5f;
+    const float halfH = arc::kBaseCartH * 0.5f;
+    constexpr float cornerRad = 13.5f;
+
+    if (mf.ejectUseTopClip) {
+        r.pushClipRect({0.f, mf.ejectClipTopY, 1280.f, std::max(1.f, 720.f - mf.ejectClipTopY)});
+    }
+
+    const float alpha = arc::clamp01(mf.ejectAlpha);
+    const Mat4 mvp = buildScreenQuadMvp(mf.ejectX, mf.ejectY, mf.ejectRotZ, mf.ejectScale);
+
+    // 1. Soft drop shadow beneath the ejecting cartridge
+    {
+        const float shadowFade = arc::clamp01((mf.ejectY + 80.f) / 300.f);
+        const Mat4 shMvp = buildScreenQuadMvp(mf.ejectX + 2.f, mf.ejectY + 11.f * mf.ejectScale,
+                                              mf.ejectRotZ, mf.ejectScale);
+        r.drawQuad3D(nullptr, shMvp.m, halfW + 3.f, halfH + 3.f, cornerRad + 3.f,
+                     nxui::Color(0.f, 0.f, 0.f, 0.34f * alpha * shadowFade));
+    }
+
+    // 2. Ejecting cartridge artwork
+    float texFade = 0.f;
+    const nxui::Texture* tex = (ejectId != 0)
+        ? artCache.find(ejectId, xciflow::ArtStyle::Cartridge, nowSec, texFade)
+        : nullptr;
+    if (!tex || !tex->valid() || texFade < 0.99f) {
+        r.drawQuad3D(nullptr, mvp.m, halfW, halfH, cornerRad,
+                     nxui::Color(0.15f, 0.16f, 0.19f, alpha));
+    }
+    if (tex && tex->valid()) {
+        r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad,
+                     nxui::Color(1.f, 1.f, 1.f, alpha * texFade));
+    }
+
+    // Subtle warm-amber/white eject rim while emerging from the top-right slot
+    r.drawQuad3D(nullptr, mvp.m, halfW + 2.f, halfH + 2.f, cornerRad + 2.f,
+                 nxui::Color(0.95f, 0.97f, 1.00f, 0.42f * alpha), 2.2f);
+
+    if (mf.ejectUseTopClip) {
+        r.popClipRect();
     }
 }
 
@@ -491,12 +543,13 @@ void QLaunchArcOverlay::drawSelectedInsertCartridge(nxui::Renderer& r,
     }
 
     const float alpha = arc::clamp01(mf.cartAlpha);
-    const Mat4 mvp = buildScreenQuadMvp(mf.cartX, mf.cartY, 0.f, mf.cartScale);
+    const Mat4 mvp = buildScreenQuadMvp(mf.cartX, mf.cartY, mf.cartRotZ, mf.cartScale);
 
     // 1. Soft elevation drop shadow beneath the floating cartridge
     {
-        const float shadowFade = mf.useTopClip ? arc::clamp01((mf.cartY + 80.f) / 380.f) : 1.f;
-        const Mat4 shMvp = buildScreenQuadMvp(mf.cartX + 2.f, mf.cartY + 12.f * mf.cartScale, 0.f, mf.cartScale);
+        const float shadowFade = mf.useTopClip ? arc::clamp01((mf.cartY + 80.f) / 340.f) : 1.f;
+        const Mat4 shMvp = buildScreenQuadMvp(mf.cartX + 2.f, mf.cartY + 12.f * mf.cartScale,
+                                              mf.cartRotZ, mf.cartScale);
         r.drawQuad3D(nullptr, shMvp.m, halfW + 3.f, halfH + 3.f, cornerRad + 3.f,
                      nxui::Color(0.f, 0.f, 0.f, 0.36f * alpha * shadowFade));
     }
@@ -624,8 +677,9 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
             }
         }
 
-        // Pass B: Console top slot back housing -> Selected foreground cartridge (clipped cleanly at slot) -> Slot front lip & impact flash
+        // Pass B: Console top-right slot back housing -> Ejecting & Selected foreground cartridges (clipped cleanly at top edge) -> Slot front lip & impact flash
         drawTopCartridgeSlotBack(r, mf, params.darkMode);
+        drawEjectingCartridge(r, artCache, params.ejectTargetId, mf, params.nowSec);
         drawSelectedInsertCartridge(r, artCache, params.mountTargetId, mf, params.nowSec);
         drawTopCartridgeSlotFront(r, mf, params.nowSec);
         drawTileArrivalFeedback(r, mf.tileArrivalFlash);
@@ -821,7 +875,9 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
         }
     } else if (subFont && hdrT > 0.1f) {
         const char* emptyMsg = (params.category == OverlayCategory::Cartridges)
-            ? "No se encontraron archivos .xci en microSD ni USB"
+            ? (params.hasMountedCartridge
+                   ? "Tu cartucho ya esta insertado  •  Pulsa Y para expulsarlo"
+                   : "No se encontraron archivos .xci en microSD ni USB")
             : ((params.category == OverlayCategory::InstalledApps)
                    ? "No hay aplicaciones instaladas"
                    : "No se encontraron apps .nro en sdmc:/switch/");
