@@ -41,14 +41,16 @@
 
 ## 3. Procedimiento al Publicar un Nuevo Release (Solo a Petición del Usuario)
 
-1. **Verificar commits nuevos desde el último release:**
+**REGLA DE EJECUCIÓN NO BLOQUEANTE:** Nunca esperar internamente a que termine la subida de `StratosNX-CFW.rar` en segundo plano. Todo el proceso de publicación y carga hacia GitHub debe abrirse en una **ventana externa visible de PowerShell** donde el usuario vea el progreso en tiempo real, permitiendo que el agente responda de inmediato.
+
+1. **Verificar commits nuevos y preparar notas:**
    - Ejecutar `git log <ultimo_commit_release>..HEAD --oneline` usando el hash registrado en la sección 1.
-   - Redactar las **notas de versión únicamente con base en esos nuevos commits** (agrupadas por componente: Carga XCI/USB, XCI Loader NX, HomeNX/XCIFlow/PS Vita, Sistema/CFW, etc., omitiendo ruido interno de reglas si no afecta al usuario final).
    - Confirmar que el commit actual (`HEAD`) ya está subido a `origin/master`.
+   - Redactar las **notas de versión únicamente con base en esos nuevos commits** (agrupadas por componente: Carga XCI/USB, XCI Loader NX, HomeNX/qLaunch Mod/XCIFlow/PS Vita, Sistema/CFW, etc., omitiendo ruido interno de reglas si no afecta al usuario final) y guardarlas en `$env:TEMP\stratosnx_release_tmp\release_notes.md` (UTF-8 sin BOM).
 
 2. **Comprimir `SD_card_root` FUERA del proyecto:**
-   - **NUNCA** crear el archivo `.rar` dentro del repositorio `StratosNX-CFW`.
-   - Usar una carpeta temporal fuera del proyecto (`$env:TEMP\stratosnx_release_tmp`) y empaquetar el contenido de `SD_card_root` desde dentro de la carpeta para que al extraer quede directamente en la raíz de la microSD:
+   - **NUNCA** crear el archivo `.rar` ni el script temporal dentro del repositorio `StratosNX-CFW`.
+   - Usar la carpeta temporal `$env:TEMP\stratosnx_release_tmp` y empaquetar el contenido de `SD_card_root` desde dentro de la carpeta para que al extraer quede directamente en la raíz de la microSD:
      ```powershell
      $tempDir = Join-Path $env:TEMP 'stratosnx_release_tmp'
      if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
@@ -59,23 +61,30 @@
      Pop-Location
      ```
 
-3. **Publicar el Release en GitHub con GitHub CLI (`gh`):**
-   - Guardar las notas en `$tempDir\release_notes.md` (UTF-8 sin BOM) y publicar usando `C:\Program Files\GitHub CLI\gh.exe`:
+3. **Generar script de publicación y abrirlo en una ventana externa visible de PowerShell:**
+   - Crear el script `$env:TEMP\stratosnx_release_tmp\publicar_release.ps1` ya prellenado con todos los datos del release (`VERSION`, `TAG`, `COMMIT_FULL`, `COMMIT_SHORT`, `FECHA`, ruta del repositorio, `rarPath`, `notesPath`) que ejecute en orden:
+     1. Crear el release en GitHub sin bloquear por el asset:
+        ```powershell
+        & 'C:\Program Files\GitHub CLI\gh.exe' release create "v$Version" `
+          --repo miguelito5625/StratosNX-CFW `
+          --target master `
+          --title "StratosNX CFW v$Version" `
+          --notes-file $NotesPath
+        ```
+     2. Obtener la `upload_url` del release (`gh api repos/miguelito5625/StratosNX-CFW/releases/tags/v$Version --jq .upload_url`) y el token (`gh auth token`), y subir `StratosNX-CFW.rar` mostrando **barra de progreso en tiempo real** (porcentaje, velocidad y tiempo restante) mediante `curl.exe --progress-bar` (o `gh release upload` como respaldo).
+     3. Verificar que el asset quedó en estado `"uploaded"` con `gh release view "v$Version" --repo miguelito5625/StratosNX-CFW --json tagName,name,url,assets`.
+     4. Si la verificación fue exitosa:
+        - Actualizar automáticamente `.agents/rules/releases_github.md` (`Último release publicado en GitHub`, `Último commit incluido en el último release` y nueva fila en **Historial de Releases**).
+        - Guardar el registro con `git add .agents/rules/releases_github.md`, `git commit -m "docs(.agents): registrar release v$Version (commit base $CommitShort)"` y subirlo con `git push -u origin master` y `git push gitlab master`.
+        - Eliminar el archivo `StratosNX-CFW.rar` y los archivos temporales de `$env:TEMP\stratosnx_release_tmp` (dejando el árbol de Git limpio).
+     5. Mostrar un resumen claro en pantalla con la URL final del release (o el error exacto si algo falló) y mantener la ventana abierta para que el usuario pueda revisarlo.
+   - Lanzar la ventana externa de PowerShell **sin esperar a que termine**:
      ```powershell
-     & 'C:\Program Files\GitHub CLI\gh.exe' release create v<VERSION> $rarPath `
-       --repo miguelito5625/StratosNX-CFW `
-       --target master `
-       --title "StratosNX CFW v<VERSION>" `
-       --notes-file "$tempDir\release_notes.md"
+     Start-Process powershell.exe -ArgumentList '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath
      ```
-   - Verificar la subida con `gh release view v<VERSION> --repo miguelito5625/StratosNX-CFW --json tagName,name,url,assets` comprobando `state: "uploaded"`.
 
-4. **Limpieza obligatoria del `.rar` temporal:**
-   - Al terminar la subida, **eliminar inmediatamente `$env:TEMP\stratosnx_release_tmp`** (incluyendo `StratosNX-CFW.rar`) y verificar `Test-Path $tempDir == False` y `git status --short` limpio, sin eliminar ningún archivo del proyecto.
-
-5. **Actualizar control de release y sincronizar Git:**
-   - Actualizar en esta regla:
-     - `Último release publicado en GitHub` → `v<VERSION>` y fecha.
-     - `Último commit incluido en el último release` → hash completo y corto del commit sobre el que se creó el tag.
-     - Añadir la fila correspondiente en la tabla **Historial de Releases**.
-   - Guardar el cambio de esta regla con `git commit` y `git push` a `origin` y `gitlab` según `control_versiones_git.md`.
+4. **Responder inmediatamente al usuario:**
+   - Una vez confirmada la creación del `.rar` y el lanzamiento de la ventana externa de PowerShell, **terminar el turno de inmediato** (sin esperar la subida ni consultar su estado), indicando al usuario:
+     - Que se abrió la ventana de PowerShell con el progreso en vivo de la subida.
+     - La versión (`v<VERSION>`), commit base, tamaño de `StratosNX-CFW.rar` y el resumen de notas incluidas.
+     - Que la propia ventana limpiará los archivos temporales y actualizará/subirá `releases_github.md` al completar la carga.
