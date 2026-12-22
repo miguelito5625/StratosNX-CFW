@@ -407,7 +407,7 @@ bool QLaunchModActivity::wantsFullRate() const {
     if (m_asleep) return false;
     if (m_qSettings.isActive()) return true;
     if (m_userPickerOpen || m_closeDlgOpen || m_modalOpen || m_modalWarmupTimer > 0.f) return true;
-    if (isBusy() || m_toastTimer > 0.f) return true;
+    if (isBusy() || m_toastTimer > 0.f || m_insertedBubbleTimer > 0.f) return true;
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
 
     const float targetAnim = m_overlayOpenTarget ? 1.f : 0.f;
@@ -440,6 +440,7 @@ xciflow::ArtStyle QLaunchModActivity::activeArtStyle() const {
 
 void QLaunchModActivity::openArcOverlay(OverlayCategory cat, bool playSfx) {
     if (m_mountAnim.active()) return;
+    m_insertedBubbleTimer = 0.f;
     if (m_category != cat) {
         m_category = cat;
         m_pillCrossfade = 0.25f;
@@ -1025,6 +1026,61 @@ bool QLaunchModActivity::hasMountedCartridge() const {
     return !m_xci.mountedPath().empty() || m_xci.mountedTitleId() != 0;
 }
 
+void QLaunchModActivity::computeEjectCarouselLanding(const cards::Game& mountedCart,
+                                                     int& outInsertIdx,
+                                                     float& outReturnD,
+                                                     bool& outShiftLeft) const {
+    // Count how many cartridges precede mountedCart in m_allCartridges to obtain its
+    // exact re-insertion index in m_lists[0] once it is no longer excluded.
+    int insertIdx = 0;
+    bool found = false;
+    for (const auto& item : m_allCartridges) {
+        if ((!mountedCart.xciPath.empty() &&
+             strcasecmp(item.xciPath.c_str(), mountedCart.xciPath.c_str()) == 0) ||
+            (mountedCart.id != 0 && item.id == mountedCart.id)) {
+            found = true;
+            break;
+        }
+        ++insertIdx;
+    }
+
+    const int curCount = static_cast<int>(m_lists[0].size());
+    if (!found) insertIdx = curCount;
+    insertIdx = std::clamp(insertIdx, 0, curCount);
+
+    if (curCount <= 0) {
+        outInsertIdx = 0;
+        outReturnD = 0.f;
+        outShiftLeft = false;
+        return;
+    }
+
+    const int curSel = std::clamp(m_sel[0], 0, curCount - 1);
+    outInsertIdx = insertIdx;
+    if (insertIdx <= curSel) {
+        // Items < insertIdx shift left (-1); focused item curSel stays anchored at d = 0
+        // and becomes index (curSel + 1) after rebuildOverlayCartridgeList(true).
+        outShiftLeft = true;
+        outReturnD = static_cast<float>(insertIdx - (curSel + 1));
+    } else {
+        // Items >= insertIdx shift right (+1); focused item curSel stays anchored at d = 0.
+        outShiftLeft = false;
+        outReturnD = static_cast<float>(insertIdx - curSel);
+    }
+}
+
+float QLaunchModActivity::insertedBubbleAlpha() const {
+    if (m_insertedBubbleTimer <= 0.f) return 0.f;
+    const float elapsed = kInsertedBubbleDur - m_insertedBubbleTimer;
+    if (elapsed < 0.24f) {
+        return arc::easeOutCubic(arc::clamp01(elapsed / 0.24f));
+    }
+    if (m_insertedBubbleTimer < 0.60f) {
+        return 1.f - arc::easeInCubic(arc::clamp01(1.f - m_insertedBubbleTimer / 0.60f));
+    }
+    return 1.f;
+}
+
 void QLaunchModActivity::clearTransientInputState() {
     m_repeatDir = 0;
     m_repeatTimer = 0.f;
@@ -1053,6 +1109,7 @@ void QLaunchModActivity::beginMount(const cards::Game& g) {
     if (targetIdx < 0 || targetIdx >= static_cast<int>(m_lists[0].size())) return;
 
     clearTransientInputState();
+    m_insertedBubbleTimer = 0.f;
     m_category = OverlayCategory::Cartridges;
     m_sel[0] = targetIdx;
     m_scroll[0] = static_cast<float>(targetIdx);
@@ -1060,13 +1117,19 @@ void QLaunchModActivity::beginMount(const cards::Game& g) {
     const bool needUnmountFirst = hasMountedCartridge();
     const cards::Game* prevMounted = findMountedCartridge();
     const std::uint64_t prevId = prevMounted ? prevMounted->id : 0;
-    if (prevMounted) {
+    int ejectInsertIdx = 0;
+    float ejectReturnD = 1.f;
+    bool ejectShiftLeft = false;
+    if (needUnmountFirst && prevMounted) {
         m_artCache.prefetchRange({*prevMounted}, 0, 1, 0, xciflow::ArtStyle::Cartridge);
+        computeEjectCarouselLanding(*prevMounted, ejectInsertIdx, ejectReturnD, ejectShiftLeft);
     }
 
     m_opState = OpState::Mounting;
+    m_mountTargetName = g.name;
     m_mountResult = {};
-    mount_anim::startMount(m_mountAnim, targetIdx, g.id, needUnmountFirst, prevId);
+    mount_anim::startMount(m_mountAnim, targetIdx, g.id, needUnmountFirst, prevId,
+                           ejectInsertIdx, ejectReturnD, ejectShiftLeft);
     // Pre-decode the SquareIcon cover on core 1 during the choreography so
     // Tile 0 reveals the crisp official artwork immediately upon lock-in.
     m_artCache.requeueItem(g, xciflow::ArtStyle::SquareIcon);
@@ -1102,6 +1165,7 @@ void QLaunchModActivity::beginEject(const std::string& thenMountPath) {
     }
 
     clearTransientInputState();
+    m_insertedBubbleTimer = 0.f;
     const cards::Game* prevMounted = findMountedCartridge();
     const std::uint64_t prevId = prevMounted ? prevMounted->id : 0;
     if (prevMounted) {
@@ -1114,13 +1178,30 @@ void QLaunchModActivity::beginEject(const std::string& thenMountPath) {
     m_pendingMountPath = thenMountPath;
     m_jingles.stopPlayback(m_audio);
 
-    mount_anim::startEject(m_mountAnim, prevId, wasOverlayOpen);
-    if (!wasOverlayOpen) {
-        // Already on base HOME: EjectSlide starts immediately at top-right!
-        m_audio.play("cart_eject");
+    if (wasOverlayOpen) {
+        // Unified Case C: keep overlay open on Cartridges, slide cart out of top-right slot,
+        // fade the now-empty slot out, and return the cartridge smoothly into the carousel.
+        m_category = OverlayCategory::Cartridges;
+        m_overlayAnim = 1.f;
+        if (!m_lists[0].empty()) {
+            m_sel[0] = std::clamp(m_sel[0], 0, static_cast<int>(m_lists[0].size()) - 1);
+            m_scroll[0] = static_cast<float>(m_sel[0]);
+        } else {
+            m_sel[0] = 0;
+            m_scroll[0] = 0.f;
+        }
+        int ejectInsertIdx = 0;
+        float ejectReturnD = 0.f;
+        bool ejectShiftLeft = false;
+        if (prevMounted) {
+            computeEjectCarouselLanding(*prevMounted, ejectInsertIdx, ejectReturnD, ejectShiftLeft);
+        }
+        mount_anim::startEjectToOverlay(m_mountAnim, prevId, ejectInsertIdx, ejectReturnD, ejectShiftLeft);
     } else {
-        m_audio.play("overlay_close");
+        // Case D: eject directly from base HOME (+ menu / Settings)
+        mount_anim::startEjectFromHome(m_mountAnim, prevId);
     }
+    m_audio.play("cart_eject");
 
     m_ejectJob = std::async(std::launch::async, [this]() {
         pinWorkerCore();
@@ -2200,6 +2281,7 @@ void QLaunchModActivity::openConsoleSettings() {
     maintainFontCaches(true);
     ensureConsoleSettings();
     clearTransientInputState();
+    m_insertedBubbleTimer = 0.f;
     m_jingles.stopPlayback(m_audio);
     m_qSettings.open();
     app().requestRedraw();
@@ -2617,6 +2699,8 @@ void QLaunchModActivity::updateHomeBaseInput(float dt) {
                 }
                 saveSelectedUserPreference(uid);
             });
+        } else if (hasMountedCartridge() && QLaunchHomeBackdrop::hitTestSlotCartridge(tx, ty)) {
+            openArcOverlay(OverlayCategory::Cartridges, true);
         } else if (const int act = QLaunchHomeBackdrop::hitTestActionCircle(tx, ty); act >= 0) {
             m_homeFocusZone = HomeFocusZone::Actions;
             m_homeActionSel = act;
@@ -2681,6 +2765,7 @@ void QLaunchModActivity::onUpdate(float dt) {
 
     if (m_actionCooldown > 0.f) m_actionCooldown = std::max(0.f, m_actionCooldown - clampedDt);
     if (m_toastTimer > 0.f) m_toastTimer = std::max(0.f, m_toastTimer - clampedDt);
+    if (m_insertedBubbleTimer > 0.f) m_insertedBubbleTimer = std::max(0.f, m_insertedBubbleTimer - clampedDt);
     if (m_modalWarmupTimer > 0.f) m_modalWarmupTimer = std::max(0.f, m_modalWarmupTimer - clampedDt);
     if (m_pillCrossfade < 1.f) m_pillCrossfade = std::min(1.f, m_pillCrossfade + clampedDt * 5.2f);
     maintainFontCaches(false);
@@ -2938,6 +3023,7 @@ void QLaunchModActivity::onUpdate(float dt) {
 
     if (m_mountAnim.active()) {
         const bool wasEjectOnly = m_mountAnim.isEjectOnly();
+        const bool keptOverlayOpen = m_mountAnim.keepsOverlayOpen();
         const MountAnimStepEvents ev = mount_anim::step(m_mountAnim, clampedDt);
         if (ev.enteredEjectSlide) {
             m_audio.play("cart_eject");
@@ -2947,6 +3033,7 @@ void QLaunchModActivity::onUpdate(float dt) {
         }
         if (ev.enteredInsertImpact) {
             m_audio.play("cart_insert");
+            m_insertedBubbleTimer = kInsertedBubbleDur;
             rebuildOverlayCartridgeList(false);
             rebuildFilteredInstalled();
             m_artCache.invalidateFallbackCartridges();
@@ -2957,22 +3044,24 @@ void QLaunchModActivity::onUpdate(float dt) {
             m_overlayOpenTarget = false;
             m_overlayAnim = 0.f;
         }
-        if (ev.enteredEjectImpact) {
-            rebuildOverlayCartridgeList(false);
-            rebuildFilteredInstalled();
-            prefetchArt();
-            m_overlayOpenTarget = false;
-            m_overlayAnim = 0.f;
-        }
         if (ev.enteredErrorRevert) {
             m_audio.play("error");
         }
         if (ev.finishedSuccess) {
             m_opState = OpState::Idle;
-            m_overlayOpenTarget = false;
-            m_overlayAnim = 0.f;
             m_actionCooldown = 0.20f;
             if (wasEjectOnly) {
+                rebuildOverlayCartridgeList(/*preserveFocus=*/keptOverlayOpen);
+                if (keptOverlayOpen) {
+                    m_scroll[0] = static_cast<float>(m_sel[0]);
+                    m_overlayOpenTarget = true;
+                    m_overlayAnim = 1.f;
+                } else {
+                    m_overlayOpenTarget = false;
+                    m_overlayAnim = 0.f;
+                }
+                rebuildFilteredInstalled();
+                prefetchArt();
                 const std::string nextPath = std::move(m_pendingMountPath);
                 m_pendingMountPath.clear();
                 if (!nextPath.empty()) {
@@ -2982,19 +3071,26 @@ void QLaunchModActivity::onUpdate(float dt) {
                             break;
                         }
                     }
-                } else {
+                } else if (!keptOverlayOpen) {
                     showToast("Cartucho expulsado", false, 2.0f);
                 }
             } else {
-                showToast("Cartucho montado • Listo para jugar", false, 2.2f);
+                // Insert completed: cartridge stays persistently half-inserted in top-right slot
+                // while the floating "Cartucho insertado" bubble fades out smoothly on HOME.
+                m_overlayOpenTarget = false;
+                m_overlayAnim = 0.f;
             }
         } else if (ev.finishedError) {
             m_opState = OpState::Idle;
-            m_overlayOpenTarget = false;
-            m_overlayAnim = 0.f;
             m_actionCooldown = 0.20f;
             m_pendingMountPath.clear();
-            rebuildOverlayCartridgeList(false);
+            m_insertedBubbleTimer = 0.f;
+            m_overlayOpenTarget = keptOverlayOpen;
+            m_overlayAnim = keptOverlayOpen ? 1.f : 0.f;
+            rebuildOverlayCartridgeList(keptOverlayOpen);
+            if (keptOverlayOpen) {
+                m_scroll[0] = static_cast<float>(m_sel[0]);
+            }
             rebuildFilteredInstalled();
             if (wasEjectOnly) {
                 showToast(m_ejectResultStatus.empty() ? "No se pudo expulsar el cartucho" : m_ejectResultStatus, true, 3.0f);
@@ -3192,6 +3288,8 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
     const MountAnimFrame mountFrame = mount_anim::evaluate(m_mountAnim);
+    const cards::Game* mountedCart = findMountedCartridge();
+    const float bubbleAlpha = insertedBubbleAlpha();
 
     // 1. Classic Nintendo Switch HOME Menu Base Layer (always live underneath!)
     QLaunchHomeBackdrop::DrawParams bg{};
@@ -3216,6 +3314,10 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
                                m_homeTileSel >= 0 &&
                                m_homeTileSel < static_cast<int>(m_homeTiles.size()) &&
                                m_homeTiles[static_cast<std::size_t>(m_homeTileSel)].isRunning);
+    bg.showPersistentSlot = (!mountFrame.active && hasMountedCartridge() && mountedCart != nullptr);
+    bg.mountedCartArtId = mountedCart ? mountedCart->id : 0;
+    bg.mountedCartName = mountedCart ? mountedCart->name : std::string();
+    bg.insertedBubbleAlpha = (m_overlayAnim <= 0.05f) ? bubbleAlpha : 0.f;
     m_backdrop.draw(r, m_homeTiles, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, bg);
 
     // 2. Animated Minimalist Arched Cartridge Overlay (or 4-Stage Mount & Insertion Choreography)
@@ -3266,8 +3368,12 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
         op.mountAnim = mountFrame.active ? &mountFrame : nullptr;
         op.mountTargetIndex = m_mountAnim.targetIndex;
         op.mountTargetId = m_mountAnim.targetGameId;
+        op.mountTargetName = m_mountTargetName;
         op.ejectTargetId = m_mountAnim.ejectGameId;
+        op.ejectInsertIdx = m_mountAnim.ejectInsertIdx;
+        op.ejectShiftLeft = m_mountAnim.ejectShiftLeft;
         op.hasMountedCartridge = hasMountedCartridge();
+        op.insertedBubbleAlpha = (m_mountAnim.phase == MountAnimPhase::InsertImpact) ? bubbleAlpha : 0.f;
 
         m_arcOverlay.draw(r, list, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, op);
     }

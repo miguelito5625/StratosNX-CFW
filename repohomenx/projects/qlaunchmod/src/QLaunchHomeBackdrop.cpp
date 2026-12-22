@@ -1,4 +1,5 @@
 #include "QLaunchHomeBackdrop.hpp"
+#include "QLaunchSlotRenderer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -236,6 +237,10 @@ int QLaunchHomeBackdrop::hitTestActionCircle(float tx, float ty) {
     return -1;
 }
 
+bool QLaunchHomeBackdrop::hitTestSlotCartridge(float tx, float ty) {
+    return slot_render::hitTestSlotCartridge(tx, ty);
+}
+
 int QLaunchHomeBackdrop::hitTestGameTile(float tx, float ty, int tileCount, float tileScroll) {
     if (tileCount <= 0) return -1;
     if (ty < kTileY - 8.f || ty > kTileY + kTileSize + 8.f) return -1;
@@ -421,7 +426,9 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
                     const bool showCardIcon = entry.isMounted || entry.isXciShortcut;
                     const float iconPad = showCardIcon ? 24.f : 0.f;
                     const float totalW = iconPad + tsz.x * tScale;
-                    const float tx = std::clamp(rc.x + (rc.width - totalW) * 0.5f, 44.f, 1236.f - totalW);
+                    const float maxRightX = p.showPersistentSlot ? 1014.f : 1236.f;
+                    const float tx = std::clamp(rc.x + (rc.width - totalW) * 0.5f, 44.f,
+                                                std::max(44.f, maxRightX - totalW));
                     const float ty = rc.y - 46.f;
                     if (showCardIcon) {
                         drawGamecardMiniIcon(r, tx, ty + 4.f, 20.f, accent);
@@ -590,6 +597,25 @@ void QLaunchHomeBackdrop::draw(nxui::Renderer& r,
     drawGameRow(r, tiles, artCache, titleFont, subFont, params);
     drawActionBar(r, subFont, badgeFont, params);
     drawBottomBar(r, subFont, badgeFont, params);
+
+    // Persistent top-right virtual gamecard slot + 180°-rotated half-inserted cartridge
+    // (strictly hidden when no cartridge is mounted, matching the clean official HOME Menu)
+    if (params.showPersistentSlot && params.mountedCartArtId != 0) {
+        slot_render::drawSlotBack(r, slot_render::kSlotX, slot_render::kSlotY, 1.f, params.darkMode);
+        slot_render::drawCartridgeQuad(r, artCache, params.mountedCartArtId,
+                                       slot_render::kSlotX, slot_render::kSlotHalfInsertedY,
+                                       -180.f, slot_render::kSlotCartScale,
+                                       1.f, 0.f,
+                                       /*useTopClip=*/true, slot_render::kSlotY,
+                                       params.nowSec);
+        slot_render::drawSlotFrontLip(r, slot_render::kSlotX, slot_render::kSlotY,
+                                      1.f, 0.f, 0.f, 0.f, false, params.darkMode, params.nowSec);
+        if (params.insertedBubbleAlpha > 0.005f && params.overlayAnim < 0.08f) {
+            slot_render::drawInsertedBubble(r, subFont, params.mountedCartName,
+                                            slot_render::kSlotX, slot_render::kSlotY,
+                                            params.insertedBubbleAlpha, params.darkMode);
+        }
+    }
 }
 
 } // namespace qlaunchmod

@@ -154,6 +154,11 @@ private:
     const cards::Game* findMountedCartridge() const;
     int findMountedCartridgeIndex() const;
     int findRunningIndexIn(const std::vector<cards::Game>& list) const;
+    void computeEjectCarouselLanding(const cards::Game& mountedCart,
+                                     int& outInsertIdx,
+                                     float& outReturnD,
+                                     bool& outShiftLeft) const;
+    float insertedBubbleAlpha() const;
     bool isBusy() const { return m_opState != OpState::Idle || m_mountAnim.active(); }
     bool hasMountedCartridge() const;
     void clearTransientInputState();
@@ -277,9 +282,12 @@ private:
     float m_actionCooldown = 0.f;
     float m_hotplugTimer = 0.f;
 
-    // Operation state machine & 4-stage cartridge mount/insertion choreography
+    // Operation state machine & top-right virtual slot eject/swap/insert choreography
+    static constexpr float kInsertedBubbleDur = 3.6f;
     OpState m_opState = OpState::Idle;
     MountAnimState m_mountAnim{};
+    std::string m_mountTargetName;
+    float m_insertedBubbleTimer = 0.f;
     cards::XciMountResult m_mountResult{};
     std::string m_ejectResultStatus;
     std::string m_pendingMountPath;

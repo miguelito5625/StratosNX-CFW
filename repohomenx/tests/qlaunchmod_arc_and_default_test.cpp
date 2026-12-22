@@ -73,91 +73,148 @@ int main() {
     assert(pL2Closed.x < pL2Open.x && pL2Closed.y < pL2Open.y); // slides in from upper-left corner
     assert(pR2Closed.x > pR2Open.x && pR2Closed.y < pR2Open.y); // slides out toward upper-right corner
 
-    // 6. InsertOnly choreography (NO previous cartridge mounted -> skips eject, inserts at top-right)
+    // 6. Case A: InsertOnly choreography (NO previous cartridge mounted -> slot hidden initially,
+    //    fades in during OverlayExit, selected cart rotates 0 -> -180 deg, seats halfway at kSlotHalfInsertedY)
     {
         qlaunchmod::MountAnimState st{};
         qlaunchmod::mount_anim::startMount(st, 2, 0x12345678ULL, /*hasPrevMounted=*/false, 0);
         assert(st.active());
         assert(st.mode == qlaunchmod::MountAnimMode::InsertOnly);
         assert(st.phase == qlaunchmod::MountAnimPhase::ConfirmPulse);
+        assert(qlaunchmod::mount_anim::evaluate(st).slotVis < 0.01f); // Slot hidden when empty
 
         st.opResultReady = true;
         st.opSucceeded = true;
 
-        bool sawEject = false, sawMove = false, sawSlide = false, sawImpact = false, sawDone = false;
-        for (int i = 0; i < 65; ++i) {
+        bool sawEject = false, sawOverlayExit = false, sawMove = false, sawSlide = false, sawImpact = false, sawDone = false;
+        bool sawRotationMid = false, sawHalfSeatedClipped = false;
+        for (int i = 0; i < 90; ++i) {
             const auto ev = qlaunchmod::mount_anim::step(st, 0.03f);
             if (ev.enteredEjectSlide) sawEject = true;
+            if (ev.enteredOverlayExit) sawOverlayExit = true;
             if (ev.enteredInsertMove) sawMove = true;
             if (ev.enteredInsertSlide) sawSlide = true;
             if (ev.enteredInsertImpact) sawImpact = true;
             if (ev.finishedSuccess) { sawDone = true; break; }
+            const auto f = qlaunchmod::mount_anim::evaluate(st);
+            if (st.phase == qlaunchmod::MountAnimPhase::InsertMoveToSlot && st.phaseTime > 0.15f && st.phaseTime < 0.30f) {
+                if (f.cartRotZ < -30.f && f.cartRotZ > -160.f) sawRotationMid = true;
+            }
             if (st.phase == qlaunchmod::MountAnimPhase::InsertSlide && st.phaseTime > 0.12f) {
-                const auto fs = qlaunchmod::mount_anim::evaluate(st);
-                assert(fs.useTopClip && fs.clipTopY > 0.f);
-                assert(std::abs(fs.cartX - qlaunchmod::mount_anim::kSlotX) < 0.01f);
-                assert(fs.cartX > 900.f); // Top-right physical slot region
-                assert(fs.cartY < qlaunchmod::mount_anim::kSlotAlignY);
+                assert(f.useTopClip && std::abs(f.clipTopY - qlaunchmod::mount_anim::kSlotClipY) < 0.01f);
+                assert(std::abs(f.cartX - qlaunchmod::mount_anim::kSlotX) < 0.01f);
+                assert(std::abs(f.cartRotZ - (-180.f)) < 0.01f); // Strictly vertical, bottom pointing up
+                assert(f.cartY >= qlaunchmod::mount_anim::kSlotHalfInsertedY - 0.5f &&
+                       f.cartY < qlaunchmod::mount_anim::kSlotEmergedY);
+                sawHalfSeatedClipped = true;
+            }
+            if (st.phase == qlaunchmod::MountAnimPhase::InsertImpact) {
+                // Remains persistently visible and half-inserted with zero pop handoff
+                assert(f.drawSelectedCart && f.useTopClip && f.slotVis > 0.99f);
+                assert(std::abs(f.cartRotZ - (-180.f)) < 0.01f);
+                assert(std::abs(f.cartY - qlaunchmod::mount_anim::kSlotHalfInsertedY) <= 3.0f);
             }
         }
-        assert(!sawEject && sawMove && sawSlide && sawImpact && sawDone);
+        assert(!sawEject && sawOverlayExit && sawMove && sawRotationMid && sawSlide && sawHalfSeatedClipped && sawImpact && sawDone);
         assert(!st.active());
     }
 
-    // 7. SwapEjectInsert choreography (previous cartridge mounted -> ejects at top-right FIRST, then inserts new)
+    // 7. Case B: SwapEjectInsert choreography (mounted cart slides down, rotates -180 -> arc tangent into open gap,
+    //    then exits with overlay while new cart rotates 0 -> -180 & seats halfway in top-right slot)
     {
         qlaunchmod::MountAnimState st{};
-        qlaunchmod::mount_anim::startMount(st, 1, 0x2222ULL, /*hasPrevMounted=*/true, 0x1111ULL);
+        qlaunchmod::mount_anim::startMount(st, 1, 0x2222ULL, /*hasPrevMounted=*/true, 0x1111ULL,
+                                           /*ejectInsertIdx=*/0, /*ejectReturnD=*/-1.f, /*ejectShiftLeft=*/true);
         assert(st.mode == qlaunchmod::MountAnimMode::SwapEjectInsert);
         assert(st.ejectGameId == 0x1111ULL);
+        assert(qlaunchmod::mount_anim::evaluate(st).slotVis > 0.99f);
 
         st.opResultReady = true;
         st.opSucceeded = true;
 
-        bool sawEject = false, sawMoveAfterEject = false, sawSlide = false, sawImpact = false, sawDone = false;
-        for (int i = 0; i < 90; ++i) {
+        bool sawEjectSlide = false, sawEjectReturn = false, sawOverlayAfterReturn = false;
+        bool sawMoveAfterOverlay = false, sawSlide = false, sawImpact = false, sawDone = false;
+        bool sawGapOpening = false;
+        for (int i = 0; i < 130; ++i) {
             const auto ev = qlaunchmod::mount_anim::step(st, 0.03f);
-            if (ev.enteredEjectSlide) sawEject = true;
-            if (ev.enteredInsertMove && sawEject) sawMoveAfterEject = true;
+            if (ev.enteredEjectSlide) sawEjectSlide = true;
+            if (ev.enteredEjectReturn && sawEjectSlide) sawEjectReturn = true;
+            if (ev.enteredOverlayExit && sawEjectReturn) sawOverlayAfterReturn = true;
+            if (ev.enteredInsertMove && sawOverlayAfterReturn) sawMoveAfterOverlay = true;
             if (ev.enteredInsertSlide) sawSlide = true;
             if (ev.enteredInsertImpact) sawImpact = true;
             if (ev.finishedSuccess) { sawDone = true; break; }
-            if (st.phase == qlaunchmod::MountAnimPhase::EjectSlide && st.phaseTime > 0.12f) {
-                const auto fe = qlaunchmod::mount_anim::evaluate(st);
-                assert(fe.drawEjectCart && fe.ejectUseTopClip && fe.ejectX >= qlaunchmod::mount_anim::kSlotX);
-                assert(fe.drawSelectedCart); // New cart poised safely while old ejects
+            const auto f = qlaunchmod::mount_anim::evaluate(st);
+            if (st.phase == qlaunchmod::MountAnimPhase::EjectSlideOut && st.phaseTime > 0.10f) {
+                assert(f.drawEjectCart && f.ejectUseTopClip && std::abs(f.ejectRotZ - (-180.f)) < 0.01f);
+                assert(f.ejectY > qlaunchmod::mount_anim::kSlotHalfInsertedY);
+                assert(f.drawSelectedCart);
+            }
+            if (st.phase == qlaunchmod::MountAnimPhase::EjectReturnToArc && st.phaseTime > 0.15f) {
+                assert(f.drawEjectCart && !f.ejectUseTopClip);
+                assert(f.ejectRotZ > -175.f); // Rotating back from -180° toward normal arc pose
+                assert(f.slotVis > 0.99f);    // Slot stays visible during swap
+                if (f.carouselGapOpen > 0.2f) sawGapOpening = true;
             }
         }
-        assert(sawEject && sawMoveAfterEject && sawSlide && sawImpact && sawDone);
+        assert(sawEjectSlide && sawEjectReturn && sawGapOpening && sawOverlayAfterReturn &&
+               sawMoveAfterOverlay && sawSlide && sawImpact && sawDone);
         assert(!st.active());
     }
 
-    // 8. EjectOnly choreography (manual unmount from top-right slot)
+    // 8. Case C: EjectToOverlay (Y pressed with overlay open -> slides out of slot, slot fades out to 0,
+    //    cart rotates back to 0 deg and lands in overlay carousel while keeping overlay open!)
     {
         qlaunchmod::MountAnimState st{};
-        qlaunchmod::mount_anim::startEject(st, 0x3333ULL, /*overlayWasOpen=*/false);
-        assert(st.mode == qlaunchmod::MountAnimMode::EjectOnly);
-        assert(st.phase == qlaunchmod::MountAnimPhase::EjectSlide);
+        qlaunchmod::mount_anim::startEjectToOverlay(st, 0x3333ULL, /*ejectInsertIdx=*/0, /*ejectReturnD=*/0.f, false);
+        assert(st.mode == qlaunchmod::MountAnimMode::EjectToOverlay);
+        assert(st.isEjectOnly() && st.keepsOverlayOpen());
+        assert(st.phase == qlaunchmod::MountAnimPhase::EjectSlideOut);
 
         st.opResultReady = true;
         st.opSucceeded = true;
-        bool sawImpact = false, sawDone = false;
-        for (int i = 0; i < 40; ++i) {
+        bool sawReturn = false, sawSlotFadeOut = false, sawDone = false;
+        for (int i = 0; i < 60; ++i) {
             const auto ev = qlaunchmod::mount_anim::step(st, 0.03f);
-            if (ev.enteredEjectImpact) sawImpact = true;
+            if (ev.enteredEjectReturn) sawReturn = true;
             if (ev.finishedSuccess) { sawDone = true; break; }
+            const auto f = qlaunchmod::mount_anim::evaluate(st);
+            if (st.phase == qlaunchmod::MountAnimPhase::EjectReturnToArc && st.phaseTime > 0.30f) {
+                assert(f.renderOverlayLayer && f.overlayChromeAlpha > 0.99f);
+                assert(f.slotVis < 0.05f); // Slot faded out because no cartridge remains mounted
+                assert(std::abs(f.ejectRotZ) < 25.f); // Back to upright 0° at center
+                sawSlotFadeOut = true;
+            }
         }
-        assert(sawImpact && sawDone && !st.active());
+        assert(sawReturn && sawSlotFadeOut && sawDone && !st.active());
     }
 
-    // 9. Async-wait path (slow USB mount finishes AFTER top-right slide completes)
+    // 8b. Case D: EjectFromHome (manual eject when overlay is closed -> slides out & fades slot)
+    {
+        qlaunchmod::MountAnimState st{};
+        qlaunchmod::mount_anim::startEjectFromHome(st, 0x4444ULL);
+        assert(st.mode == qlaunchmod::MountAnimMode::EjectFromHome);
+        assert(st.isEjectOnly() && !st.keepsOverlayOpen());
+        st.opResultReady = true;
+        st.opSucceeded = true;
+        bool sawDone = false;
+        for (int i = 0; i < 40; ++i) {
+            const auto ev = qlaunchmod::mount_anim::step(st, 0.03f);
+            if (ev.finishedSuccess) { sawDone = true; break; }
+        }
+        assert(sawDone && !st.active());
+    }
+
+    // 9. Async-wait path (slow USB mount finishes AFTER top-right slide completes -> holds cleanly half-inserted)
     {
         qlaunchmod::MountAnimState st{};
         qlaunchmod::mount_anim::startMount(st, 0, 0xCAFEULL, false, 0);
-        for (int i = 0; i < 50; ++i) qlaunchmod::mount_anim::step(st, 0.03f);
+        for (int i = 0; i < 60; ++i) qlaunchmod::mount_anim::step(st, 0.03f);
         assert(st.phase == qlaunchmod::MountAnimPhase::InsertWaitMount);
         auto fw = qlaunchmod::mount_anim::evaluate(st);
-        assert(fw.waitingOp && !fw.drawSelectedCart && fw.slotVis > 0.99f);
+        assert(fw.waitingOp && fw.drawSelectedCart && fw.useTopClip && fw.slotVis > 0.99f);
+        assert(std::abs(fw.cartY - qlaunchmod::mount_anim::kSlotHalfInsertedY) < 0.01f);
+        assert(std::abs(fw.cartRotZ - (-180.f)) < 0.01f);
 
         st.opResultReady = true;
         st.opSucceeded = true;

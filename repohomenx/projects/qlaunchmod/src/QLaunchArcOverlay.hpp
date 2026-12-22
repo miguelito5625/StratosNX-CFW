@@ -53,8 +53,12 @@ public:
         const MountAnimFrame* mountAnim = nullptr;
         int mountTargetIndex = -1;
         std::uint64_t mountTargetId = 0;
+        std::string mountTargetName;
         std::uint64_t ejectTargetId = 0;
+        int ejectInsertIdx = 0;
+        bool ejectShiftLeft = false;
         bool hasMountedCartridge = false;
+        float insertedBubbleAlpha = 0.f;
     };
 
     void draw(nxui::Renderer& r,
@@ -79,13 +83,7 @@ private:
     void drawTitlePill(nxui::Renderer& r, const cards::Game* focused,
                        nxui::Font* subFont, const DrawParams& params, float uiT) const;
     void drawBottomGuidePill(nxui::Renderer& r, nxui::Font* subFont,
-                             nxui::Font* badgeFont, float uiT) const;
-    void drawTopCartridgeSlotBack(nxui::Renderer& r, const MountAnimFrame& mf, bool darkMode) const;
-    void drawTopCartridgeSlotFront(nxui::Renderer& r, const MountAnimFrame& mf, float nowSec) const;
-    void drawEjectingCartridge(nxui::Renderer& r, xciflow::CartridgeArtCache& artCache,
-                               std::uint64_t ejectId, const MountAnimFrame& mf, float nowSec) const;
-    void drawSelectedInsertCartridge(nxui::Renderer& r, xciflow::CartridgeArtCache& artCache,
-                                     std::uint64_t targetId, const MountAnimFrame& mf, float nowSec) const;
+                             nxui::Font* badgeFont, bool showEjectHint, float uiT) const;
     void drawTileArrivalFeedback(nxui::Renderer& r, float flash) const;
 };
 

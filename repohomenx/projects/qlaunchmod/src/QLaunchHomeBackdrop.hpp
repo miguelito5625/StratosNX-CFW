@@ -52,6 +52,10 @@ public:
         bool showBaseControlHints = true;
         bool suppressBaseFocus = false;
         bool focusedTileIsRunning = false;
+        bool showPersistentSlot = false;
+        std::uint64_t mountedCartArtId = 0;
+        std::string mountedCartName;
+        float insertedBubbleAlpha = 0.f;
     };
 
     void initResources(nxui::GpuDevice& gpu, nxui::Renderer& ren);
@@ -69,6 +73,7 @@ public:
     static bool hitTestProfile(float tx, float ty);
     static int hitTestActionCircle(float tx, float ty);
     static int hitTestGameTile(float tx, float ty, int tileCount, float tileScroll);
+    static bool hitTestSlotCartridge(float tx, float ty);
     static const char* actionLabel(int idx);
 
 private:
