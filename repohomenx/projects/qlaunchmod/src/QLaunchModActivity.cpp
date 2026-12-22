@@ -82,6 +82,113 @@ std::string toLowerAscii(const std::string& s) {
     return out;
 }
 
+std::string trimLowerAscii(const std::string& s) {
+    std::size_t a = 0;
+    while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    std::size_t b = s.size();
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return toLowerAscii(s.substr(a, b - a));
+}
+
+bool isValidEncodedImage(const std::uint8_t* data, std::size_t size) {
+    if (!data || size <= 64) return false;
+    const bool isJpeg = (data[0] == 0xFF && data[1] == 0xD8);
+    const bool isPng  = (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G');
+    return isJpeg || isPng;
+}
+
+// Synchronizes cached icons (control_cache/<TitleID>.jpg) for installed Homebrew NSP forwarders:
+// 1) If a matching .nro exists on microSD with a valid embedded ASET icon (e.g. an updated port
+//    like Conker: Live & Reloaded whose .nro icon was updated after the forwarder was installed),
+//    keeps control_cache synced to the live .nro icon so qLaunch Mod matches hbmenu.
+// 2) Otherwise (when a forwarder NSP itself was reinstalled under the same Title ID / version 0
+//    with a newer icon), refreshes control_cache from HOS nsGetApplicationControlData().
+std::vector<std::uint64_t> syncHomebrewForwarderIcons(const std::vector<cards::Game>& installed,
+                                                      const std::vector<cards::Game>& nros,
+                                                      bool refreshFromNs) {
+    std::vector<std::uint64_t> refreshed;
+
+    std::unordered_map<std::string, const cards::Game*> nroByNameAuthor;
+    std::unordered_map<std::string, const cards::Game*> nroByUniqueName;
+    nroByNameAuthor.reserve(nros.size());
+    nroByUniqueName.reserve(nros.size());
+
+    for (const auto& hb : nros) {
+        if (hb.path.empty()) continue;
+        const std::string n = trimLowerAscii(hb.name);
+        if (n.empty()) continue;
+        const std::string a = trimLowerAscii(hb.author);
+        if (!a.empty()) {
+            nroByNameAuthor.emplace(n + "\n" + a, &hb);
+        }
+        auto it = nroByUniqueName.find(n);
+        if (it == nroByUniqueName.end()) {
+            nroByUniqueName.emplace(n, &hb);
+        } else {
+            it->second = nullptr; // ambiguous name
+        }
+    }
+
+#ifdef __SWITCH__
+    std::unique_ptr<NsApplicationControlData> control;
+#endif
+
+    for (const auto& g : installed) {
+        if (!g.homebrew || g.id == 0 || !g.path.empty() || g.isXci()) continue;
+
+        const std::string n = trimLowerAscii(g.name);
+        const std::string a = trimLowerAscii(g.author);
+        const cards::Game* matchedNro = nullptr;
+        if (!n.empty() && !a.empty()) {
+            auto it = nroByNameAuthor.find(n + "\n" + a);
+            if (it != nroByNameAuthor.end()) matchedNro = it->second;
+        }
+        if (!matchedNro && !n.empty()) {
+            auto it = nroByUniqueName.find(n);
+            if (it != nroByUniqueName.end() && it->second != nullptr) matchedNro = it->second;
+        }
+
+        if (matchedNro) {
+            const std::vector<std::uint8_t> nroIcon = cards::gameIcon(*matchedNro);
+            if (isValidEncodedImage(nroIcon.data(), nroIcon.size())) {
+                const std::vector<std::uint8_t> curIcon = switchu::control_cache::readIcon(g.id);
+                if (curIcon != nroIcon) {
+                    if (switchu::control_cache::writeIcon(g.id, nroIcon.data(), nroIcon.size())) {
+                        refreshed.push_back(g.id);
+                    }
+                }
+                continue;
+            }
+        }
+
+#ifdef __SWITCH__
+        if (refreshFromNs) {
+            if (!control) control = std::make_unique<NsApplicationControlData>();
+            u64 size = 0;
+            if (control &&
+                R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, g.id,
+                                                        control.get(), sizeof(NsApplicationControlData), &size)) &&
+                size > sizeof(NacpStruct)) {
+                const std::size_t iconSize = static_cast<std::size_t>(size - sizeof(NacpStruct));
+                if (isValidEncodedImage(control->icon, iconSize)) {
+                    const std::vector<std::uint8_t> curIcon = switchu::control_cache::readIcon(g.id);
+                    if (curIcon.size() != iconSize ||
+                        std::memcmp(curIcon.data(), control->icon, iconSize) != 0) {
+                        if (switchu::control_cache::writeFromControlData(g.id, *control, size)) {
+                            refreshed.push_back(g.id);
+                        }
+                    }
+                }
+            }
+        }
+#else
+        (void)refreshFromNs;
+#endif
+    }
+
+    return refreshed;
+}
+
 void enrichInstalledAndNroMetadata(std::vector<cards::Game>& installed, std::vector<cards::Game>& nros) {
     if (!installed.empty()) {
         std::vector<VgcV2VersionQuery> queries(installed.size());
@@ -196,7 +303,7 @@ bool QLaunchModActivity::onCreate() {
         m_rawInstalledGames = std::move(cachedGames);
         m_lists[2] = xciflow::filterAppletNroApps(cachedHb);
         rebuildFilteredInstalled();
-        if (!m_atBoot && !m_rawInstalledGames.empty()) {
+        if (!m_atBoot && !m_fromApplet && !m_rawInstalledGames.empty()) {
             m_skipAutoInstalledRefresh = true;
         }
     } else {
@@ -509,14 +616,15 @@ void QLaunchModActivity::startXciScan(bool forceRefresh) {
     });
 }
 
-void QLaunchModActivity::startInstalledRefresh() {
+void QLaunchModActivity::startInstalledRefresh(bool refreshFromNs) {
     if (m_listsJob.valid()) return;
-    m_listsJob = std::async(std::launch::async, []() {
+    m_listsJob = std::async(std::launch::async, [refreshFromNs]() {
         pinWorkerCore();
         LoadedLists out;
         out.rawGames = cards::listGames();
         out.nroApps = xciflow::filterAppletNroApps(cards::listHomebrew());
         cards::saveLists(out.rawGames, out.nroApps);
+        out.refreshedIconIds = syncHomebrewForwarderIcons(out.rawGames, out.nroApps, refreshFromNs);
         enrichInstalledAndNroMetadata(out.rawGames, out.nroApps);
         return out;
     });
@@ -2732,6 +2840,14 @@ void QLaunchModActivity::onUpdate(float dt) {
         }
         rebuildFilteredInstalled();
         prefetchArt();
+        for (const std::uint64_t refreshedTid : loaded.refreshedIconIds) {
+            for (const auto& g : m_lists[1]) {
+                if (g.id == refreshedTid) {
+                    m_artCache.requeueItem(g, xciflow::ArtStyle::SquareIcon);
+                    break;
+                }
+            }
+        }
         app().requestRedraw();
     }
 

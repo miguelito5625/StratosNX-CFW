@@ -81,6 +81,7 @@ private:
     struct LoadedLists {
         std::vector<cards::Game> rawGames;
         std::vector<cards::Game> nroApps;
+        std::vector<std::uint64_t> refreshedIconIds;
     };
 
     struct NextendoBatchResult {
@@ -134,7 +135,7 @@ private:
     // Lists, prefetching, telemetry
     void startInitialScans();
     void startXciScan(bool forceRefresh);
-    void startInstalledRefresh();
+    void startInstalledRefresh(bool refreshFromNs = true);
     void startStorageRefresh();
     void applyCartridgeListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
     void rebuildOverlayCartridgeList(bool preserveFocus);
