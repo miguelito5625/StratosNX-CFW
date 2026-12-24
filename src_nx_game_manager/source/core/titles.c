@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <jpeglib.h>
+#include <zlib.h>
 
 #define MAX_META_KEYS_PER_SCAN 1024
 #define MAX_CONTENT_INFOS_STEP 64
@@ -542,6 +543,97 @@ static void format_display_version(const char *raw, u32 cnmt_ver, char *out, siz
     }
 }
 
+/* Supports both classic uncompressed NACP (16 languages) and HOS 20.0.0+ raw DEFLATE compressed
+ * titles block (offset 0x3403 == 1, uint16 comp_len at 0x0000 + deflate stream at 0x0002). */
+static void extract_nacp_title_author(NacpStruct *nacp,
+                                      char *out_name, size_t out_name_sz,
+                                      char *out_author, size_t out_author_sz) {
+    if (!nacp || !out_name || out_name_sz == 0) return;
+    out_name[0] = '\0';
+    if (out_author && out_author_sz > 0) out_author[0] = '\0';
+
+    const u8 *raw = (const u8 *)nacp;
+    u8 titles_data_format = raw[0x3403];
+
+    if (titles_data_format == 1) {
+        u16 comp_len = (u16)raw[0] | ((u16)raw[1] << 8);
+        if (comp_len > 0 && comp_len <= (0x3000u - 2u)) {
+            NacpLanguageEntry *entries = (NacpLanguageEntry *)calloc(32, sizeof(NacpLanguageEntry));
+            if (entries) {
+                z_stream zs;
+                memset(&zs, 0, sizeof(zs));
+                zs.next_in   = (Bytef *)(raw + 2);
+                zs.avail_in  = (uInt)comp_len;
+                zs.next_out  = (Bytef *)entries;
+                zs.avail_out = (uInt)(32 * sizeof(NacpLanguageEntry));
+
+                bool decomp_ok = false;
+                if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+                    int irc = inflate(&zs, Z_FINISH);
+                    if ((irc == Z_STREAM_END || irc == Z_OK) && zs.total_out >= sizeof(NacpLanguageEntry)) {
+                        decomp_ok = true;
+                    }
+                    inflateEnd(&zs);
+                }
+
+                if (decomp_ok) {
+                    size_t entry_cnt = zs.total_out / sizeof(NacpLanguageEntry);
+                    if (entry_cnt > 32) entry_cnt = 32;
+                    size_t copy_cnt = (entry_cnt < 16) ? entry_cnt : 16;
+                    memset(nacp->lang, 0, sizeof(nacp->lang));
+                    memcpy(nacp->lang, entries, copy_cnt * sizeof(NacpLanguageEntry));
+
+                    const NacpLanguageEntry *chosen = NULL;
+                    NacpLanguageEntry *sys_lang = NULL;
+                    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &sys_lang)) && sys_lang && sys_lang->name[0]) {
+                        chosen = sys_lang;
+                    } else {
+                        static const size_t pref[] = {
+                            5, 6, 0, 1, 3, 4, 7, 8, 9, 10, 15, 2, 11, 12, 13, 14, 16, 17
+                        };
+                        for (size_t i = 0; i < sizeof(pref) / sizeof(pref[0]); i++) {
+                            if (pref[i] < entry_cnt && entries[pref[i]].name[0]) {
+                                chosen = &entries[pref[i]];
+                                break;
+                            }
+                        }
+                    }
+
+                    if (chosen) {
+                        snprintf(out_name, out_name_sz, "%.255s", chosen->name);
+                        if (out_author && out_author_sz > 0 && chosen->author[0]) {
+                            snprintf(out_author, out_author_sz, "%.127s", chosen->author);
+                        }
+                    }
+                }
+                free(entries);
+                if (out_name[0]) return;
+            }
+        }
+    }
+
+    NacpLanguageEntry *lang = NULL;
+    if (R_SUCCEEDED(nacpGetLanguageEntry(nacp, &lang)) && lang && lang->name[0]) {
+        snprintf(out_name, out_name_sz, "%.255s", lang->name);
+        if (out_author && out_author_sz > 0) {
+            snprintf(out_author, out_author_sz, "%.127s", lang->author);
+        }
+        return;
+    }
+
+    static const int pref_std[] = { 5, 6, 0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    for (size_t i = 0; i < sizeof(pref_std) / sizeof(pref_std[0]); i++) {
+        int li = pref_std[i];
+        if (nacp->lang[li].name[0]) {
+            snprintf(out_name, out_name_sz, "%.255s", nacp->lang[li].name);
+            if (out_author && out_author_sz > 0) {
+                snprintf(out_author, out_author_sz, "%.127s", nacp->lang[li].author);
+            }
+            return;
+        }
+    }
+}
+
 bool titles_scan_installed(GameCatalog *cat) {
     if (!cat) return false;
     titles_catalog_free(cat);
@@ -712,19 +804,7 @@ bool titles_scan_installed(GameCatalog *cat) {
         }
 
         if (got_ctrl) {
-            NacpLanguageEntry *lang = NULL;
-            if (R_SUCCEEDED(nacpGetLanguageEntry(&ctrl->nacp, &lang)) && lang && lang->name[0]) {
-                snprintf(g.name, sizeof(g.name), "%.255s", lang->name);
-                snprintf(g.publisher, sizeof(g.publisher), "%.127s", lang->author);
-            } else {
-                for (int li = 0; li < 16; li++) {
-                    if (ctrl->nacp.lang[li].name[0]) {
-                        snprintf(g.name, sizeof(g.name), "%.255s", ctrl->nacp.lang[li].name);
-                        snprintf(g.publisher, sizeof(g.publisher), "%.127s", ctrl->nacp.lang[li].author);
-                        break;
-                    }
-                }
-            }
+            extract_nacp_title_author(&ctrl->nacp, g.name, sizeof(g.name), g.publisher, sizeof(g.publisher));
             format_display_version(ctrl->nacp.display_version,
                                    g.has_update ? g.update_version : g.base_version,
                                    g.display_version, sizeof(g.display_version));

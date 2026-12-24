@@ -749,7 +749,7 @@ namespace ams::mitm::fs::vgc {
 
     namespace {
 
-        constexpr size_t MaxCachedTitleKeys = 8;
+        constexpr size_t MaxCachedTitleKeys = 128;
         struct CachedTitleKeyEntry {
             bool valid;
             u8   rights_id[0x10];
@@ -857,7 +857,9 @@ namespace ams::mitm::fs::vgc {
             }
 
             const u8 tk_gen_raw = (tik[0x285] != 0) ? tik[0x285] : nca_key_gen;
-            const u32 spl_gen = (tk_gen_raw > 0) ? static_cast<u32>(tk_gen_raw - 1) : 0u;
+            /* Exosphere PrepareEsCommonTitleKeyImpl ya resta 1 internamente (max(0, args.r[3] - 1));
+             * pasar siempre la key_generation cruda 1-based (0/1->mk00, 2->mk01, ..., 0x16->mk21). */
+            const u32 spl_gen = static_cast<u32>(tk_gen_raw);
             u8 sealed[0x10] = {};
             Result es_rc = ::splEsInitialize();
             if (R_SUCCEEDED(es_rc)) {
