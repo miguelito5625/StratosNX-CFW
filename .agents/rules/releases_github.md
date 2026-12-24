@@ -8,9 +8,9 @@
 
 > Mantener esta sección siempre actualizada.
 
-- **Versión actual del proyecto:** `2.12.0`
-- **Último release publicado en GitHub:** 2.12.0 (2026-12-22)
-- **Último commit incluido en el último release:** 93aff281e9c8aaccd74c6b125f01a8e59cd810e2 (93aff28)
+- **Versión actual del proyecto:** `2.13.0`
+- **Último release publicado en GitHub:** `2.13.0` (2026-12-24)
+- **Último commit incluido en el último release:** `10d3162cd2da83ebd000998941e272326bc29047` (`10d3162`)
 - **Repositorio destino:** `miguelito5625/StratosNX-CFW` (rama `master`)
 
 ### Historial de Releases
@@ -27,6 +27,9 @@
 | `2.8.0` | `v2.8.0` | `2026-12-20` | `a210520` | `StratosNX-CFW.rar` |
 | `2.9.0` | `v2.9.0` | `2026-12-20` | `029b5de` | `StratosNX-CFW.rar` |
 | `2.10.0` | `v2.10.0` | `2026-12-21` | `2773a3d` | `StratosNX-CFW.rar` |
+| `2.11.0` | `v2.11.0` | `2026-12-22` | `7f4da79` | `StratosNX-CFW.rar` |
+| `2.12.0` | `v2.12.0` | `2026-12-22` | `93aff28` | `StratosNX-CFW.rar` |
+| `2.13.0` | `v2.13.0` | `2026-12-24` | `10d3162` | `StratosNX-CFW.rar` |
 
 ---
 
@@ -86,7 +89,7 @@
        title StratosNX CFW Release v<VERSION>
        powershell.exe -NoExit -ExecutionPolicy Bypass -File "%TEMP%\stratosnx_release_tmp\publicar_release.ps1"
        ```
-       (y guardar `publicar_release.ps1` en UTF-8 con BOM para que PowerShell 5.1 interprete correctamente tildes y caracteres especiales).
+       (guardar `publicar_release.ps1` en UTF-8 con BOM para PowerShell 5.1 y usar `$ErrorActionPreference = 'Continue'` verificando `$LASTEXITCODE -ne 0` explícitamente en cada comando nativo `gh`/`curl`/`git`, ya que con `'Stop'` PowerShell 5.1 convierte cualquier salida a `stderr` —como `release not found`, la barra de `curl.exe` o `git push`— en un error terminante `NativeCommandError`).
      - Ejecutarlo desacoplado en la sesión interactiva del usuario (**Sesión 1**) mediante el Programador de Tareas de Windows (`schtasks`) y eliminar inmediatamente la tarea temporal:
        ```powershell
        $cmdPath  = Join-Path $env:TEMP 'stratosnx_release_tmp\lanzar_release.cmd'
