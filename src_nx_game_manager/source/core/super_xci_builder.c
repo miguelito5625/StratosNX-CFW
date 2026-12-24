@@ -95,7 +95,7 @@ typedef struct {
 typedef struct {
     bool is_split;
     char base_no_ext[512];
-    char part_paths[SXCI_MAX_SPLIT_PARTS][528];
+    char part_paths[SXCI_MAX_SPLIT_PARTS][544];
     u64  part_sizes[SXCI_MAX_SPLIT_PARTS];
     u32  part_count;
     u32  cur_part_idx;
@@ -117,13 +117,27 @@ static u8 pick_card_size_id(u64 total_size) {
     return 0xE2;
 }
 
-static void sxci_format_part_path(const char *base_no_ext, bool is_split, u32 idx, char *out, size_t out_sz) {
-    if (!is_split) snprintf(out, out_sz, "%s.xci", base_no_ext);
-    else           snprintf(out, out_sz, "%s.xc%u", base_no_ext, (unsigned)idx);
+static void sxci_format_part_path(const char *base_no_ext, bool is_split, u32 idx, bool is_temp,
+                                  char *out, size_t out_sz) {
+    const char *suf = is_temp ? ".tmp" : "";
+    if (!is_split) snprintf(out, out_sz, "%s.xci%s", base_no_ext, suf);
+    else           snprintf(out, out_sz, "%s.xc%u%s", base_no_ext, (unsigned)idx, suf);
+}
+
+static void sxci_remove_temp_outputs(const char *base_no_ext) {
+    if (!base_no_ext || !base_no_ext[0]) return;
+    char p[544];
+    snprintf(p, sizeof(p), "%s.xci.tmp", base_no_ext);
+    remove(p);
+    for (u32 i = 0; i < SXCI_MAX_SPLIT_PARTS; i++) {
+        snprintf(p, sizeof(p), "%s.xc%u.tmp", base_no_ext, (unsigned)i);
+        remove(p);
+    }
 }
 
 static void sxci_remove_existing_outputs(const char *base_no_ext) {
     char p[544];
+    sxci_remove_temp_outputs(base_no_ext);
     snprintf(p, sizeof(p), "%s.xci", base_no_ext);
     remove(p);
     for (u32 i = 0; i < SXCI_MAX_SPLIT_PARTS; i++) {
@@ -139,7 +153,7 @@ static bool sxci_writer_open_part(SxciSplitWriter *w, u32 part_idx, bool preallo
         fclose(w->fp);
         w->fp = NULL;
     }
-    sxci_format_part_path(w->base_no_ext, w->is_split, part_idx,
+    sxci_format_part_path(w->base_no_ext, w->is_split, part_idx, true,
                           w->part_paths[part_idx], sizeof(w->part_paths[part_idx]));
     w->fp = fopen(w->part_paths[part_idx], preallocated_single ? "r+b" : "wb");
     if (!w->fp) {
@@ -208,6 +222,28 @@ static void sxci_writer_delete_all(SxciSplitWriter *w) {
             }
         }
     }
+    sxci_remove_temp_outputs(w->base_no_ext);
+}
+
+static bool sxci_writer_finalize_rename(SxciSplitWriter *w) {
+    sxci_writer_close(w);
+    for (u32 i = 0; i < w->part_count; i++) {
+        char final_path[544];
+        sxci_format_part_path(w->base_no_ext, w->is_split, i, false, final_path, sizeof(final_path));
+        remove(final_path);
+        if (rename(w->part_paths[i], final_path) != 0) {
+            LOG_ERRNO("[SUPERXCI] rename temp -> final", errno);
+            for (u32 j = 0; j < i; j++) {
+                char rollback_p[544];
+                sxci_format_part_path(w->base_no_ext, w->is_split, j, false, rollback_p, sizeof(rollback_p));
+                remove(rollback_p);
+            }
+            sxci_writer_delete_all(w);
+            return false;
+        }
+        snprintf(w->part_paths[i], sizeof(w->part_paths[i]), "%s", final_path);
+    }
+    return true;
 }
 
 static bool sxci_read_at(const SxciSplitWriter *w, u64 abs_off, void *dst, size_t len) {
@@ -753,7 +789,7 @@ static bool build_single_super_xci(SuperXciBuilderJob *job,
                      (unsigned long long)total_xci_size);
         } else if (dest == STORAGE_DEST_SD) {
             char rel_xci[256];
-            snprintf(rel_xci, sizeof(rel_xci), "/games/%s.xci", clean_name);
+            snprintf(rel_xci, sizeof(rel_xci), "/games/%s.xci.tmp", clean_name);
             if (sxci_probe_sd_prealloc(mount_root, rel_xci, total_xci_size)) {
                 preallocated_single = true;
             } else {
@@ -1075,6 +1111,12 @@ static bool build_single_super_xci(SuperXciBuilderJob *job,
                 goto fail_cleanup;
             }
         }
+    }
+
+    /* Promote verified .tmp part(s) to their final .xci / .xcN filename(s) */
+    if (!sxci_writer_finalize_rename(&writer)) {
+        sxci_set_error(job, 3, "No se pudo renombrar el archivo temporal (.tmp) al Super XCI final.");
+        goto fail_cleanup;
     }
 
     tr->prev_games_bytes += total_xci_size;

@@ -86,11 +86,11 @@ typedef struct {
     u8          *blob;
 } SecureFileItem;
 
-/* ---- Split-aware sequential writer (supports single .xci or FAT32 .xc0/.xc1/...) ---- */
+/* ---- Split-aware sequential writer (writes to .xci.tmp / .xcN.tmp and renames atomically at end) ---- */
 typedef struct {
     bool is_split;
     char base_no_ext[512];
-    char part_paths[XCI_MAX_SPLIT_PARTS][528];
+    char part_paths[XCI_MAX_SPLIT_PARTS][544];
     u64  part_sizes[XCI_MAX_SPLIT_PARTS];
     u32  part_count;
     u32  cur_part_idx;
@@ -112,16 +112,30 @@ static u8 pick_card_size_id(u64 total_size) {
     return 0xE2;                                   /* 32 GB */
 }
 
-static void format_part_path(const char *base_no_ext, bool is_split, u32 part_idx, char *out, size_t out_sz) {
+static void format_part_path(const char *base_no_ext, bool is_split, u32 part_idx, bool is_temp,
+                             char *out, size_t out_sz) {
+    const char *suf = is_temp ? ".tmp" : "";
     if (!is_split) {
-        snprintf(out, out_sz, "%s.xci", base_no_ext);
+        snprintf(out, out_sz, "%s.xci%s", base_no_ext, suf);
     } else {
-        snprintf(out, out_sz, "%s.xc%u", base_no_ext, (unsigned)part_idx);
+        snprintf(out, out_sz, "%s.xc%u%s", base_no_ext, (unsigned)part_idx, suf);
+    }
+}
+
+static void remove_temp_outputs(const char *base_no_ext) {
+    if (!base_no_ext || !base_no_ext[0]) return;
+    char p[544];
+    snprintf(p, sizeof(p), "%s.xci.tmp", base_no_ext);
+    remove(p);
+    for (u32 i = 0; i < XCI_MAX_SPLIT_PARTS; i++) {
+        snprintf(p, sizeof(p), "%s.xc%u.tmp", base_no_ext, (unsigned)i);
+        remove(p);
     }
 }
 
 static void remove_existing_outputs(const char *base_no_ext) {
     char p[544];
+    remove_temp_outputs(base_no_ext);
     snprintf(p, sizeof(p), "%s.xci", base_no_ext);
     remove(p);
     for (u32 i = 0; i < XCI_MAX_SPLIT_PARTS; i++) {
@@ -137,7 +151,7 @@ static bool split_writer_open_part(XciSplitWriter *w, u32 part_idx, bool preallo
         fclose(w->fp);
         w->fp = NULL;
     }
-    format_part_path(w->base_no_ext, w->is_split, part_idx,
+    format_part_path(w->base_no_ext, w->is_split, part_idx, true,
                      w->part_paths[part_idx], sizeof(w->part_paths[part_idx]));
     w->fp = fopen(w->part_paths[part_idx], preallocated_single ? "r+b" : "wb");
     if (!w->fp) {
@@ -211,6 +225,30 @@ static void split_writer_delete_all(XciSplitWriter *w) {
             }
         }
     }
+    remove_temp_outputs(w->base_no_ext);
+}
+
+/* Atomically commits verified .tmp parts to their final .xci / .xcN names */
+static bool split_writer_finalize_rename(XciSplitWriter *w) {
+    split_writer_close(w);
+    for (u32 i = 0; i < w->part_count; i++) {
+        char final_path[544];
+        format_part_path(w->base_no_ext, w->is_split, i, false, final_path, sizeof(final_path));
+        remove(final_path);
+        if (rename(w->part_paths[i], final_path) != 0) {
+            LOG_ERRNO("[XCI] rename temp -> final", errno);
+            /* Roll back any parts already renamed plus remaining .tmp parts */
+            for (u32 j = 0; j < i; j++) {
+                char rollback_p[544];
+                format_part_path(w->base_no_ext, w->is_split, j, false, rollback_p, sizeof(rollback_p));
+                remove(rollback_p);
+            }
+            split_writer_delete_all(w);
+            return false;
+        }
+        snprintf(w->part_paths[i], sizeof(w->part_paths[i]), "%s", final_path);
+    }
+    return true;
 }
 
 /* Split-aware absolute reader for Step 4 post-write integrity verification */
@@ -624,6 +662,7 @@ static void xci_worker_thread(void *arg) {
     char base_no_ext[512];
     snprintf(base_no_ext, sizeof(base_no_ext), "%s/%s", games_dir, clean_name);
     remove_existing_outputs(base_no_ext);
+    snprintf(writer.base_no_ext, sizeof(writer.base_no_ext), "%s", base_no_ext);
 
     bool use_split = false;
     bool preallocated_single = false;
@@ -634,7 +673,7 @@ static void xci_worker_thread(void *arg) {
                      (unsigned long long)total_xci_size);
         } else if (dest == STORAGE_DEST_SD) {
             char rel_xci[256];
-            snprintf(rel_xci, sizeof(rel_xci), "/games/%s.xci", clean_name);
+            snprintf(rel_xci, sizeof(rel_xci), "/games/%s.xci.tmp", clean_name);
             if (probe_sd_single_file_prealloc(vol->mount_root, rel_xci, total_xci_size)) {
                 preallocated_single = true;
             } else {
@@ -1055,6 +1094,12 @@ static void xci_worker_thread(void *arg) {
                 goto cleanup;
             }
         }
+    }
+
+    /* Promote verified .tmp part(s) to their final .xci / .xcN filename(s) */
+    if (!split_writer_finalize_rename(&writer)) {
+        set_job_error(job, 3, "No se pudo renombrar el archivo temporal (.tmp) al archivo .xci final.");
+        goto cleanup;
     }
 
     u32 total_elapsed = (u32)((armGetSystemTick() - start_tick) / tick_freq);

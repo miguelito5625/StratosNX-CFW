@@ -389,6 +389,10 @@ int main(int argc, char **argv) {
     bool titles_ok = titles_init();
     storage_init();
 
+    /* Automatically clean any orphaned temp files left behind by an abrupt crash/shutdown */
+    u64 startup_freed = 0;
+    u32 startup_cleaned = storage_cleanup_orphaned_temps(true, true, &startup_freed);
+
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
@@ -441,6 +445,14 @@ int main(int argc, char **argv) {
     storage_get_snapshot(storage);
     file_browser_open_root(browser, storage);
 
+    if (startup_cleaned > 0) {
+        char sz_s[32], msg[160];
+        storage_format_size_1dp(startup_freed, sz_s, sizeof(sz_s));
+        snprintf(msg, sizeof(msg), "Limpieza automática: %u temp(s) eliminados (%s liberados)",
+                 (unsigned)startup_cleaned, sz_s);
+        ui_show_toast(ui, msg, true, 3600);
+    }
+
     if (titles_ok) {
         start_async_title_scan(scanner, ui);
     } else {
@@ -482,9 +494,24 @@ int main(int argc, char **argv) {
                     clamp_browser_selection(browser);
                 }
                 if (storage->usb.available && !prev_usb_avail) {
-                    char msg[128];
-                    snprintf(msg, sizeof(msg), "Unidad USB conectada (%s)", storage->usb.fs_type_str);
-                    ui_show_toast(ui, msg, true, 2600);
+                    u64 usb_freed = 0;
+                    u32 usb_cleaned = storage_cleanup_orphaned_temps(false, true, &usb_freed);
+                    if (usb_cleaned > 0) {
+                        storage_get_snapshot(storage);
+                        if (ui->screen == SCREEN_FILE_BROWSER) {
+                            file_browser_refresh(browser, storage);
+                            clamp_browser_selection(browser);
+                        }
+                        char sz_s[32], msg[160];
+                        storage_format_size_1dp(usb_freed, sz_s, sizeof(sz_s));
+                        snprintf(msg, sizeof(msg), "USB conectado (%s) • %u temp(s) limpiados (%s)",
+                                 storage->usb.fs_type_str, (unsigned)usb_cleaned, sz_s);
+                        ui_show_toast(ui, msg, true, 3200);
+                    } else {
+                        char msg[128];
+                        snprintf(msg, sizeof(msg), "Unidad USB conectada (%s)", storage->usb.fs_type_str);
+                        ui_show_toast(ui, msg, true, 2600);
+                    }
                 } else if (!storage->usb.available && prev_usb_avail) {
                     ui_show_toast(ui, "Unidad USB desconectada", false, 2400);
                 }
@@ -1016,6 +1043,9 @@ int main(int argc, char **argv) {
     file_browser_free(browser);
     titles_catalog_free(&scanner->staging);
     titles_catalog_free(catalog);
+
+    /* Defensive clean of any lingering probe NCA on normal exit */
+    remove("sdmc:/atmosphere/vgc_cache/_nxconv_probe.nca");
 
     ui_exit(ui);
     storage_exit();

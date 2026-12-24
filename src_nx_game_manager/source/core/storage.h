@@ -60,6 +60,12 @@ bool storage_ensure_games_dir(StorageDest dest, char *out_dir, size_t out_dir_sz
                               char *out_display_dir, size_t out_disp_sz,
                               bool *out_is_fat32, char *out_err, size_t out_err_sz);
 
+/* Removes orphaned temp files left behind by an abrupt crash/exit:
+ * - sdmc:/atmosphere/vgc_cache/_nxconv_probe.nca (when include_sd)
+ * - *.xci.tmp and *.xc<N>.tmp inside <SD>/games/ and/or <USB>/games/
+ * Returns the number of deleted files and writes reclaimed bytes to out_freed_bytes (if non-NULL). */
+u32 storage_cleanup_orphaned_temps(bool include_sd, bool include_usb, u64 *out_freed_bytes);
+
 /* Formatting helpers matching the UI design (GB/TB/MB). */
 void storage_format_size_1dp(u64 bytes, char *out, size_t out_sz);
 void storage_format_size_2dp(u64 bytes, char *out, size_t out_sz);

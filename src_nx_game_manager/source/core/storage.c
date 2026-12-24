@@ -2,13 +2,17 @@
 #include "logger.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <usbhsfs.h>
+
+#define NXCONV_PROBE_SD_PATH      "sdmc:/atmosphere/vgc_cache/_nxconv_probe.nca"
 
 /* Optional StratosNX native USB state file (prevents fighting fs.mitm over usb:hs on StratosNX CFW) */
 #define STRATOS_USB_STATE_PATH    "sdmc:/atmosphere/vgc_usb_state.bin"
@@ -802,4 +806,124 @@ void storage_sanitize_filename(const char *title, u64 title_id, char *out, size_
     if (pos == 0) {
         snprintf(out, out_sz, "%016llX", (unsigned long long)title_id);
     }
+}
+
+static bool is_orphaned_temp_xci_name(const char *name) {
+    if (!name || !name[0]) return false;
+    size_t len = strlen(name);
+    if (len > 8 && strcasecmp(name + len - 8, ".xci.tmp") == 0) {
+        return true;
+    }
+    /* Match *.xc<1..2 digits>.tmp (FAT32 split partial outputs) */
+    if (len > 8 && strcasecmp(name + len - 4, ".tmp") == 0) {
+        size_t base_end = len - 4;
+        /* Case 1: *.xcD.tmp (base_end >= 5, ".xc" at base_end - 4) */
+        if (base_end >= 5 &&
+            strncasecmp(name + base_end - 4, ".xc", 3) == 0 &&
+            isdigit((unsigned char)name[base_end - 1])) {
+            return true;
+        }
+        /* Case 2: *.xcDD.tmp (base_end >= 6, ".xc" at base_end - 5) */
+        if (base_end >= 6 &&
+            strncasecmp(name + base_end - 5, ".xc", 3) == 0 &&
+            isdigit((unsigned char)name[base_end - 2]) &&
+            isdigit((unsigned char)name[base_end - 1])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static u32 cleanup_games_dir_temps(const char *mount_root, u64 *io_freed_bytes) {
+    if (!mount_root || !mount_root[0]) return 0;
+    char dir_path[128];
+    snprintf(dir_path, sizeof(dir_path), "%s/games", mount_root);
+
+    DIR *dir = opendir(dir_path);
+    if (!dir) return 0;
+
+    u32 removed = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+            continue;
+        }
+        if (!is_orphaned_temp_xci_name(ent->d_name)) continue;
+
+        char full_path[640];
+        snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
+
+        struct stat st;
+        u64 fsize = 0;
+        if (stat(full_path, &st) == 0) {
+            if (!S_ISREG(st.st_mode)) continue;
+            if (st.st_size > 0) fsize = (u64)st.st_size;
+        }
+
+        if (remove(full_path) == 0) {
+            removed++;
+            if (io_freed_bytes) *io_freed_bytes += fsize;
+            char sz_str[32];
+            storage_format_size_2dp(fsize, sz_str, sizeof(sz_str));
+            LOG_INFO("[CLEANUP] Removed orphaned temp file: %s (%s freed)", full_path, sz_str);
+        } else {
+            LOG_ERRNO("[CLEANUP] Failed to remove orphaned temp file", errno);
+        }
+    }
+
+    closedir(dir);
+    return removed;
+}
+
+u32 storage_cleanup_orphaned_temps(bool include_sd, bool include_usb, u64 *out_freed_bytes) {
+    if (out_freed_bytes) *out_freed_bytes = 0;
+    if (!g_inited) return 0;
+
+    u32 total_removed = 0;
+    u64 total_freed   = 0;
+
+    if (include_sd) {
+        /* 1. Clean orphaned metadata probe NCA if left behind by an abrupt crash */
+        struct stat pst;
+        if (stat(NXCONV_PROBE_SD_PATH, &pst) == 0 && S_ISREG(pst.st_mode)) {
+            u64 psz = (pst.st_size > 0) ? (u64)pst.st_size : 0;
+            if (remove(NXCONV_PROBE_SD_PATH) == 0) {
+                total_removed++;
+                total_freed += psz;
+                LOG_INFO("[CLEANUP] Removed orphaned probe NCA: %s (%llu bytes)",
+                         NXCONV_PROBE_SD_PATH, (unsigned long long)psz);
+            }
+        }
+
+        /* 2. Clean orphaned *.xci.tmp / *.xcN.tmp inside MicroSD /games/ */
+        StorageSnapshot snap;
+        storage_get_snapshot(&snap);
+        if (snap.sd.available && !snap.sd.write_protected && snap.sd.mount_root[0]) {
+            total_removed += cleanup_games_dir_temps(snap.sd.mount_root, &total_freed);
+        }
+    }
+
+    if (include_usb) {
+        /* 3. Clean orphaned *.xci.tmp / *.xcN.tmp inside /games/ of all mounted writable USB volumes */
+        StorageVolumeInfo usb_vols[MAX_HSFS_DEVICES];
+        u32 ucnt = storage_get_usb_volumes(usb_vols, MAX_HSFS_DEVICES);
+        for (u32 i = 0; i < ucnt; i++) {
+            if (!usb_vols[i].available || usb_vols[i].write_protected || !usb_vols[i].mount_root[0]) {
+                continue;
+            }
+            total_removed += cleanup_games_dir_temps(usb_vols[i].mount_root, &total_freed);
+        }
+    }
+
+    if (total_removed > 0) {
+        storage_refresh();
+        char sz_str[32];
+        storage_format_size_2dp(total_freed, sz_str, sizeof(sz_str));
+        LOG_INFO("[CLEANUP] Orphan temp cleanup complete: %u file(s) removed, %s reclaimed",
+                 (unsigned)total_removed, sz_str);
+    }
+
+    if (out_freed_bytes) *out_freed_bytes = total_freed;
+    return total_removed;
 }
