@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #define SXCI_MAGIC_HEAD          0x44414548u /* "HEAD" */
@@ -1126,6 +1127,7 @@ static bool build_single_super_xci(SuperXciBuilderJob *job,
     if (job->snap.output_count < PKG_MAX_GROUPS) {
         SuperXciOutputItem *oi = &job->snap.outputs[job->snap.output_count++];
         snprintf(oi->game_name,    sizeof(oi->game_name),    "%s", g->game_name);
+        snprintf(oi->output_path,  sizeof(oi->output_path),  "%s", final_out_path);
         snprintf(oi->display_path, sizeof(oi->display_path), "%s", final_disp_path);
         oi->size_bytes       = total_xci_size;
         oi->is_split         = use_split;
@@ -1148,6 +1150,67 @@ fail_cleanup:
     free(sec_hfs0_hdr);
     free(plan);
     return false;
+}
+
+static bool path_matches_any_output(const SuperXciJobSnapshot *snap, const char *path) {
+    if (!snap || !path || !path[0]) return false;
+    for (u32 i = 0; i < snap->output_count; i++) {
+        const SuperXciOutputItem *oi = &snap->outputs[i];
+        if (!oi->output_path[0]) continue;
+        if (strcasecmp(oi->output_path, path) == 0) return true;
+        if (oi->is_split && oi->split_part_count > 1) {
+            size_t olen = strlen(oi->output_path);
+            if (olen > 4) {
+                char part_p[544];
+                for (u32 p = 0; p < oi->split_part_count; p++) {
+                    snprintf(part_p, sizeof(part_p), "%.*s.xc%u",
+                             (int)(olen - 4), oi->output_path, (unsigned)p);
+                    if (strcasecmp(part_p, path) == 0) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static void collect_deletable_source_stats(const SuperXciAnalysis *an,
+                                           const SuperXciJobSnapshot *snap,
+                                           u32 *out_count,
+                                           u64 *out_bytes) {
+    if (out_count) *out_count = 0;
+    if (out_bytes) *out_bytes = 0;
+    if (!an || !snap) return;
+
+    const char *seen[BROWSER_MAX_SELECTED];
+    u32 seen_cnt = 0;
+    u64 tot_bytes = 0;
+
+    for (u32 gi = 0; gi < an->group_count; gi++) {
+        const SuperXciGroup *g = &an->groups[gi];
+        if (!g->has_base || g->blocked_no_base || g->entry_count == 0) continue;
+
+        for (u32 si = 0; si < g->source_file_ref_count; si++) {
+            const SuperXciSourceFileRef *sf = &g->source_files[si];
+            if (!sf->full_path[0]) continue;
+            if (path_matches_any_output(snap, sf->full_path)) continue;
+
+            bool dup = false;
+            for (u32 k = 0; k < seen_cnt; k++) {
+                if (strcasecmp(seen[k], sf->full_path) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (seen_cnt < BROWSER_MAX_SELECTED) {
+                seen[seen_cnt++] = sf->full_path;
+                tot_bytes += sf->size_bytes;
+            }
+        }
+    }
+
+    if (out_count) *out_count = seen_cnt;
+    if (out_bytes) *out_bytes = tot_bytes;
 }
 
 static void super_xci_worker_thread(void *arg) {
@@ -1229,14 +1292,22 @@ static void super_xci_worker_thread(void *arg) {
     free(io_buf);
     nx_zstd_stream_free(zst);
 
-    u32 elapsed = (u32)((armGetSystemTick() - start_tick) / tick_freq);
-    LOG_INFO("[SUPERXCI] === Batch COMPLETED OK: %u Super XCI file(s) created in %us ===",
-             (unsigned)job->snap.output_count, (unsigned)elapsed);
+    storage_notify_xci_catalog_changed(dest);
 
+    u32 del_cnt = 0;
+    u64 del_bytes = 0;
     mutexLock(&job->lock);
+    collect_deletable_source_stats(&job->analysis_copy, &job->snap, &del_cnt, &del_bytes);
+    job->snap.deletable_source_count = del_cnt;
+    job->snap.deletable_source_bytes = del_bytes;
+    u32 elapsed = (u32)((armGetSystemTick() - start_tick) / tick_freq);
     job->snap.elapsed_seconds = elapsed;
     job->snap.state           = XCI_JOB_DONE;
     mutexUnlock(&job->lock);
+
+    LOG_INFO("[SUPERXCI] === Batch COMPLETED OK: %u Super XCI file(s) created in %us (deletable sources=%u, %llu B) ===",
+             (unsigned)job->snap.output_count, (unsigned)elapsed,
+             (unsigned)del_cnt, (unsigned long long)del_bytes);
 }
 
 void super_xci_builder_init(SuperXciBuilderJob *job) {
@@ -1324,4 +1395,88 @@ void super_xci_builder_join_if_finished(SuperXciBuilderJob *job) {
         threadClose(&job->thread);
         job->thread_active = false;
     }
+}
+
+bool super_xci_builder_delete_converted_sources(SuperXciBuilderJob *job,
+                                                u32 *out_deleted_count,
+                                                u32 *out_failed_count,
+                                                u64 *out_freed_bytes) {
+    if (out_deleted_count) *out_deleted_count = 0;
+    if (out_failed_count)  *out_failed_count  = 0;
+    if (out_freed_bytes)   *out_freed_bytes   = 0;
+    if (!job || !job->inited || job->thread_active) return false;
+
+    const char *seen[BROWSER_MAX_SELECTED];
+    u32 seen_cnt    = 0;
+    u32 deleted_cnt = 0;
+    u32 failed_cnt  = 0;
+    u64 freed_bytes = 0;
+    bool touched_sd  = false;
+    bool touched_usb = false;
+
+    LOG_INFO("[SUPERXCI] User confirmed deletion of converted source files...");
+
+    for (u32 gi = 0; gi < job->analysis_copy.group_count; gi++) {
+        const SuperXciGroup *g = &job->analysis_copy.groups[gi];
+        if (!g->has_base || g->blocked_no_base || g->entry_count == 0) continue;
+
+        for (u32 si = 0; si < g->source_file_ref_count; si++) {
+            const SuperXciSourceFileRef *sf = &g->source_files[si];
+            if (!sf->full_path[0]) continue;
+
+            if (path_matches_any_output(&job->snap, sf->full_path)) {
+                LOG_WARN("[SUPERXCI] Skipping deletion of source matching new output: %s", sf->full_path);
+                continue;
+            }
+
+            bool dup = false;
+            for (u32 k = 0; k < seen_cnt; k++) {
+                if (strcasecmp(seen[k], sf->full_path) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (seen_cnt < BROWSER_MAX_SELECTED) seen[seen_cnt++] = sf->full_path;
+
+            struct stat st;
+            u64 fsz = sf->size_bytes;
+            if (stat(sf->full_path, &st) == 0 && st.st_size > 0) {
+                fsz = (u64)st.st_size;
+            }
+
+            if (remove(sf->full_path) == 0) {
+                deleted_cnt++;
+                freed_bytes += fsz;
+                if (strncasecmp(sf->full_path, "sdmc:", 5) == 0 ||
+                    strncasecmp(sf->full_path, "sdraw:", 6) == 0) {
+                    touched_sd = true;
+                } else {
+                    touched_usb = true;
+                }
+                LOG_INFO("[SUPERXCI] Deleted source file: \"%s\" (%llu bytes)",
+                         sf->full_path, (unsigned long long)fsz);
+            } else {
+                failed_cnt++;
+                LOG_ERRNO("[SUPERXCI] Failed to delete source file", errno);
+                LOG_ERROR("[SUPERXCI]   Path: \"%s\"", sf->full_path);
+            }
+        }
+    }
+
+    if (touched_usb) storage_notify_xci_catalog_changed(STORAGE_DEST_USB);
+    if (touched_sd)  storage_notify_xci_catalog_changed(STORAGE_DEST_SD);
+
+    mutexLock(&job->lock);
+    job->snap.deletable_source_count = 0;
+    job->snap.deletable_source_bytes = 0;
+    mutexUnlock(&job->lock);
+
+    LOG_INFO("[SUPERXCI] Source cleanup summary: deleted=%u failed=%u freed=%llu B",
+             (unsigned)deleted_cnt, (unsigned)failed_cnt, (unsigned long long)freed_bytes);
+
+    if (out_deleted_count) *out_deleted_count = deleted_cnt;
+    if (out_failed_count)  *out_failed_count  = failed_cnt;
+    if (out_freed_bytes)   *out_freed_bytes   = freed_bytes;
+    return (deleted_cnt > 0);
 }

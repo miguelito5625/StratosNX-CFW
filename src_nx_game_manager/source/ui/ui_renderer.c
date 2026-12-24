@@ -3122,17 +3122,19 @@ static void render_modal_batch_progress(UiContext *ui, const SuperXciJobSnapshot
     }
 }
 
-/* ================= Modal: Batch Super XCI Completion Summary ================= */
+/* ================= Modal: Batch Super XCI Completion Summary + Optional Source Delete ================= */
 static void render_modal_batch_complete(UiContext *ui, const SuperXciJobSnapshot *job) {
     if (!job) return;
-    const int mw = 680, mh = 510;
+    const bool can_delete = (job->deletable_source_count > 0);
+    const int mw = 680;
+    const int mh = can_delete ? 616 : 510;
     const int mx = (UI_WIN_W - mw) / 2;
     const int my = (UI_WIN_H - mh) / 2;
 
-    char tag[128];
-    snprintf(tag, sizeof(tag), "%u %s creado(s) • Tiempo total: %02u:%02u",
+    char tag[160];
+    snprintf(tag, sizeof(tag), "%u %s creado(s) • Tiempo: %02u:%02u • Hash: OK (100%%)",
              (unsigned)job->output_count,
-             (job->output_count == 1) ? "archivo Super XCI" : "archivos Super XCI",
+             (job->output_count == 1) ? "Super XCI" : "Super XCI",
              (unsigned)(job->elapsed_seconds / 60u), (unsigned)(job->elapsed_seconds % 60u));
 
     render_modal_backdrop_and_shell(ui, mx, my, mw, mh,
@@ -3142,16 +3144,18 @@ static void render_modal_batch_complete(UiContext *ui, const SuperXciJobSnapshot
     {
         int tx = mx + 98;
         int pw = measure_text_w(ui, ui->font_meta, tag) + 22;
+        if (pw > mw - 122) pw = mw - 122;
         draw_rounded_fill(ui, tx, my + 55, pw, 26, 6, COL_EMERALD_PILL);
         draw_rounded_border(ui, tx, my + 55, pw, 26, 6, 1, COL_EMERALD);
-        draw_text(ui, ui->font_meta, tag, tx + 11, my + 59, COL_EMERALD_LT, 0);
+        draw_text(ui, ui->font_meta, tag, tx + 11, my + 59, COL_EMERALD_LT, pw - 16);
     }
 
-    int bx = mx + 28, by = my + 122, bw = mw - 56, bh = 286;
+    const int vis = can_delete ? 3 : 5;
+    int bx = mx + 28, by = my + 112, bw = mw - 56;
+    int bh = can_delete ? 170 : 286;
     draw_rounded_fill(ui, bx, by, bw, bh, 12, COL_MODAL_INSET);
     draw_rounded_border(ui, bx, by, bw, bh, 12, 1, COL_TRACK_BORDER);
 
-    const int vis = 5;
     int max_sc = ((int)job->output_count > vis) ? ((int)job->output_count - vis) : 0;
     int sc = ui->batch_comp_scroll;
     if (sc < 0) sc = 0;
@@ -3161,7 +3165,7 @@ static void render_modal_batch_complete(UiContext *ui, const SuperXciJobSnapshot
         int idx = sc + r;
         if (idx >= (int)job->output_count) break;
         const SuperXciOutputItem *oi = &job->outputs[idx];
-        int ry = by + 12 + r * 54;
+        int ry = by + 10 + r * 52;
         if (r > 0) draw_rect_fill(ui->renderer, bx + 14, ry - 4, bw - 28, 1, (SDL_Color){ 28, 40, 62, 255 });
 
         draw_tex_tinted(ui->renderer, ui->ico_file_sm, bx + 16, ry + 6, 16, 18, COL_EMERALD_LT);
@@ -3178,27 +3182,138 @@ static void render_modal_batch_complete(UiContext *ui, const SuperXciJobSnapshot
         } else {
             snprintf(p_info, sizeof(p_info), "%s • Hash OK (100%%)", oi->display_path);
         }
-        draw_text(ui, ui->font_meta, p_info, bx + 42, ry + 25, COL_MUTED, bw - 58);
+        draw_text(ui, ui->font_meta, p_info, bx + 42, ry + 24, COL_MUTED, bw - 58);
     }
 
-    if (job->skipped_no_base > 0) {
-        char sk[160];
-        snprintf(sk, sizeof(sk), "Nota: se omitieron %u grupo(s) bloqueados por falta de archivo Base.",
-                 (unsigned)job->skipped_no_base);
-        draw_text(ui, ui->font_meta, sk, mx + 28, my + 420, COL_AMBER_LT, mw - 56);
+    if (can_delete) {
+        int qy = by + bh + 12;
+        if (job->skipped_no_base > 0) {
+            char sk[160];
+            snprintf(sk, sizeof(sk), "Nota: se omitieron %u grupo(s) sin archivo Base (sus archivos no se borrarán).",
+                     (unsigned)job->skipped_no_base);
+            draw_text(ui, ui->font_meta, sk, mx + 28, qy, COL_AMBER_LT, mw - 56);
+            qy += 22;
+        }
+
+        draw_text(ui, ui->font_body_b,
+                  "¿Deseas eliminar los archivos origen seleccionados para liberar espacio?",
+                  mx + 28, qy, COL_TEXT, mw - 56);
+        qy += 24;
+
+        char qsub[192];
+        snprintf(qsub, sizeof(qsub),
+                 "Esto borrará los %u archivo(s) origen convertidos (.nsp/.nsz/.xci/.xcz), conservando los nuevos Super XCI.",
+                 (unsigned)job->deletable_source_count);
+        draw_text(ui, ui->font_meta, qsub, mx + 28, qy, COL_MUTED, mw - 56);
+
+        char free_s[32];
+        storage_format_size_1dp(job->deletable_source_bytes, free_s, sizeof(free_s));
+
+        ui->hit.modal_opt_count = 2;
+        const int ox = mx + 28;
+        const int ow = mw - 56;
+        int oy = qy + 26;
+
+        /* Option 0: Si, eliminar archivos origen seleccionados */
+        {
+            bool sel = (ui->complete_sel == 0);
+            int oh = 98;
+            if (sel) {
+                draw_rounded_glow(ui, ox, oy, ow, oh, 12, COL_EMERALD);
+                draw_rounded_fill(ui, ox, oy, ow, oh, 12, COL_EMERALD_BG);
+                draw_rounded_border(ui, ox, oy, ow, oh, 12, 2, COL_EMERALD);
+            } else {
+                draw_rounded_fill(ui, ox, oy, ow, oh, 12, COL_CARD);
+                draw_rounded_border(ui, ox, oy, ow, oh, 12, 1, COL_CARD_BORDER);
+            }
+
+            draw_tex_tinted(ui->renderer, ui->ico_trash, ox + 24, oy + 16, 28, 30, COL_EMERALD_LT);
+            int pw = measure_text_w(ui, ui->font_badge, free_s) + 12;
+            if (pw < 50) pw = 50;
+            draw_rounded_fill(ui, ox + 38 - pw / 2, oy + 52, pw, 20, 5, COL_EMERALD_PILL);
+            draw_rounded_border(ui, ox + 38 - pw / 2, oy + 52, pw, 20, 5, 1, COL_EMERALD);
+            draw_text_centered(ui, ui->font_badge, free_s, ox + 38, oy + 55, COL_EMERALD_LT, 0);
+
+            int tx = ox + 78;
+            draw_text(ui, ui->font_body_b, "Sí, eliminar archivos origen seleccionados", tx, oy + 14, COL_TEXT, ow - 94);
+            char sub[192];
+            snprintf(sub, sizeof(sub), "Libera %s eliminando %u archivo(s) origen (se conservan los nuevos .xci)",
+                     free_s, (unsigned)job->deletable_source_count);
+            draw_text(ui, ui->font_meta, sub, tx, oy + 38, COL_MUTED, ow - 94);
+
+            if (sel) {
+                int cx = tx;
+                cx += draw_text(ui, ui->font_meta, "Presiona ", cx, oy + 64, COL_TEXT_SUB, 0);
+                draw_tex(ui->renderer, ui->ico_btn_a, cx + 1, oy + 63, 18, 18);
+                cx += 22;
+                draw_text(ui, ui->font_meta, " para confirmar", cx, oy + 64, COL_TEXT_SUB, 0);
+            }
+
+            ui->hit.modal_opt_rects[0] = (SDL_Rect){ ox, oy, ow, oh };
+            oy += oh + 12;
+        }
+
+        /* Option 1: No, conservar archivos origen */
+        {
+            bool sel = (ui->complete_sel == 1);
+            int oh = 74;
+            if (sel) {
+                draw_rounded_glow(ui, ox, oy, ow, oh, 12, COL_CYAN);
+                draw_rounded_fill(ui, ox, oy, ow, oh, 12, COL_CYAN_OPT_BG);
+                draw_rounded_border(ui, ox, oy, ow, oh, 12, 2, COL_CYAN);
+            } else {
+                draw_rounded_fill(ui, ox, oy, ow, oh, 12, COL_CARD);
+                draw_rounded_border(ui, ox, oy, ow, oh, 12, 1, COL_CARD_BORDER);
+            }
+
+            draw_tex_tinted(ui->renderer, ui->ico_disk, ox + 24, oy + (oh - 28) / 2, 28, 28,
+                            sel ? COL_TEXT : COL_MUTED);
+            int tx = ox + 78;
+            draw_text(ui, ui->font_body_b, "No, conservar archivos origen", tx, oy + 14, COL_TEXT, ow - 94);
+            draw_text(ui, ui->font_meta,
+                      "Conservar tanto los nuevos Super XCI como los archivos originales",
+                      tx, oy + 39, COL_MUTED, ow - 94);
+
+            ui->hit.modal_opt_rects[1] = (SDL_Rect){ ox, oy, ow, oh };
+        }
+
+        int fy = my + mh - 48;
+        draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);
+        int fx = mx + ((max_sc > 0) ? 56 : 108);
+        int fty = fy + 15;
+        draw_tex(ui->renderer, ui->ico_arrows_ud, fx, fty + 2, 22, 15);
+        fx += 28;
+        fx += draw_text(ui, ui->font_meta, "Seleccionar  •  ", fx, fty, COL_TEXT_SUB, 0);
+        draw_tex(ui->renderer, ui->ico_btn_a, fx, fty, 18, 18);
+        fx += 24;
+        fx += draw_text(ui, ui->font_meta, "Confirmar  •  ", fx, fty, COL_TEXT_SUB, 0);
+        draw_tex(ui->renderer, ui->ico_btn_b, fx, fty, 18, 18);
+        fx += 24;
+        fx += draw_text(ui, ui->font_meta, "Conservar", fx, fty, COL_TEXT_SUB, 0);
+        if (max_sc > 0) {
+            draw_text(ui, ui->font_meta, "  •  (L/R) Lista", fx, fty, COL_CYAN, 0);
+        }
     } else {
-        draw_text(ui, ui->font_meta, "Todos los archivos .xci han sido verificados y guardados en /games/.",
-                  mx + 28, my + 420, COL_EMERALD_LT, mw - 56);
-    }
+        ui->hit.modal_opt_count = 0;
+        if (job->skipped_no_base > 0) {
+            char sk[160];
+            snprintf(sk, sizeof(sk), "Nota: se omitieron %u grupo(s) bloqueados por falta de archivo Base.",
+                     (unsigned)job->skipped_no_base);
+            draw_text(ui, ui->font_meta, sk, mx + 28, my + 420, COL_AMBER_LT, mw - 56);
+        } else {
+            draw_text(ui, ui->font_meta, "Todos los archivos .xci han sido verificados y guardados en /games/.",
+                      mx + 28, my + 420, COL_EMERALD_LT, mw - 56);
+        }
 
-    int fy = my + mh - 50;
-    draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);
-    int sx = mx + (mw - 260) / 2;
-    draw_tex(ui->renderer, ui->ico_btn_a, sx, fy + 16, 18, 18);
-    sx += 24;
-    sx += draw_text(ui, ui->font_body, "Aceptar  •  ", sx, fy + 15, COL_TEXT_SUB, 0);
-    draw_tex(ui->renderer, ui->ico_btn_b, sx, fy + 16, 18, 18);
-    draw_text(ui, ui->font_body, "Volver al explorador", sx + 24, fy + 15, COL_TEXT_SUB, 0);
+        int fy = my + mh - 50;
+        draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);
+        int sx = mx + (mw - 260) / 2;
+        draw_tex(ui->renderer, ui->ico_btn_a, sx, fy + 16, 18, 18);
+        sx += 24;
+        sx += draw_text(ui, ui->font_body, "Aceptar  •  ", sx, fy + 15, COL_TEXT_SUB, 0);
+        draw_tex(ui->renderer, ui->ico_btn_b, sx, fy + 16, 18, 18);
+        draw_text(ui, ui->font_body, "Volver al explorador", sx + 24, fy + 15, COL_TEXT_SUB, 0);
+    }
 }
 
 /* ================= Master Frame Render ================= */

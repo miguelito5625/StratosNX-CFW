@@ -168,22 +168,27 @@ bool VitaHomeActivity::onCreate() {
     cards::XciStorageSummary cachedStorage{};
     bool cachedUsbValid = false;
     std::uint32_t cachedUsbGen = 0;
-    const bool hasStorageCache = m_xci.loadQuickStorageCache(cachedStorage, cachedUsbValid, cachedUsbGen);
+    std::uint64_t cachedSdFp = 0;
+    const bool hasStorageCache = m_xci.loadQuickStorageCache(cachedStorage, cachedUsbValid, cachedUsbGen, &cachedSdFp);
 
     bool curUsbValid = false;
     std::uint32_t curUsbGen = 0;
     cards::XciManager::peekUsbStateHeader(curUsbValid, curUsbGen);
+    const std::uint64_t curSdFp = cards::XciManager::computeSdGamesFingerprint();
+    const bool hasDirtyFlag = cards::XciManager::hasRescanFlag();
     const bool usbUnchanged = hasStorageCache &&
                               (curUsbValid == cachedUsbValid) &&
                               (!curUsbValid || curUsbGen == cachedUsbGen);
+    const bool sdUnchanged  = hasStorageCache && !hasDirtyFlag &&
+                              (cachedSdFp != 0) && (curSdFp == cachedSdFp);
 
-    if (usbUnchanged) {
+    if (usbUnchanged && sdUnchanged) {
         m_storageSummary = cachedStorage;
-        m_xci.seedQuickUsbState(curUsbValid, curUsbGen, cachedStorage);
+        m_xci.seedQuickUsbState(curUsbValid, curUsbGen, cachedStorage, curSdFp);
         m_hasUsbBaseline = true;
         m_skipAutoXciScan = (!m_atBoot && !m_xciGames.empty());
     } else {
-        m_storageSummary = m_xci.summary();
+        m_storageSummary = hasStorageCache ? cachedStorage : m_xci.summary();
         m_skipAutoXciScan = false;
     }
 

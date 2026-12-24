@@ -1102,6 +1102,8 @@ static void xci_worker_thread(void *arg) {
         goto cleanup;
     }
 
+    storage_notify_xci_catalog_changed(dest);
+
     u32 total_elapsed = (u32)((armGetSystemTick() - start_tick) / tick_freq);
     LOG_INFO("[XCI] === Conversion COMPLETED OK: \"%s\" (%llu bytes, parts=%u, elapsed=%us, hash=100%%) ===",
              final_out_path, (unsigned long long)total_xci_size,

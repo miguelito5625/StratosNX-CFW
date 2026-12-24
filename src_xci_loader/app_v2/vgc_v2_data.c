@@ -1471,8 +1471,8 @@ static void addGameEntryFromPath(VgcV2Catalog *cat, const char *full_path, const
     cat->count++;
 }
 
-static void scanGamesDirectory(VgcV2Catalog *cat, const char *dir_path, bool force_refresh_cache,
-                               VgcV2ProgressCb cb, void *userdata) {
+static void scanGamesDirectoryDepth(VgcV2Catalog *cat, const char *dir_path, int max_subdir_depth,
+                                    bool force_refresh_cache, VgcV2ProgressCb cb, void *userdata) {
     DIR *d = opendir(dir_path);
     if (!d) return;
 
@@ -1480,22 +1480,71 @@ static void scanGamesDirectory(VgcV2Catalog *cat, const char *dir_path, bool for
     while ((ent = readdir(d)) != NULL && cat->count < VGC_V2_MAX_GAMES) {
         if (ent->d_name[0] == '.') continue;
 
+        char full_path[512];
+        if (strcmp(dir_path, "sdmc:/") == 0) {
+            snprintf(full_path, sizeof(full_path), "sdmc:/%s", ent->d_name);
+        } else {
+            snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
+        }
+
         size_t len = strlen(ent->d_name);
         bool is_xci = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xci") == 0);
         bool is_xc0 = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xc0") == 0);
 
         if (is_xci || is_xc0) {
-            char full_path[512];
-            if (strcmp(dir_path, "sdmc:/") == 0) {
-                snprintf(full_path, sizeof(full_path), "sdmc:/%s", ent->d_name);
-            } else {
-                snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
-            }
             addGameEntryFromPath(cat, full_path, ent->d_name, is_xc0, false,
                                  VGC_USB_FS_NONE, NULL, 0, force_refresh_cache, cb, userdata);
+        } else if (max_subdir_depth > 0) {
+            struct stat st;
+            if (stat(full_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                scanGamesDirectoryDepth(cat, full_path, max_subdir_depth - 1,
+                                        force_refresh_cache, cb, userdata);
+            }
         }
     }
     closedir(d);
+}
+
+static void scanGamesDirectory(VgcV2Catalog *cat, const char *dir_path, bool force_refresh_cache,
+                               VgcV2ProgressCb cb, void *userdata) {
+    int depth = (strcmp(dir_path, "sdmc:/") == 0) ? 0 : 1;
+    scanGamesDirectoryDepth(cat, dir_path, depth, force_refresh_cache, cb, userdata);
+}
+
+static void requestFsMitmUsbRescan(void) {
+#ifdef __SWITCH__
+    VgcUsbStateFile cur_st;
+    memset(&cur_st, 0, sizeof(cur_st));
+    if (!readUsbStateFile(&cur_st) || !cur_st.device_connected || !cur_st.has_usable_usb) {
+        return;
+    }
+    uint32_t vcnt = cur_st.volume_count;
+    if (vcnt > VGC_USB_MAX_VOLUMES) vcnt = VGC_USB_MAX_VOLUMES;
+    bool committed[VGC_USB_MAX_VOLUMES] = { false };
+
+    for (uint32_t i = 0; i < vcnt; i++) {
+        const VgcUsbVolumeInfo *v = &cur_st.volumes[i];
+        if (!v->usable || v->mount_name[0] == '\0') continue;
+        if (v->fs_type != VGC_USB_FS_EXFAT && v->fs_type != VGC_USB_FS_NTFS) continue;
+
+        int vol_idx = (v->mount_name[3] >= '0' && v->mount_name[3] <= '7') ? (v->mount_name[3] - '0') : (int)i;
+        if (vol_idx < 0 || vol_idx >= VGC_USB_MAX_VOLUMES || committed[vol_idx]) continue;
+
+        char fsp_path[FS_MAX_PATH];
+        memset(fsp_path, 0, sizeof(fsp_path));
+        snprintf(fsp_path, sizeof(fsp_path), "@Usb%d:/", vol_idx);
+
+        FsFileSystem usb_fs;
+        memset(&usb_fs, 0, sizeof(usb_fs));
+        Result rc = fsOpenFileSystemWithId(&usb_fs, 0, FsFileSystemType_ContentData,
+                                           fsp_path, FsContentAttributes_None);
+        if (R_SUCCEEDED(rc)) {
+            fsFsCommit(&usb_fs);
+            fsFsClose(&usb_fs);
+            committed[vol_idx] = true;
+        }
+    }
+#endif
 }
 
 static void scanUsbGamesFromState(VgcV2Catalog *cat, bool force_refresh_cache,
@@ -1776,11 +1825,16 @@ void vgcV2CatalogRescan(VgcV2Catalog *cat, bool force_refresh_cache, VgcV2Progre
     if (!cat) return;
     vgcV2CatalogFree(cat);
 
+#ifdef __SWITCH__
+    fsdevCommitDevice("sdmc");
+#endif
+
     scanGamesDirectory(cat, "sdmc:/games", force_refresh_cache, cb, userdata);
     scanGamesDirectory(cat, "sdmc:/xci",   force_refresh_cache, cb, userdata);
     scanGamesDirectory(cat, "sdmc:/",      force_refresh_cache, cb, userdata);
     cat->sd_count = cat->count;
 
+    requestFsMitmUsbRescan();
     scanUsbGamesFromState(cat, force_refresh_cache, cb, userdata);
     cat->usb_count = cat->count - cat->sd_count;
 

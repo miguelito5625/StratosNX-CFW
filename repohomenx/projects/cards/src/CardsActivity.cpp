@@ -11766,14 +11766,31 @@ void CardsActivity::updateXci(float dt) {
             }
             static bool s_lastHasUsbFile = false;
             static std::uint32_t s_lastUsbGen = 0;
+            static std::uint64_t s_lastSdFp = 0;
+            static std::uint32_t s_sdPollTick = 0;
             static bool s_usbGenInit = false;
+            bool needRescan = XciManager::hasRescanFlag();
             if (!s_usbGenInit) {
                 s_lastHasUsbFile = hasUsbFile;
                 s_lastUsbGen = curGen;
+                s_lastSdFp = XciManager::computeSdGamesFingerprint();
                 s_usbGenInit = true;
-            } else if (hasUsbFile != s_lastHasUsbFile || (hasUsbFile && curGen != s_lastUsbGen)) {
-                s_lastHasUsbFile = hasUsbFile;
-                s_lastUsbGen = curGen;
+            } else {
+                if (hasUsbFile != s_lastHasUsbFile || (hasUsbFile && curGen != s_lastUsbGen)) {
+                    s_lastHasUsbFile = hasUsbFile;
+                    s_lastUsbGen = curGen;
+                    needRescan = true;
+                }
+                if (!needRescan && (++s_sdPollTick % 3u) == 0u) {
+                    const std::uint64_t curSdFp = XciManager::computeSdGamesFingerprint();
+                    if (curSdFp != s_lastSdFp) {
+                        s_lastSdFp = curSdFp;
+                        needRescan = true;
+                    }
+                }
+            }
+            if (needRescan) {
+                s_lastSdFp = XciManager::computeSdGamesFingerprint();
                 startXciScan(false, true);
             }
         }

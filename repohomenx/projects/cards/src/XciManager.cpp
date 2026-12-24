@@ -8,18 +8,58 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
 #include <memory>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 
 namespace cards {
 namespace {
 
-constexpr const char* kQuickListPath    = "sdmc:/config/CardsNX/xci_list.json";
-constexpr const char* kStorageCachePath = "sdmc:/config/CardsNX/xci_storage_cache.json";
+constexpr const char* kQuickListPath     = "sdmc:/config/CardsNX/xci_list.json";
+constexpr const char* kStorageCachePath  = "sdmc:/config/CardsNX/xci_storage_cache.json";
+constexpr const char* kXciRescanFlagPath = "sdmc:/config/CardsNX/xci_rescan.flag";
+
+void collectSdFingerprintEntries(const std::string& dirPath, int maxSubdirDepth,
+                                 std::vector<std::string>& outKeys) {
+    DIR* d = opendir(dirPath.c_str());
+    if (!d) return;
+
+    struct dirent* ent;
+    while ((ent = readdir(d)) != nullptr) {
+        if (ent->d_name[0] == '.') continue;
+        std::string full = (dirPath == "sdmc:/")
+            ? (std::string("sdmc:/") + ent->d_name)
+            : (dirPath + "/" + ent->d_name);
+
+        const std::size_t len = std::strlen(ent->d_name);
+        const bool isXci = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xci") == 0);
+        const bool isXc0 = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xc0") == 0);
+
+        struct stat st{};
+        if (stat(full.c_str(), &st) != 0) continue;
+
+        if (isXci || isXc0) {
+            if (!S_ISREG(st.st_mode)) continue;
+            std::string lower = full;
+            for (char& ch : lower) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            char szBuf[32];
+            std::snprintf(szBuf, sizeof(szBuf), "|%lld", static_cast<long long>(st.st_size));
+            lower += szBuf;
+            outKeys.push_back(std::move(lower));
+        } else if (maxSubdirDepth > 0 && S_ISDIR(st.st_mode)) {
+            collectSdFingerprintEntries(full, maxSubdirDepth - 1, outKeys);
+        }
+    }
+    closedir(d);
+}
 
 struct ProgressTrampoline {
     const XciManager::ProgressCb* cb = nullptr;
@@ -215,10 +255,40 @@ void XciManager::saveQuickList() const {
             {"sdCount", m_catalog.sd_count},
             {"usbCount", m_catalog.usb_count},
             {"totalCount", m_catalog.count},
+            {"sdFingerprint", m_lastSdFingerprint.load(std::memory_order_acquire)},
         };
     }
     writeLater(kQuickListPath, arr.dump());
     writeLater(kStorageCachePath, meta.dump());
+}
+
+std::uint64_t XciManager::computeSdGamesFingerprint() {
+    std::vector<std::string> keys;
+    keys.reserve(32);
+    collectSdFingerprintEntries("sdmc:/games", 1, keys);
+    collectSdFingerprintEntries("sdmc:/xci",   1, keys);
+    collectSdFingerprintEntries("sdmc:/",      0, keys);
+    std::sort(keys.begin(), keys.end());
+
+    std::uint64_t h = 14695981039346656037ULL;
+    for (const std::string& k : keys) {
+        for (unsigned char c : k) {
+            h ^= static_cast<std::uint64_t>(c);
+            h *= 1099511628211ULL;
+        }
+        h ^= 0xFFULL;
+        h *= 1099511628211ULL;
+    }
+    return (h == 0) ? 1ULL : h;
+}
+
+bool XciManager::hasRescanFlag() {
+    struct stat st{};
+    return (stat(kXciRescanFlagPath, &st) == 0);
+}
+
+void XciManager::clearRescanFlag() {
+    std::remove(kXciRescanFlagPath);
 }
 
 bool XciManager::peekUsbStateHeader(bool& outFileExists, std::uint32_t& outGen) {
@@ -240,10 +310,12 @@ bool XciManager::peekUsbStateHeader(bool& outFileExists, std::uint32_t& outGen) 
     return true;
 }
 
-bool XciManager::loadQuickStorageCache(XciStorageSummary& outSummary, bool& outUsbValid, std::uint32_t& outUsbGen) const {
+bool XciManager::loadQuickStorageCache(XciStorageSummary& outSummary, bool& outUsbValid, std::uint32_t& outUsbGen,
+                                       std::uint64_t* outSdFingerprint) const {
     outSummary = {};
     outUsbValid = false;
     outUsbGen = 0;
+    if (outSdFingerprint) *outSdFingerprint = 0;
     try {
         std::ifstream in(kStorageCachePath);
         if (!in) return false;
@@ -252,6 +324,7 @@ bool XciManager::loadQuickStorageCache(XciStorageSummary& outSummary, bool& outU
 
         outUsbValid = j.value("usbStateValid", false);
         outUsbGen = j.value("usbGen", std::uint32_t{0});
+        if (outSdFingerprint) *outSdFingerprint = j.value("sdFingerprint", std::uint64_t{0});
 
         outSummary.sdConnected = j.value("sdConnected", true);
         outSummary.sdHasSpace = j.value("sdHasSpace", false);
@@ -278,7 +351,8 @@ bool XciManager::loadQuickStorageCache(XciStorageSummary& outSummary, bool& outU
     }
 }
 
-void XciManager::seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const XciStorageSummary& cachedSummary) {
+void XciManager::seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const XciStorageSummary& cachedSummary,
+                                   std::uint64_t sdFingerprint) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_catalog.usb_state_valid = usbValid;
     m_catalog.last_usb_gen = usbGen;
@@ -297,6 +371,7 @@ void XciManager::seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const Xc
     m_scanned = true;
     m_lastUsbValid.store(usbValid, std::memory_order_release);
     m_lastUsbGen.store(usbGen, std::memory_order_release);
+    m_lastSdFingerprint.store(sdFingerprint ? sdFingerprint : computeSdGamesFingerprint(), std::memory_order_release);
 }
 
 void XciManager::refreshSdStorageOnly(XciStorageSummary& ioSummary) {
@@ -344,6 +419,7 @@ void XciManager::refreshSdStorageOnly(XciStorageSummary& ioSummary) {
 }
 
 void XciManager::rescan(bool forceRefreshCache, const ProgressCb& cb) {
+    clearRescanFlag();
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         if (!m_initialized) {
@@ -357,6 +433,7 @@ void XciManager::rescan(bool forceRefreshCache, const ProgressCb& cb) {
         m_scanned = true;
         m_lastUsbValid.store(m_catalog.usb_state_valid, std::memory_order_release);
         m_lastUsbGen.store(m_catalog.last_usb_gen, std::memory_order_release);
+        m_lastSdFingerprint.store(computeSdGamesFingerprint(), std::memory_order_release);
         vgcLog("[CardsNX-XCI] Catalogo listo: %d XCI (%d microSD, %d USB, usb_ok=%d).",
                m_catalog.count, m_catalog.sd_count, m_catalog.usb_count,
                vgcV2CanAccessUsb(&m_catalog) ? 1 : 0);
@@ -365,7 +442,24 @@ void XciManager::rescan(bool forceRefreshCache, const ProgressCb& cb) {
 }
 
 bool XciManager::pollUsbHotplug(const ProgressCb& cb) {
-    // Fast lock-free 12-byte microSD header check so normal polling never contends on m_mutex or USB.
+    // 1. Fast check for external rescan signal (e.g. NX XCI Converter finished dumping a game)
+    bool sdOrFlagChanged = hasRescanFlag();
+    if (!sdOrFlagChanged) {
+        const std::uint32_t tick = m_sdPollCounter.fetch_add(1, std::memory_order_relaxed);
+        if ((tick % 3u) == 0u) {
+            const std::uint64_t prevFp = m_lastSdFingerprint.load(std::memory_order_acquire);
+            const std::uint64_t curFp  = computeSdGamesFingerprint();
+            if (prevFp != 0 && curFp != prevFp) {
+                sdOrFlagChanged = true;
+            }
+        }
+    }
+    if (sdOrFlagChanged) {
+        rescan(false, cb);
+        return true;
+    }
+
+    // 2. Fast lock-free 12-byte microSD header check so normal polling never contends on m_mutex or USB.
     bool curValid = false;
     std::uint32_t curGen = 0;
     peekUsbStateHeader(curValid, curGen);
@@ -385,6 +479,7 @@ bool XciManager::pollUsbHotplug(const ProgressCb& cb) {
             refreshMountedStateLocked();
             m_lastUsbValid.store(m_catalog.usb_state_valid, std::memory_order_release);
             m_lastUsbGen.store(m_catalog.last_usb_gen, std::memory_order_release);
+            m_lastSdFingerprint.store(computeSdGamesFingerprint(), std::memory_order_release);
         }
     }
     if (changed) saveQuickList();

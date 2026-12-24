@@ -69,8 +69,13 @@ public:
 
     // Fast microSD-only helpers (ZERO USB I/O) to avoid freezing HOME return when a game is running.
     static bool peekUsbStateHeader(bool& outFileExists, std::uint32_t& outGen);
-    bool loadQuickStorageCache(XciStorageSummary& outSummary, bool& outUsbValid, std::uint32_t& outUsbGen) const;
-    void seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const XciStorageSummary& cachedSummary);
+    static std::uint64_t computeSdGamesFingerprint();
+    static bool hasRescanFlag();
+    static void clearRescanFlag();
+    bool loadQuickStorageCache(XciStorageSummary& outSummary, bool& outUsbValid, std::uint32_t& outUsbGen,
+                               std::uint64_t* outSdFingerprint = nullptr) const;
+    void seedQuickUsbState(bool usbValid, std::uint32_t usbGen, const XciStorageSummary& cachedSummary,
+                           std::uint64_t sdFingerprint = 0);
     static void refreshSdStorageOnly(XciStorageSummary& ioSummary);
 
     // Full SD (/games, /xci, /) + USB (vgc_usb_state.bin) scan. Safe on worker thread.
@@ -124,6 +129,8 @@ private:
     bool m_scanned = false;
     std::atomic<bool> m_lastUsbValid{false};
     std::atomic<std::uint32_t> m_lastUsbGen{0};
+    std::atomic<std::uint64_t> m_lastSdFingerprint{0};
+    std::atomic<std::uint32_t> m_sdPollCounter{0};
     std::uint64_t m_mountedTitleId = 0;
     std::string m_mountedPath;
 };

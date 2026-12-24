@@ -66,6 +66,10 @@ bool storage_ensure_games_dir(StorageDest dest, char *out_dir, size_t out_dir_sz
  * Returns the number of deleted files and writes reclaimed bytes to out_freed_bytes (if non-NULL). */
 u32 storage_cleanup_orphaned_temps(bool include_sd, bool include_usb, u64 *out_freed_bytes);
 
+/* Flushes filesystem metadata (triggering fs.mitm USB state rescan when dest is USB) and writes
+ * sdmc:/config/CardsNX/xci_rescan.flag so HomeNX / SwitchU themes detect newly created/removed XCIs immediately. */
+void storage_notify_xci_catalog_changed(StorageDest dest);
+
 /* Formatting helpers matching the UI design (GB/TB/MB). */
 void storage_format_size_1dp(u64 bytes, char *out, size_t out_sz);
 void storage_format_size_2dp(u64 bytes, char *out, size_t out_sz);

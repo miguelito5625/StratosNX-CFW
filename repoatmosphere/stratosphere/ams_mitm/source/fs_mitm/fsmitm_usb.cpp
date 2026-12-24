@@ -4128,6 +4128,8 @@ namespace ams::mitm::fs::vgc::usb {
                 u32                     m_vol_gen;
                 bool                    m_can_write;
                 bool                    m_dirty_meta;
+                bool                    m_is_xci;
+                bool                    m_xci_state_dirty;
                 bool                    m_is_resident;
                 u64                     m_entry_disk_off;
                 u8                      m_sec_count;
@@ -4249,6 +4251,9 @@ namespace ams::mitm::fs::vgc::usb {
                     if (vol.active && vol.usable && vol.generation == m_vol_gen && vol.fs_type == UsbFsType_ExFat) {
                         ExFatUpdateEntryMetaLocked(vol, m_entry_disk_off, m_sec_count, m_first_cluster, m_file_size, m_no_fat_chain);
                         InvalidateOpenFileCacheForVolLocked(m_vol_idx);
+                        if (m_is_xci) {
+                            m_xci_state_dirty = true;
+                        }
                     }
                     m_dirty_meta = false;
                 }
@@ -4257,8 +4262,9 @@ namespace ams::mitm::fs::vgc::usb {
                 VgcUsbFile(int vol_idx, u32 vol_gen, bool can_write, u64 entry_disk_off, u8 sec_count,
                            u32 first_cluster, bool no_fat_chain, u64 file_size, std::vector<FileExtent> &&extents,
                            bool is_resident = false, std::vector<u8> &&resident_data = {},
-                           const char *overlay_rel_path = nullptr)
+                           const char *overlay_rel_path = nullptr, bool is_xci = false)
                     : m_vol_idx(vol_idx), m_vol_gen(vol_gen), m_can_write(can_write), m_dirty_meta(false),
+                      m_is_xci(is_xci), m_xci_state_dirty(false),
                       m_is_resident(is_resident), m_entry_disk_off(entry_disk_off), m_sec_count(sec_count),
                       m_first_cluster(first_cluster), m_no_fat_chain(no_fat_chain),
                       m_file_size(file_size), m_extents(std::move(extents)),
@@ -4268,8 +4274,19 @@ namespace ams::mitm::fs::vgc::usb {
 
                 virtual ~VgcUsbFile() override {
                     std::scoped_lock lk(g_usb_lock);
-                    if (m_dirty_meta && m_vol_idx >= 0 && m_vol_idx < static_cast<int>(MaxUsbVolumes)) {
-                        FlushMetaLocked(g_volumes[m_vol_idx]);
+                    if (m_vol_idx >= 0 && m_vol_idx < static_cast<int>(MaxUsbVolumes)) {
+                        UsbVolume &vol = g_volumes[m_vol_idx];
+                        if (m_dirty_meta) {
+                            FlushMetaLocked(vol);
+                        }
+                        if (m_xci_state_dirty && m_file_size >= 0x10000 &&
+                            vol.active && vol.usable && vol.generation == m_vol_gen) {
+                            if (vol.dev_index >= 0 && vol.dev_index < static_cast<int>(MaxUsbDevices)) {
+                                ScsiSyncCache(g_devices[vol.dev_index], vol.lun);
+                            }
+                            m_xci_state_dirty = false;
+                            PublishUsbStateSnapshotLocked();
+                        }
                     }
                 }
 
@@ -4348,6 +4365,10 @@ namespace ams::mitm::fs::vgc::usb {
                     FlushMetaLocked(vol);
                     if (vol.dev_index >= 0 && vol.dev_index < static_cast<int>(MaxUsbDevices)) {
                         ScsiSyncCache(g_devices[vol.dev_index], vol.lun);
+                    }
+                    if (m_xci_state_dirty && m_file_size >= 0x10000) {
+                        m_xci_state_dirty = false;
+                        PublishUsbStateSnapshotLocked();
                     }
                     R_SUCCEED();
                 }
@@ -4782,7 +4803,8 @@ namespace ams::mitm::fs::vgc::usb {
                         auto f = std::make_unique<VgcUsbFile>(m_vol_idx, m_vol_gen, want_write,
                                                               det.entry_disk_offset, det.sec_count,
                                                               det.item.first_cluster, det.item.no_fat_chain,
-                                                              det.item.size, std::move(extents));
+                                                              det.item.size, std::move(extents),
+                                                              false, std::vector<u8>{}, nullptr, EndsWithXci(leaf));
                         R_UNLESS(f != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
                         *out_file = std::move(f);
                         R_SUCCEED();
@@ -4845,8 +4867,12 @@ namespace ams::mitm::fs::vgc::usb {
                 virtual Result DoCommit() override {
                     std::scoped_lock lk(g_usb_lock);
                     UsbVolume *vol = GetVolLocked();
-                    if (vol && vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
-                        ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                    if (vol) {
+                        if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
+                            ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                        }
+                        InvalidateOpenFileCacheForVolLocked(m_vol_idx);
+                        PublishUsbStateSnapshotLocked();
                     }
                     R_SUCCEED();
                 }

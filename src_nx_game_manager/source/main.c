@@ -644,6 +644,7 @@ int main(int argc, char **argv) {
                 if (batch_snap.state == XCI_JOB_DONE) {
                     file_browser_clear_selection(browser);
                     ui->batch_comp_scroll = 0;
+                    ui->complete_sel      = 0;
                     ui->modal             = MODAL_BATCH_COMPLETE;
                 } else if (batch_snap.state == XCI_JOB_CANCELLED) {
                     ui->modal = MODAL_NONE;
@@ -718,15 +719,74 @@ int main(int argc, char **argv) {
                 }
             }
         } else if (ui->modal == MODAL_BATCH_COMPLETE) {
-            int max_sc = ((int)batch_snap.output_count > 5) ? ((int)batch_snap.output_count - 5) : 0;
-            if (kDown & (HidNpadButton_A | HidNpadButton_B)) {
+            bool can_delete = (batch_snap.deletable_source_count > 0);
+            int vis_rows = can_delete ? 3 : 5;
+            int max_sc = ((int)batch_snap.output_count > vis_rows) ? ((int)batch_snap.output_count - vis_rows) : 0;
+
+            bool trigger_action = false;
+            if (kDown & HidNpadButton_B) {
                 ui->modal = MODAL_NONE;
-            } else if ((kDown & HidNpadButton_AnyUp) && ui->batch_comp_scroll > 0) {
+            } else if (can_delete && (kDown & (HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
+                ui->complete_sel = 1 - ui->complete_sel;
+            } else if (!can_delete && (kDown & HidNpadButton_AnyUp) && ui->batch_comp_scroll > 0) {
                 ui->batch_comp_scroll--;
-            } else if ((kDown & HidNpadButton_AnyDown) && ui->batch_comp_scroll < max_sc) {
+            } else if (!can_delete && (kDown & HidNpadButton_AnyDown) && ui->batch_comp_scroll < max_sc) {
                 ui->batch_comp_scroll++;
+            } else if ((kDown & (HidNpadButton_L | HidNpadButton_ZL)) && ui->batch_comp_scroll > 0) {
+                ui->batch_comp_scroll--;
+            } else if ((kDown & (HidNpadButton_R | HidNpadButton_ZR)) && ui->batch_comp_scroll < max_sc) {
+                ui->batch_comp_scroll++;
+            } else if (kDown & HidNpadButton_A) {
+                trigger_action = true;
             } else if (tap_released) {
-                ui->modal = MODAL_NONE;
+                if (!can_delete) {
+                    ui->modal = MODAL_NONE;
+                } else if (!point_in_rect(tap_x, tap_y, ui->hit.modal_rect)) {
+                    ui->modal = MODAL_NONE;
+                } else {
+                    for (int i = 0; i < ui->hit.modal_opt_count; i++) {
+                        if (point_in_rect(tap_x, tap_y, ui->hit.modal_opt_rects[i])) {
+                            if (ui->complete_sel == i) {
+                                trigger_action = true;
+                            } else {
+                                ui->complete_sel = i;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (trigger_action) {
+                if (!can_delete || ui->complete_sel == 1) {
+                    ui->modal = MODAL_NONE;
+                } else {
+                    u32 del_ok = 0, del_fail = 0;
+                    u64 freed  = 0;
+                    super_xci_builder_delete_converted_sources(batch_job, &del_ok, &del_fail, &freed);
+                    super_xci_builder_get_snapshot(batch_job, &batch_snap);
+                    storage_refresh();
+                    storage_get_snapshot(storage);
+                    if (ui->screen == SCREEN_FILE_BROWSER) {
+                        file_browser_refresh(browser, storage);
+                        clamp_browser_selection(browser);
+                    }
+                    ui->modal = MODAL_NONE;
+
+                    char sz_s[32], msg[220];
+                    storage_format_size_1dp(freed, sz_s, sizeof(sz_s));
+                    if (del_ok > 0 && del_fail == 0) {
+                        snprintf(msg, sizeof(msg), "%u archivo(s) origen eliminados (%s liberados).",
+                                 (unsigned)del_ok, sz_s);
+                        ui_show_toast(ui, msg, true, 3400);
+                    } else if (del_ok > 0 && del_fail > 0) {
+                        snprintf(msg, sizeof(msg), "%u eliminados (%s), %u no se pudieron borrar.",
+                                 (unsigned)del_ok, sz_s, (unsigned)del_fail);
+                        ui_show_toast(ui, msg, false, 3600);
+                    } else {
+                        ui_show_toast(ui, "No se pudieron eliminar los archivos origen (¿solo lectura?).", false, 3400);
+                    }
+                }
             }
         } else if (ui->modal == MODAL_UNINSTALL) {
             bool done = false, ok = false;

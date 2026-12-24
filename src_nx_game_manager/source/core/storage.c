@@ -13,6 +13,7 @@
 #include <usbhsfs.h>
 
 #define NXCONV_PROBE_SD_PATH      "sdmc:/atmosphere/vgc_cache/_nxconv_probe.nca"
+#define HOMENX_XCI_RESCAN_FLAG    "sdmc:/config/CardsNX/xci_rescan.flag"
 
 /* Optional StratosNX native USB state file (prevents fighting fs.mitm over usb:hs on StratosNX CFW) */
 #define STRATOS_USB_STATE_PATH    "sdmc:/atmosphere/vgc_usb_state.bin"
@@ -411,20 +412,9 @@ bool storage_init(void) {
         LOG_INFO("[STORAGE] fsIsExFatSupported=%d", exfat ? 1 : 0);
     }
 
-    /* Try opening physical raw SD (@SdRaw:/) on StratosNX CFW */
-    char raw_path[FS_MAX_PATH];
-    make_fs_path(raw_path, "@SdRaw:/");
-    FsFileSystem raw_sd;
-    memset(&raw_sd, 0, sizeof(raw_sd));
-    if (R_SUCCEEDED(fsOpenFileSystemWithId(&raw_sd, 0, FsFileSystemType_ContentData,
-                                           raw_path, FsContentAttributes_None))) {
-        if (fsdevMountDevice("sdraw", raw_sd) >= 0) {
-            g_raw_sd_mounted = true;
-            LOG_INFO("[STORAGE] Mounted StratosNX physical SD handle sdraw:");
-        } else {
-            fsFsClose(&raw_sd);
-        }
-    }
+    /* Use standard sdmc: directly for /games (un-intercepted reserved dir in StratosNX fs.mitm)
+     * so files written here share the exact same FS session semantics as HomeNX / XCI Loader NX. */
+    g_raw_sd_mounted = false;
 
     /* Prefer StratosNX native USB if active so we do not conflict with fs.mitm on usb:hs */
     u32 gen = 0;
@@ -926,4 +916,39 @@ u32 storage_cleanup_orphaned_temps(bool include_sd, bool include_usb, u64 *out_f
 
     if (out_freed_bytes) *out_freed_bytes = total_freed;
     return total_removed;
+}
+
+void storage_notify_xci_catalog_changed(StorageDest dest) {
+    if (!g_inited) return;
+
+    if (dest == STORAGE_DEST_USB) {
+        mutexLock(&g_lock);
+        if (g_stratos_usb_mode) {
+            for (int i = 0; i < STRATOS_USB_MAX_VOLUMES; i++) {
+                if (!g_stratos_mounted[i]) continue;
+                char dev[16];
+                snprintf(dev, sizeof(dev), "usb%d", i);
+                Result rc = fsdevCommitDevice(dev);
+                LOG_INFO("[STORAGE] Committed StratosNX USB volume %s: to refresh vgc_usb_state.bin (rc=0x%08X)",
+                         dev, (unsigned)rc);
+            }
+        }
+        mutexUnlock(&g_lock);
+    }
+
+    /* Touch HomeNX / SwitchU rescan flag so all HOME themes immediately detect new/removed XCIs */
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/CardsNX", 0777);
+    FILE *ff = fopen(HOMENX_XCI_RESCAN_FLAG, "wb");
+    if (ff) {
+        u64 tick = armGetSystemTick();
+        fprintf(ff, "%llu\n", (unsigned long long)tick);
+        fflush(ff);
+        fclose(ff);
+        LOG_INFO("[STORAGE] Wrote HomeNX rescan flag: %s", HOMENX_XCI_RESCAN_FLAG);
+    } else {
+        LOG_ERRNO("[STORAGE] Failed to write HomeNX rescan flag", errno);
+    }
+
+    fsdevCommitDevice("sdmc");
 }

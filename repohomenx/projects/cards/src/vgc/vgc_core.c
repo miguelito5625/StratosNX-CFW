@@ -139,12 +139,12 @@ VgcResult vgcOpen(VgcContext *ctx, const char *path) {
         size_t path_len = strlen(path);
 
         bool found_split = false;
-        if (path_len > 4 && strcmp(path + path_len - 4, ".xci") == 0) {
+        if (path_len > 4 && strcasecmp(path + path_len - 4, ".xci") == 0) {
             snprintf(test_path, sizeof(test_path), "%.*s.xc0", (int)(path_len - 4), path);
             if (checkFileExists(test_path, NULL)) {
                 found_split = true;
             }
-        } else if (path_len > 4 && strcmp(path + path_len - 4, ".xc0") == 0) {
+        } else if (path_len > 4 && strcasecmp(path + path_len - 4, ".xc0") == 0) {
             found_split = true;
         }
 

@@ -15,6 +15,7 @@ extern "C" {
 
 typedef struct {
     char game_name[256];
+    char output_path[512];
     char display_path[512];
     u64  size_bytes;
     bool is_split;
@@ -60,6 +61,9 @@ typedef struct {
 
     SuperXciOutputItem outputs[PKG_MAX_GROUPS];
     u32                output_count;
+
+    u32                deletable_source_count;
+    u64                deletable_source_bytes;
 } SuperXciJobSnapshot;
 
 typedef struct {
@@ -81,6 +85,13 @@ bool super_xci_builder_start(SuperXciBuilderJob *job,
 void super_xci_builder_request_cancel(SuperXciBuilderJob *job);
 void super_xci_builder_get_snapshot(SuperXciBuilderJob *job, SuperXciJobSnapshot *out);
 void super_xci_builder_join_if_finished(SuperXciBuilderJob *job);
+
+/* Deletes all source files belonging to successfully converted Super XCI groups (never touching
+ * blocked no-Base groups or any newly created output .xci/.xcN file). */
+bool super_xci_builder_delete_converted_sources(SuperXciBuilderJob *job,
+                                                u32 *out_deleted_count,
+                                                u32 *out_failed_count,
+                                                u64 *out_freed_bytes);
 
 #ifdef __cplusplus
 }

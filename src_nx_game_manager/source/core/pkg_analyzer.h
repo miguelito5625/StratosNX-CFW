@@ -41,6 +41,11 @@ typedef struct {
 } SuperXciSourceEntry;
 
 typedef struct {
+    char full_path[640];
+    u64  size_bytes;
+} SuperXciSourceFileRef;
+
+typedef struct {
     u64                  base_title_id;
     char                 game_name[256];
     char                 display_version[32];
@@ -53,6 +58,9 @@ typedef struct {
     u64                  dlc_ids[64];
 
     u32                  source_file_count;
+    SuperXciSourceFileRef *source_files;
+    u32                  source_file_ref_count;
+    u32                  source_file_ref_cap;
     bool                 has_ncz_streams;
     bool                 blocked_no_base;
     char                 block_reason[256];

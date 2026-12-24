@@ -757,11 +757,35 @@ static void prune_superseded_updates(SuperXciGroup *g) {
     g->entry_count = w;
 }
 
+static bool group_add_source_file_ref(SuperXciGroup *g, const char *full_path, u64 size_bytes) {
+    if (!g || !full_path || !full_path[0]) return false;
+    for (u32 i = 0; i < g->source_file_ref_count; i++) {
+        if (strcasecmp(g->source_files[i].full_path, full_path) == 0) {
+            return true;
+        }
+    }
+    if (g->source_file_ref_count >= g->source_file_ref_cap) {
+        u32 ncap = (g->source_file_ref_cap == 0) ? 8 : (g->source_file_ref_cap * 2);
+        SuperXciSourceFileRef *nb = (SuperXciSourceFileRef *)realloc(
+            g->source_files, ncap * sizeof(SuperXciSourceFileRef));
+        if (!nb) return false;
+        g->source_files        = nb;
+        g->source_file_ref_cap = ncap;
+    }
+    SuperXciSourceFileRef *ref = &g->source_files[g->source_file_ref_count++];
+    memset(ref, 0, sizeof(*ref));
+    snprintf(ref->full_path, sizeof(ref->full_path), "%s", full_path);
+    ref->size_bytes = size_bytes;
+    return true;
+}
+
 void pkg_analysis_free(SuperXciAnalysis *an) {
     if (!an) return;
     for (u32 i = 0; i < an->group_count; i++) {
         free(an->groups[i].entries);
         an->groups[i].entries = NULL;
+        free(an->groups[i].source_files);
+        an->groups[i].source_files = NULL;
     }
     memset(an, 0, sizeof(*an));
 }
@@ -771,8 +795,12 @@ bool pkg_analysis_clone(SuperXciAnalysis *dst, const SuperXciAnalysis *src) {
     pkg_analysis_free(dst);
     *dst = *src;
     for (u32 i = 0; i < dst->group_count; i++) {
-        dst->groups[i].entries   = NULL;
-        dst->groups[i].entry_cap = 0;
+        dst->groups[i].entries             = NULL;
+        dst->groups[i].entry_cap           = 0;
+        dst->groups[i].source_files        = NULL;
+        dst->groups[i].source_file_ref_cap = 0;
+    }
+    for (u32 i = 0; i < dst->group_count; i++) {
         u32 cnt = src->groups[i].entry_count;
         if (cnt > 0 && src->groups[i].entries) {
             dst->groups[i].entries = (SuperXciSourceEntry *)malloc(cnt * sizeof(SuperXciSourceEntry));
@@ -782,6 +810,16 @@ bool pkg_analysis_clone(SuperXciAnalysis *dst, const SuperXciAnalysis *src) {
             }
             memcpy(dst->groups[i].entries, src->groups[i].entries, cnt * sizeof(SuperXciSourceEntry));
             dst->groups[i].entry_cap = cnt;
+        }
+        u32 scnt = src->groups[i].source_file_ref_count;
+        if (scnt > 0 && src->groups[i].source_files) {
+            dst->groups[i].source_files = (SuperXciSourceFileRef *)malloc(scnt * sizeof(SuperXciSourceFileRef));
+            if (!dst->groups[i].source_files) {
+                pkg_analysis_free(dst);
+                return false;
+            }
+            memcpy(dst->groups[i].source_files, src->groups[i].source_files, scnt * sizeof(SuperXciSourceFileRef));
+            dst->groups[i].source_file_ref_cap = scnt;
         }
     }
     return true;
@@ -953,6 +991,7 @@ bool pkg_analyze_selection(const FileSelectionList *sel,
             continue;
         }
         g->source_file_count++;
+        group_add_source_file_ref(g, sf->full_path, fsz);
 
         /* Apply every CNMT role discovered inside this package (a single .xci/.xcz can already contain Base+Update+DLC!) */
         for (u32 c = 0; c < cnmt_cnt; c++) {
