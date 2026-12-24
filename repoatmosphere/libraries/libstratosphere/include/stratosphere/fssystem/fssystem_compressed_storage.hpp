@@ -528,7 +528,15 @@ namespace ams::fssystem {
                                 }
 
                                 /* Read each of the entries. */
-                                for (s32 entry_idx = 0; entry_idx < entry_count; ++entry_idx) {
+                                for (s32 entry_idx = 0; entry_idx < entry_count; ) {
+                                    /* Strip any leading gap on the first entry of this chunk so compressed blocks of
+                                     * size m_block_size_max always fit in pooled_buffer (which guarantees >= m_block_size_max). */
+                                    if (entries[entry_idx].gap_from_prev > 0) {
+                                        required_access_physical_offset += entries[entry_idx].gap_from_prev;
+                                        required_access_physical_size   -= entries[entry_idx].gap_from_prev;
+                                        entries[entry_idx].gap_from_prev = 0;
+                                    }
+
                                     /* Determine the current read size. */
                                     bool will_use_pooled_buffer = false;
                                     const size_t cur_read_size = [&] () ALWAYS_INLINE_LAMBDA -> size_t {
@@ -563,12 +571,14 @@ namespace ams::fssystem {
                                     if (will_use_pooled_buffer) {
                                         /* Read the compressed data into the pooled buffer. */
                                         auto * const buffer = pooled_buffer.GetBuffer();
-                                        R_TRY(m_data_storage.Read(required_access_physical_offset, buffer, cur_read_size));
+                                        if (cur_read_size > 0) {
+                                            R_TRY(m_data_storage.Read(required_access_physical_offset, buffer, cur_read_size));
+                                        }
 
                                         /* Temporarily increase our thread priority, while we decompress the data. */
                                         ScopedThreadPriorityChanger cp(+1, ScopedThreadPriorityChanger::Mode::Relative);
 
-                                        /* Decompress the data. */
+                                        /* Decompress the data (inner loop advances entry_idx past every consumed entry). */
                                         size_t buffer_offset;
                                         for (buffer_offset = 0; entry_idx < entry_count && ((static_cast<size_t>(entries[entry_idx].physical_size) + static_cast<size_t>(entries[entry_idx].gap_from_prev)) == 0 || buffer_offset < cur_read_size); buffer_offset += entries[entry_idx++].physical_size) {
                                             /* Advance by the relevant gap. */
@@ -649,6 +659,9 @@ namespace ams::fssystem {
                                             /* Perform the read. */
                                             R_RETURN(m_data_storage.Read(required_access_physical_offset, dst, cur_read_size));
                                         })));
+
+                                        /* Advance past this single uncompressed entry. */
+                                        ++entry_idx;
                                     }
 
                                     /* Advance on. */

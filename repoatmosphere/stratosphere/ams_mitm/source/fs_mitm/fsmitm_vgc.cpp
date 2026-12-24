@@ -951,6 +951,50 @@ namespace ams::mitm::fs::vgc {
             return pi.HasIndirectTable() || pi.HasAesCtrExTable();
         }
 
+        class VgcDiagnosticNcaStorage final : public ams::fs::IStorage {
+            private:
+                std::shared_ptr<ams::fs::IStorage> m_base;
+                char m_label[96];
+                s32  m_fs_index;
+                std::atomic<u32> m_err_count{0};
+            public:
+                VgcDiagnosticNcaStorage(std::shared_ptr<ams::fs::IStorage> base, const char *label, s32 fs_index)
+                    : m_base(std::move(base)), m_fs_index(fs_index) {
+                    if (label != nullptr) {
+                        std::strncpy(m_label, label, sizeof(m_label) - 1);
+                        m_label[sizeof(m_label) - 1] = '\0';
+                    } else {
+                        m_label[0] = '\0';
+                    }
+                }
+                virtual Result Read(s64 offset, void *buffer, size_t size) override {
+                    const Result rc = m_base->Read(offset, buffer, size);
+                    if (AMS_UNLIKELY(R_FAILED(rc))) {
+                        const u32 n = m_err_count.fetch_add(1, std::memory_order_relaxed);
+                        if (n < 32) {
+                            VgcLog("[mitm][NCA][ERR] StorageRead('%s', idx=%d, off=0x%llX, sz=0x%zX) FAILED rc=0x%X",
+                                   m_label, m_fs_index, static_cast<unsigned long long>(offset), size, rc.GetValue());
+                        }
+                    }
+                    R_RETURN(rc);
+                }
+                virtual Result GetSize(s64 *out_size) override {
+                    R_RETURN(m_base->GetSize(out_size));
+                }
+                virtual Result Flush() override {
+                    R_RETURN(m_base->Flush());
+                }
+                virtual Result SetSize(s64 size) override {
+                    R_RETURN(m_base->SetSize(size));
+                }
+                virtual Result Write(s64 offset, const void *buffer, size_t size) override {
+                    R_RETURN(m_base->Write(offset, buffer, size));
+                }
+                virtual Result OperateRange(void *dst, size_t dst_size, ams::fs::OperationId op_id, s64 offset, s64 size, const void *src, size_t src_size) override {
+                    R_RETURN(m_base->OperateRange(dst, dst_size, op_id, offset, size, src, src_size));
+                }
+        };
+
         Result CreateNcaSectionStorageInternal(
             std::shared_ptr<ams::fs::IStorage> *out_storage,
             fssystem::NcaFsHeaderReader *out_header_reader,
@@ -962,17 +1006,25 @@ namespace ams::mitm::fs::vgc {
             auto *nca_creator = fssystem::GetVgcStorageOnNcaCreator();
             R_UNLESS(nca_creator != nullptr, ams::fs::ResultNotInitialized());
 
+            const bool with_patch = (base_reader != nullptr);
             std::shared_ptr<fssystem::IAsynchronousAccessSplitter> splitter;
             Result st_rc = ResultSuccess();
-            if (base_reader != nullptr) {
+            if (with_patch) {
                 st_rc = nca_creator->CreateWithPatch(out_storage, std::addressof(splitter), out_header_reader, std::move(base_reader), std::move(target_reader), fs_index);
             } else {
                 st_rc = nca_creator->Create(out_storage, std::addressof(splitter), out_header_reader, std::move(target_reader), fs_index);
             }
             if (R_FAILED(st_rc)) {
-                VgcLog("[mitm][NCA] StorageOnNca %s(idx=%d) FAILED rc=0x%X", log_label, fs_index, st_rc.GetValue());
+                VgcLog("[mitm][NCA] StorageOnNca %s(idx=%d, patch=%d) FAILED rc=0x%X", log_label, fs_index, with_patch ? 1 : 0, st_rc.GetValue());
                 R_RETURN(st_rc);
             }
+            VgcLog("[mitm][NCA][OK] StorageOnNca %s(idx=%d, patch=%d, comp=%d, sparse=%d, enc=%u, hash=%u)",
+                   log_label, fs_index, with_patch ? 1 : 0,
+                   out_header_reader->ExistsCompressionLayer() ? 1 : 0,
+                   out_header_reader->ExistsSparseLayer() ? 1 : 0,
+                   static_cast<unsigned>(out_header_reader->GetEncryptionType()),
+                   static_cast<unsigned>(out_header_reader->GetHashType()));
+            *out_storage = std::make_shared<VgcDiagnosticNcaStorage>(std::move(*out_storage), log_label, fs_index);
             R_SUCCEED();
         }
 
