@@ -46,6 +46,11 @@
 
 **REGLA DE EJECUCIÓN NO BLOQUEANTE:** Nunca esperar internamente a que termine la subida de `StratosNX-CFW.rar` en segundo plano. Todo el proceso de publicación y carga hacia GitHub debe abrirse en una **ventana externa visible de PowerShell** donde el usuario vea el progreso en tiempo real, permitiendo que el agente responda de inmediato.
 
+0. **Verificar que la depuración esté desactivada (OBLIGATORIO antes de empaquetar):**
+   - Revisar `SD_card_root/stratosnx.ini` y confirmar que `log_level=1` (si está en `log_level=2` o superior, cambiarlo a `log_level=1`).
+   - Revisar `SD_card_root/atmosphere/config/system_settings.ini` y confirmar que la depuración esté desactivada (`enable_am_debug_mode = u8!0x0`, `enable_log_manager = u8!0x0`, `enable_sd_card_logging = u8!0x0`).
+   - Si cualquiera de estas opciones estaba activa, desactivarla en `SD_card_root/` (y sincronizar en la microSD si está conectada), incrementar la versión si aplica, crear el commit y subirlo a GitHub (`origin`) y GitLab (`gitlab`) **antes** de comprimir `StratosNX-CFW.rar` y publicar el release.
+
 1. **Verificar commits nuevos y preparar notas:**
    - Ejecutar `git log <ultimo_commit_release>..HEAD --oneline` usando el hash registrado en la sección 1.
    - Confirmar que el commit actual (`HEAD`) ya está subido a `origin/master`.
