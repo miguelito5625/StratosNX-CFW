@@ -71,17 +71,32 @@
           --title "StratosNX CFW v$Version" `
           --notes-file $NotesPath
         ```
-     2. Obtener la `upload_url` del release (`gh api repos/miguelito5625/StratosNX-CFW/releases/tags/v$Version --jq .upload_url`) y el token (`gh auth token`), y subir `StratosNX-CFW.rar` mostrando **barra de progreso en tiempo real** (porcentaje, velocidad y tiempo restante) mediante `curl.exe --progress-bar` (o `gh release upload` como respaldo).
+     2. Obtener la `upload_url` del release (`gh api repos/miguelito5625/StratosNX-CFW/releases/tags/v$Version --jq .upload_url`) y el token (`gh auth token`), y subir `StratosNX-CFW.rar` mostrando **barra de progreso en tiempo real** (porcentaje, velocidad y tiempo restante) mediante `curl.exe --fail --progress-bar ... -o "$RespPath"` **sin canalizar a `| Out-Host`** (para que `curl.exe` dibuje la barra TTY en vivo), con `gh release upload` como respaldo.
      3. Verificar que el asset quedó en estado `"uploaded"` con `gh release view "v$Version" --repo miguelito5625/StratosNX-CFW --json tagName,name,url,assets`.
      4. Si la verificación fue exitosa:
         - Actualizar automáticamente `.agents/rules/releases_github.md` (`Último release publicado en GitHub`, `Último commit incluido en el último release` y nueva fila en **Historial de Releases**).
         - Guardar el registro con `git add .agents/rules/releases_github.md`, `git commit -m "docs(.agents): registrar release v$Version (commit base $CommitShort)"` y subirlo con `git push -u origin master` y `git push gitlab master`.
         - Eliminar el archivo `StratosNX-CFW.rar` y los archivos temporales de `$env:TEMP\stratosnx_release_tmp` (dejando el árbol de Git limpio).
      5. Mostrar un resumen claro en pantalla con la URL final del release (o el error exacto si algo falló) y mantener la ventana abierta para que el usuario pueda revisarlo.
-   - Lanzar la ventana externa de PowerShell **sin esperar a que termine**:
-     ```powershell
-     Start-Process powershell.exe -ArgumentList '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath
-     ```
+   - **IMPORTANTE — Cómo lanzar la ventana externa visible sin que sea cerrada al terminar el comando del agente:**
+     - **NO** usar `Start-Process powershell.exe` ni `Start-Process explorer.exe` directamente desde el shell del agente, porque el `Job Object` de Windows del comando (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) cierra/mata los procesos hijos al finalizar la llamada de herramienta y la ventana nunca llega a verse.
+     - Crear un lanzador `$env:TEMP\stratosnx_release_tmp\lanzar_release.cmd` con:
+       ```bat
+       @echo off
+       title StratosNX CFW Release v<VERSION>
+       powershell.exe -NoExit -ExecutionPolicy Bypass -File "%TEMP%\stratosnx_release_tmp\publicar_release.ps1"
+       ```
+       (y guardar `publicar_release.ps1` en UTF-8 con BOM para que PowerShell 5.1 interprete correctamente tildes y caracteres especiales).
+     - Ejecutarlo desacoplado en la sesión interactiva del usuario (**Sesión 1**) mediante el Programador de Tareas de Windows (`schtasks`) y eliminar inmediatamente la tarea temporal:
+       ```powershell
+       $cmdPath  = Join-Path $env:TEMP 'stratosnx_release_tmp\lanzar_release.cmd'
+       $taskName = 'StratosNX_GitHub_Release_Window'
+       schtasks /create /tn $taskName /tr "`"$cmdPath`"" /sc ONCE /st 00:00 /f | Out-Host
+       schtasks /run /tn $taskName | Out-Host
+       Start-Sleep -Milliseconds 1500
+       schtasks /delete /tn $taskName /f | Out-Null
+       ```
+     - **Verificación obligatoria en un segundo comando independiente:** Confirmar que el proceso `powershell.exe` de `publicar_release.ps1` sigue vivo en `SessionId = 1` tras cerrar el primer comando y que existe una ventana visible (`MainWindowHandle -ne 0`, p. ej. `WindowsTerminal` o `powershell` con título `StratosNX CFW Release v<VERSION>`).
 
 4. **Responder inmediatamente al usuario:**
    - Una vez confirmada la creación del `.rar` y el lanzamiento de la ventana externa de PowerShell, **terminar el turno de inmediato** (sin esperar la subida ni consultar su estado), indicando al usuario:
