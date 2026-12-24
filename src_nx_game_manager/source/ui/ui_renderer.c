@@ -1,4 +1,5 @@
 #include "ui_renderer.h"
+#include "app_icon_data.h"
 #include "../core/logger.h"
 
 #include <math.h>
@@ -44,6 +45,9 @@ static const SDL_Color COL_BADGE_BORDER  = {  56,  75, 106, 255 };
 static const SDL_Color COL_RED           = { 239,  68,  68, 255 };
 static const SDL_Color COL_RED_BG        = {  64,  22,  28, 255 };
 static const SDL_Color COL_AMBER         = { 245, 158,  11, 255 };
+static const SDL_Color COL_AMBER_BG      = {  68,  45,  14, 245 };
+static const SDL_Color COL_AMBER_PILL    = {  76,  48,  14, 255 };
+static const SDL_Color COL_AMBER_LT      = { 252, 211,  77, 255 };
 
 static const SDL_Color COL_TEXT          = { 248, 250, 252, 255 }; /* #F8FAFC */
 static const SDL_Color COL_TEXT_SUB      = { 203, 213, 225, 255 }; /* #CBD5E1 */
@@ -185,32 +189,7 @@ static SDL_Texture *bake_gradient_strip(SDL_Renderer *r, SDL_Color c0, SDL_Color
 
 /* ---- Crisp SDF Vector Icons ---- */
 static SDL_Texture *bake_app_logo_icon(SDL_Renderer *r) {
-    const int W = 44, H = 44;
-    u32 buf[44 * 44];
-    memset(buf, 0, sizeof(buf));
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            float px = (float)x + 0.5f, py = (float)y + 0.5f;
-            float d_outer = sdf_rounded_box(px, py, 22.0f, 22.0f, 20.5f, 20.5f, 9.0f);
-            float d_inner = sdf_rounded_box(px, py, 22.0f, 22.0f, 18.8f, 18.8f, 7.5f);
-            blend_pixel(&buf[y * W + x], 19, 34, 56, clamp01(0.5f - d_outer));
-            blend_pixel(&buf[y * W + x], 34, 211, 238, clamp01(0.5f - d_outer) * clamp01(0.5f + d_inner) * 0.85f);
-
-            /* Inner cartridge body */
-            float d_cart = sdf_rounded_box(px, py, 22.0f, 22.0f, 11.5f, 13.5f, 3.0f);
-            float a_cart = clamp01(0.5f - d_cart);
-            if (a_cart > 0.0f) {
-                if (py < 15.0f) {
-                    blend_pixel(&buf[y * W + x], 239, 68, 68, a_cart);
-                } else if (py > 30.5f) {
-                    blend_pixel(&buf[y * W + x], 59, 130, 246, a_cart);
-                } else {
-                    blend_pixel(&buf[y * W + x], 236, 242, 248, a_cart);
-                }
-            }
-        }
-    }
-    return make_rgba_texture(r, W, H, buf);
+    return make_rgba_texture(r, APP_ICON_W, APP_ICON_H, g_app_icon_rgba);
 }
 
 static SDL_Texture *bake_convert_icon(SDL_Renderer *r) {
@@ -332,10 +311,10 @@ static SDL_Texture *bake_warn_circle_icon(SDL_Renderer *r) {
         for (int x = 0; x < W; x++) {
             float px = (float)x + 0.5f, py = (float)y + 0.5f;
             float dist = sqrtf((px - 17.0f) * (px - 17.0f) + (py - 17.0f) * (py - 17.0f));
-            blend_pixel(&buf[y * W + x], 239, 68, 68, clamp01(0.5f - (dist - 14.5f)));
+            blend_pixel(&buf[y * W + x], 255, 255, 255, clamp01(0.5f - (dist - 14.5f)));
             float bar = sdf_segment(px, py, 17.0f, 9.5f, 17.0f, 18.5f) - 1.7f;
             float dot = sqrtf((px - 17.0f) * (px - 17.0f) + (py - 23.5f) * (py - 23.5f)) - 1.9f;
-            blend_pixel(&buf[y * W + x], 255, 255, 255, clamp01(0.6f - fminf(bar, dot)));
+            blend_pixel(&buf[y * W + x], 16, 24, 38, clamp01(0.6f - fminf(bar, dot)));
         }
     }
     return make_rgba_texture(r, W, H, buf);
@@ -1032,7 +1011,15 @@ void ui_show_toast(UiContext *ui, const char *msg, bool is_success, u32 duration
 
 void ui_show_error(UiContext *ui, const char *title, const char *body) {
     snprintf(ui->error_title, sizeof(ui->error_title), "%s", title ? title : "Error");
-    snprintf(ui->error_body,  sizeof(ui->error_body),  "%s", body  ? body  : "Ocurrio un error inesperado.");
+    snprintf(ui->error_body,  sizeof(ui->error_body),  "%s", body  ? body  : "Ocurrió un error inesperado.");
+    ui->error_is_warning = false;
+    ui->modal = MODAL_ERROR;
+}
+
+void ui_show_warning(UiContext *ui, const char *title, const char *body) {
+    snprintf(ui->error_title, sizeof(ui->error_title), "%s", title ? title : "Aviso");
+    snprintf(ui->error_body,  sizeof(ui->error_body),  "%s", body  ? body  : "");
+    ui->error_is_warning = true;
     ui->modal = MODAL_ERROR;
 }
 
@@ -1178,12 +1165,14 @@ static void render_storage_bars(UiContext *ui, const StorageSnapshot *st) {
 static void render_game_card(UiContext *ui, const InstalledGame *g, SDL_Texture *icon_tex,
                              int x, int y, int w, int h, bool selected) {
     if (selected) {
-        draw_rounded_glow(ui, x, y, w, h, 14, COL_CYAN);
+        SDL_Color accent = g->is_host_override ? COL_AMBER : COL_CYAN;
+        draw_rounded_glow(ui, x, y, w, h, 14, accent);
         draw_rounded_fill(ui, x, y, w, h, 14, COL_CARD_SEL);
-        draw_rounded_border(ui, x, y, w, h, 14, 3, COL_CYAN);
+        draw_rounded_border(ui, x, y, w, h, 14, 3, accent);
     } else {
         draw_rounded_fill(ui, x, y, w, h, 14, COL_CARD);
-        draw_rounded_border(ui, x, y, w, h, 14, 1, COL_CARD_BORDER);
+        draw_rounded_border(ui, x, y, w, h, 14, 1,
+                            g->is_host_override ? (SDL_Color){ 120, 82, 26, 255 } : COL_CARD_BORDER);
     }
 
     /* Official game icon (82x82 with baked rounded corners) */
@@ -1204,8 +1193,10 @@ static void render_game_card(UiContext *ui, const InstalledGame *g, SDL_Texture 
     const int txt_w = w - 124;
     int title_h = draw_text_wrapped(ui, ui->font_card_t, g->name, txt_x, y + 14, txt_w, 3, 19, COL_TEXT);
 
-    char badge[40];
-    if (selected) {
+    char badge[48];
+    if (g->is_host_override) {
+        snprintf(badge, sizeof(badge), "%s • EN USO (R)", g->has_dlc ? "BASE + DLC" : "BASE GAME");
+    } else if (selected) {
         snprintf(badge, sizeof(badge), "%s • READY", g->has_dlc ? "BASE + DLC" : "BASE GAME");
     } else {
         snprintf(badge, sizeof(badge), "%s", g->has_dlc ? "BASE + DLC" : "BASE GAME");
@@ -1216,7 +1207,11 @@ static void render_game_card(UiContext *ui, const InstalledGame *g, SDL_Texture 
     int bw = measure_text_w(ui, ui->font_badge, badge) + 16;
     if (bw > txt_w) bw = txt_w;
 
-    if (selected) {
+    if (g->is_host_override) {
+        draw_rounded_fill(ui, txt_x, badge_y, bw, 22, 6, COL_AMBER_PILL);
+        draw_rounded_border(ui, txt_x, badge_y, bw, 22, 6, 1, COL_AMBER);
+        draw_text(ui, ui->font_badge, badge, txt_x + 8, badge_y + 4, COL_AMBER_LT, bw - 12);
+    } else if (selected) {
         draw_rounded_fill(ui, txt_x, badge_y, bw, 22, 6, COL_EMERALD_PILL);
         draw_rounded_border(ui, txt_x, badge_y, bw, 22, 6, 1, COL_EMERALD);
         draw_text(ui, ui->font_badge, badge, txt_x + 8, badge_y + 4, COL_EMERALD_LT, bw - 12);
@@ -1249,10 +1244,14 @@ static void render_game_card(UiContext *ui, const InstalledGame *g, SDL_Texture 
     if (selected) {
         int px = x + 16;
         int py = y + h - 35;
-        px += draw_text(ui, ui->font_meta, "Press ", px, py + 1, COL_TEXT_SUB, 0);
-        draw_tex(ui->renderer, ui->ico_btn_a, px + 1, py, 18, 18);
-        px += 22;
-        draw_text(ui, ui->font_meta, " to Convert to XCI", px, py + 1, COL_TEXT_SUB, 0);
+        if (g->is_host_override) {
+            draw_text(ui, ui->font_meta, "Bloqueado: abierto con (R)", px, py + 1, COL_AMBER_LT, w - 32);
+        } else {
+            px += draw_text(ui, ui->font_meta, "Press ", px, py + 1, COL_TEXT_SUB, 0);
+            draw_tex(ui->renderer, ui->ico_btn_a, px + 1, py, 18, 18);
+            px += 22;
+            draw_text(ui, ui->font_meta, " to Convert to XCI", px, py + 1, COL_TEXT_SUB, 0);
+        }
     }
 }
 
@@ -1292,8 +1291,8 @@ static void render_grid(UiContext *ui, const GameCatalog *cat) {
         int by = start_y + (card_h * 2 + gap_y - bh) / 2;
         draw_rounded_fill(ui, bx, by, bw, bh, 14, COL_CARD);
         draw_rounded_border(ui, bx, by, bw, bh, 14, 1, COL_CARD_BORDER);
-        draw_text_centered(ui, ui->font_h2, "No se encontraron juegos instalados", bx + bw / 2, by + 40, COL_TEXT, 0);
-        draw_text_centered(ui, ui->font_body, "Instala juegos en NAND o MicroSD para convertirlos a XCI.",
+        draw_text_centered(ui, ui->font_h2, "No se encontraron juegos (> 500 MB)", bx + bw / 2, by + 40, COL_TEXT, 0);
+        draw_text_centered(ui, ui->font_body, "Solo se muestran juegos instalados que ocupen más de 500 MB.",
                            bx + bw / 2, by + 80, COL_MUTED, 0);
         return;
     }
@@ -1819,6 +1818,10 @@ static void render_modal_details(UiContext *ui, const InstalledGame *g, SDL_Text
     }
     draw_text(ui, ui->font_h2, g->name, mx + 110, my + 24, COL_TEXT, mw - 134);
     draw_text(ui, ui->font_body, g->publisher, mx + 110, my + 56, COL_MUTED, mw - 134);
+    if (g->is_host_override) {
+        draw_text(ui, ui->font_badge, "EN USO (MODO R) • CONVERSIÓN BLOQUEADA",
+                  mx + 110, my + 82, COL_AMBER_LT, mw - 134);
+    }
 
     /* Key-value metadata rows */
     char tid_s[32], ver_s[64], loc_s[48];
@@ -1889,19 +1892,26 @@ static void render_modal_details(UiContext *ui, const InstalledGame *g, SDL_Text
     ui->hit.modal_opt_count = 0;
 }
 
-/* ================= Modal Error & Uninstalling Busy ================= */
+/* ================= Modal Error & Warning ================= */
 static void render_modal_error(UiContext *ui) {
-    const int mw = 560, mh = 270;
+    const int mw = 584, mh = 280;
     const int mx = (UI_WIN_W - mw) / 2;
     const int my = (UI_WIN_H - mh) / 2;
 
-    render_modal_backdrop_and_shell(ui, mx, my, mw, mh,
-                                    COL_RED_BG, COL_RED, ui->ico_warn_circle,
-                                    ui->error_title, COL_RED, NULL, 0);
+    SDL_Color box_bg = ui->error_is_warning ? COL_AMBER_BG : COL_RED_BG;
+    SDL_Color accent = ui->error_is_warning ? COL_AMBER    : COL_RED;
+    SDL_Color tcol   = ui->error_is_warning ? COL_AMBER_LT : COL_RED;
 
-    draw_text_wrapped(ui, ui->font_body, ui->error_body, mx + 28, my + 122, mw - 56, 3, 22, COL_TEXT);
-    draw_text(ui, ui->font_meta, "Consulta nx_game_manager.log para detalles técnicos.",
-              mx + 28, my + 190, COL_MUTED, mw - 56);
+    render_modal_backdrop_and_shell(ui, mx, my, mw, mh,
+                                    box_bg, accent, NULL,
+                                    ui->error_title, tcol, NULL, 0);
+    draw_tex_tinted(ui->renderer, ui->ico_warn_circle, mx + 37, my + 33, 34, 34, accent);
+
+    draw_text_wrapped(ui, ui->font_body, ui->error_body, mx + 28, my + 122, mw - 56, 4, 22, COL_TEXT);
+    if (!ui->error_is_warning) {
+        draw_text(ui, ui->font_meta, "Consulta nx_game_manager.log para detalles técnicos.",
+                  mx + 28, my + 198, COL_MUTED, mw - 56);
+    }
 
     int fy = my + mh - 50;
     draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);

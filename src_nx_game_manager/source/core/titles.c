@@ -14,8 +14,55 @@
 #define MAX_CONTENT_INFOS_STEP 64
 #define XCI_HEADER_OVERHEAD    0x20000ULL /* 64 KB XCI/Root/Update/Normal + up to 64 KB Secure HFS0 + padding */
 
-static bool g_ns_inited  = false;
-static bool g_ncm_inited = false;
+static bool g_ns_inited            = false;
+static bool g_ncm_inited           = false;
+static u64  g_host_override_app_id = 0;
+
+static void detect_host_override_app_id(void) {
+    g_host_override_app_id = 0;
+
+    AppletType at = appletGetAppletType();
+    u64 is_app_flag = 0;
+    svcGetInfo(&is_app_flag, InfoType_IsApplication, CUR_PROCESS_HANDLE, 0);
+
+    u64 own_tid = 0;
+    Result rc_svc = svcGetInfo(&own_tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+
+    if (R_FAILED(rc_svc) || own_tid == 0) {
+        if (R_SUCCEEDED(pminfoInitialize())) {
+            u64 my_pid = 0;
+            if (R_SUCCEEDED(svcGetProcessId(&my_pid, CUR_PROCESS_HANDLE)) && my_pid != 0) {
+                pminfoGetProgramId(&own_tid, my_pid);
+            }
+            pminfoExit();
+        }
+    }
+
+    if ((at == AppletType_Application || at == AppletType_SystemApplication || is_app_flag != 0) && own_tid == 0) {
+        if (R_SUCCEEDED(pmdmntInitialize())) {
+            u64 app_pid = 0;
+            if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&app_pid)) && app_pid != 0) {
+                pmdmntGetProgramId(&own_tid, app_pid);
+            }
+            pmdmntExit();
+        }
+    }
+
+    bool is_title_override = (at == AppletType_Application || is_app_flag != 0);
+    if (is_title_override && own_tid != 0 && own_tid != 0x010000000000100DULL) {
+        g_host_override_app_id = own_tid & ~0xFFFULL;
+    }
+
+    LOG_INFO("[TITLES] Launch context: appletType=%d isApp=%llu ownProgramId=0x%016llX hostOverrideAppId=0x%016llX",
+             (int)at,
+             (unsigned long long)is_app_flag,
+             (unsigned long long)own_tid,
+             (unsigned long long)g_host_override_app_id);
+}
+
+u64 titles_get_host_override_app_id(void) {
+    return g_host_override_app_id;
+}
 
 void titles_hex16_lower(const u8 id[16], char out[33]) {
     static const char hex[] = "0123456789abcdef";
@@ -64,6 +111,7 @@ bool titles_init(void) {
     }
     g_ncm_inited = true;
     LOG_INFO("[TITLES] ncmInitialize() succeeded");
+    detect_host_override_app_id();
     return true;
 }
 
@@ -557,6 +605,8 @@ bool titles_scan_installed(GameCatalog *cat) {
     memset(&temp_list, 0, sizeof(temp_list));
     temp_list.ncas = (GameNcaItem *)calloc(TITLE_MAX_NCAS, sizeof(GameNcaItem));
 
+    u32 filtered_small_count = 0;
+
     for (u32 gi = 0; gi < app_count; gi++) {
         u64 aid = app_ids[gi];
         InstalledGame g;
@@ -624,6 +674,16 @@ bool titles_scan_installed(GameCatalog *cat) {
         g.total_bytes         = g.base_bytes + g.update_bytes + g.dlc_bytes;
         g.total_nca_count     = temp_list.nca_count;
         g.unique_rights_count = temp_list.rights_count;
+        g.is_host_override    = (g_host_override_app_id != 0 && aid == g_host_override_app_id);
+
+        /* Show ONLY installed games strictly larger than 500 MB */
+        if (g.total_bytes <= TITLE_MIN_SIZE_BYTES) {
+            filtered_small_count++;
+            LOG_INFO("[TITLES] Filtered small title 0x%016llX (%llu bytes <= 500 MB)",
+                     (unsigned long long)aid, (unsigned long long)g.total_bytes);
+            continue;
+        }
+
         /* Include ticket + cert alignment allowance (up to 4 KB per RightsId) + XCI/HFS0 header overhead */
         g.xci_required_bytes  = XCI_HEADER_OVERHEAD + aligned_payload + (u64)temp_list.rights_count * 4096ULL;
 
@@ -708,7 +768,8 @@ bool titles_scan_installed(GameCatalog *cat) {
         qsort(cat->games, cat->count, sizeof(InstalledGame), compare_games_by_name);
     }
 
-    LOG_INFO("[TITLES] Scan completed: %u installed games found on NAND/MicroSD", (unsigned)cat->count);
+    LOG_INFO("[TITLES] Scan completed: %u installed games > 500 MB found (%u smaller titles filtered)",
+             (unsigned)cat->count, (unsigned)filtered_small_count);
     return true;
 }
 

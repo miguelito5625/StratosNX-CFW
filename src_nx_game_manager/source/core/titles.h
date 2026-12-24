@@ -10,10 +10,11 @@
 extern "C" {
 #endif
 
-#define TITLE_ICON_DIM   128
-#define TITLE_MAX_GAMES  512
-#define TITLE_MAX_NCAS   512
-#define TITLE_MAX_RIGHTS 128
+#define TITLE_ICON_DIM       128
+#define TITLE_MAX_GAMES      512
+#define TITLE_MAX_NCAS       512
+#define TITLE_MAX_RIGHTS     128
+#define TITLE_MIN_SIZE_BYTES (500ULL * 1024ULL * 1024ULL) /* Only display games strictly > 500 MB */
 
 typedef enum {
     TITLE_LOC_SD   = 0,
@@ -48,6 +49,7 @@ typedef struct {
     u32             dlc_nca_count;
     u32             total_nca_count;
     u32             unique_rights_count;
+    bool            is_host_override;     /* True if this game was launched holding R (Title Override) to open NX Game Manager */
 
     bool            has_icon;
     u32            *icon_rgba;            /* Heap allocated TITLE_ICON_DIM * TITLE_ICON_DIM RGBA8888 */
@@ -102,6 +104,9 @@ void titles_content_list_free(GameContentList *list);
 
 /* Uninstalls the application's Base/Update/DLC content from NAND/SD WITHOUT deleting user save data. */
 bool titles_uninstall_game(u64 application_id, char *out_err, size_t out_err_sz);
+
+/* Returns the base ApplicationId of the game used with (R) Title Override to launch this app (0 if none / Album mode). */
+u64 titles_get_host_override_app_id(void);
 
 /* Formats TitleInstallLoc to user-facing string ("NAND", "SD Card", "NAND / SD"). */
 const char *titles_location_str(TitleInstallLoc loc);

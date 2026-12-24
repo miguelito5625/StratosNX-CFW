@@ -180,10 +180,18 @@ static void open_dest_modal(UiContext *ui, StorageSnapshot *st, const GameCatalo
     if (!cat || cat->count == 0 || ui->is_scanning) return;
     if (ui->selected_idx < 0 || ui->selected_idx >= (int)cat->count) return;
 
+    const InstalledGame *g = &cat->games[ui->selected_idx];
+    if (g->is_host_override) {
+        LOG_WARN("[MAIN] Blocked conversion attempt on active (R) override host game 0x%016llX (\"%s\")",
+                 (unsigned long long)g->application_id, g->name);
+        ui_show_warning(ui, "Conversión bloqueada (Modo R)",
+                        "No se puede convertir este juego a XCI porque lo abriste manteniendo (R) para iniciar NX GAME MANAGER. Abre la app desde otro juego o desde el Álbum.");
+        return;
+    }
+
     storage_refresh();
     storage_get_snapshot(st);
 
-    const InstalledGame *g = &cat->games[ui->selected_idx];
     /* Focus first available destination (MicroSD -> USB -> Cancel) */
     if (ui_dest_option_enabled(st, g, 0, NULL, 0))      ui->dest_sel = 0;
     else if (ui_dest_option_enabled(st, g, 1, NULL, 0)) ui->dest_sel = 1;
@@ -204,6 +212,11 @@ static void confirm_dest_selection(UiContext *ui, const StorageSnapshot *st,
     }
 
     const InstalledGame *g = &cat->games[ui->selected_idx];
+    if (g->is_host_override) {
+        ui_show_warning(ui, "Conversión bloqueada (Modo R)",
+                        "No se puede convertir el juego usado con (R) para abrir NX GAME MANAGER.");
+        return;
+    }
     char reason[160];
     if (!ui_dest_option_enabled(st, g, ui->dest_sel, reason, sizeof(reason))) {
         ui_show_toast(ui, reason[0] ? reason : "Destino no disponible.", false, 2600);

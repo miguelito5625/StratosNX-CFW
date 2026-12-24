@@ -1120,6 +1120,11 @@ void xci_builder_exit(XciBuilderJob *job) {
 
 bool xci_builder_start(XciBuilderJob *job, const InstalledGame *game, StorageDest dest) {
     if (!job || !job->inited || !game) return false;
+    if (game->is_host_override) {
+        LOG_WARN("[XCI] Blocked conversion of host R-override game 0x%016llX (\"%s\")",
+                 (unsigned long long)game->application_id, game->name);
+        return false;
+    }
     xci_builder_join_if_finished(job);
     if (job->thread_active) return false;
 

@@ -124,9 +124,10 @@ typedef struct {
     bool          toast_is_success;
     u64           toast_until_tick;
 
-    /* Error modal text */
+    /* Error / Warning modal text */
     char          error_title[128];
     char          error_body[384];
+    bool          error_is_warning;
 
     UiHitboxes    hit;
 } UiContext;
@@ -137,6 +138,7 @@ void ui_exit(UiContext *ui);
 void ui_rebuild_game_icons(UiContext *ui, const GameCatalog *cat);
 void ui_show_toast(UiContext *ui, const char *msg, bool is_success, u32 duration_ms);
 void ui_show_error(UiContext *ui, const char *title, const char *body);
+void ui_show_warning(UiContext *ui, const char *title, const char *body);
 
 /* Helper to check whether MicroSD or USB destination can be selected in Modal A */
 bool ui_dest_option_enabled(const StorageSnapshot *st, const InstalledGame *game, int opt_idx,
