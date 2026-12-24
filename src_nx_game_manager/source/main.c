@@ -1,5 +1,8 @@
+#include "core/file_browser.h"
 #include "core/logger.h"
+#include "core/pkg_analyzer.h"
 #include "core/storage.h"
+#include "core/super_xci_builder.h"
 #include "core/titles.h"
 #include "core/xci_builder.h"
 #include "ui/ui_renderer.h"
@@ -153,6 +156,59 @@ static bool start_async_uninstall(AsyncUninstaller *un, u64 app_id) {
     return true;
 }
 
+/* ---- Background Package Analyzer (for File Browser -> Super XCI Summary) ---- */
+typedef struct {
+    Mutex             lock;
+    Thread            thread;
+    bool              thread_created;
+    bool              running;
+    bool              completed;
+    FileSelectionList sel_copy;
+    const GameCatalog *catalog_ref;
+    SuperXciAnalysis  staging;
+} AsyncPkgAnalyzer;
+
+static void analyzer_worker(void *arg) {
+    AsyncPkgAnalyzer *az = (AsyncPkgAnalyzer *)arg;
+    SuperXciAnalysis tmp;
+    memset(&tmp, 0, sizeof(tmp));
+
+    pkg_analyze_selection(&az->sel_copy, az->catalog_ref, &tmp);
+    storage_refresh();
+
+    mutexLock(&az->lock);
+    pkg_analysis_free(&az->staging);
+    az->staging   = tmp;
+    az->running   = false;
+    az->completed = true;
+    mutexUnlock(&az->lock);
+}
+
+static bool start_async_analysis(AsyncPkgAnalyzer *az, const FileSelectionList *sel,
+                                 const GameCatalog *catalog) {
+    if (!az || !sel || sel->count == 0 || az->thread_created) return false;
+
+    mutexLock(&az->lock);
+    az->running     = true;
+    az->completed   = false;
+    az->sel_copy    = *sel;
+    az->catalog_ref = catalog;
+    mutexUnlock(&az->lock);
+
+    Result rc = threadCreate(&az->thread, analyzer_worker, az, NULL, 0x60000, 0x2C, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&az->thread);
+        if (R_SUCCEEDED(rc)) {
+            az->thread_created = true;
+            return true;
+        }
+        threadClose(&az->thread);
+    }
+    LOG_RC_WARN("[MAIN] Analyzer thread failed, running synchronously", rc);
+    analyzer_worker(az);
+    return true;
+}
+
 /* ---- Navigation Helpers ---- */
 static void clamp_grid_selection(UiContext *ui, int count) {
     if (count <= 0) {
@@ -176,6 +232,29 @@ static void clamp_grid_selection(UiContext *ui, int count) {
     if (ui->scroll_row > max_scroll) ui->scroll_row = max_scroll;
 }
 
+static void clamp_browser_selection(FileBrowserState *fb) {
+    if (!fb || fb->entry_count == 0) {
+        if (fb) { fb->selected_row = 0; fb->scroll_top = 0; }
+        return;
+    }
+    if (fb->selected_row < 0) fb->selected_row = 0;
+    if (fb->selected_row >= (int)fb->entry_count) fb->selected_row = (int)fb->entry_count - 1;
+
+    if (fb->at_root) {
+        fb->scroll_top = 0;
+        return;
+    }
+    if (fb->selected_row < fb->scroll_top) {
+        fb->scroll_top = fb->selected_row;
+    } else if (fb->selected_row >= fb->scroll_top + UI_BROWSER_VISIBLE) {
+        fb->scroll_top = fb->selected_row - UI_BROWSER_VISIBLE + 1;
+    }
+    int max_scroll = ((int)fb->entry_count > UI_BROWSER_VISIBLE)
+                     ? ((int)fb->entry_count - UI_BROWSER_VISIBLE) : 0;
+    if (fb->scroll_top < 0) fb->scroll_top = 0;
+    if (fb->scroll_top > max_scroll) fb->scroll_top = max_scroll;
+}
+
 static void open_dest_modal(UiContext *ui, StorageSnapshot *st, const GameCatalog *cat) {
     if (!cat || cat->count == 0 || ui->is_scanning) return;
     if (ui->selected_idx < 0 || ui->selected_idx >= (int)cat->count) return;
@@ -185,14 +264,13 @@ static void open_dest_modal(UiContext *ui, StorageSnapshot *st, const GameCatalo
         LOG_WARN("[MAIN] Blocked conversion attempt on active (R) override host game 0x%016llX (\"%s\")",
                  (unsigned long long)g->application_id, g->name);
         ui_show_warning(ui, "Conversión bloqueada (Modo R)",
-                        "No se puede convertir este juego a XCI porque lo abriste manteniendo (R) para iniciar NX GAME MANAGER. Abre la app desde otro juego o desde el Álbum.");
+                        "No se puede convertir este juego a XCI porque lo abriste manteniendo (R) para iniciar NX XCI Converter. Abre la app desde otro juego o desde el Álbum.");
         return;
     }
 
     storage_refresh();
     storage_get_snapshot(st);
 
-    /* Focus first available destination (MicroSD -> USB -> Cancel) */
     if (ui_dest_option_enabled(st, g, 0, NULL, 0))      ui->dest_sel = 0;
     else if (ui_dest_option_enabled(st, g, 1, NULL, 0)) ui->dest_sel = 1;
     else                                                ui->dest_sel = 2;
@@ -214,7 +292,7 @@ static void confirm_dest_selection(UiContext *ui, const StorageSnapshot *st,
     const InstalledGame *g = &cat->games[ui->selected_idx];
     if (g->is_host_override) {
         ui_show_warning(ui, "Conversión bloqueada (Modo R)",
-                        "No se puede convertir el juego usado con (R) para abrir NX GAME MANAGER.");
+                        "No se puede convertir el juego usado con (R) para abrir NX XCI Converter.");
         return;
     }
     char reason[160];
@@ -233,8 +311,63 @@ static void confirm_dest_selection(UiContext *ui, const StorageSnapshot *st,
     }
 }
 
+static void trigger_browser_analysis(UiContext *ui, const FileBrowserState *fb,
+                                     AsyncPkgAnalyzer *az, const GameCatalog *cat) {
+    if (!fb || fb->selection.count == 0) {
+        ui_show_toast(ui, "Selecciona al menos un archivo (.nsp/.nsz/.xci/.xcz) con (A).", false, 2600);
+        return;
+    }
+    if (start_async_analysis(az, &fb->selection, cat)) {
+        ui->modal = MODAL_ANALYZING;
+    }
+}
+
+static void confirm_summary_destination(UiContext *ui, const StorageSnapshot *st,
+                                        const SuperXciAnalysis *an, SuperXciBuilderJob *bjob) {
+    if (ui->dest_sel == 2) {
+        ui->modal = MODAL_NONE;
+        return;
+    }
+    char reason[160];
+    if (!ui_summary_dest_enabled(st, an, ui->dest_sel, reason, sizeof(reason))) {
+        ui_show_toast(ui, reason[0] ? reason : "Destino no disponible.", false, 2800);
+        return;
+    }
+
+    StorageDest dest = (ui->dest_sel == 0) ? STORAGE_DEST_SD : STORAGE_DEST_USB;
+    ui->cancel_hold_pct = 0.0f;
+    if (super_xci_builder_start(bjob, an, dest)) {
+        ui->modal = MODAL_BATCH_PROGRESS;
+    } else {
+        ui_show_error(ui, "Error al iniciar Super XCI",
+                      "No se pudo iniciar el hilo de conversión de Super XCI.");
+    }
+}
+
+static void activate_browser_row(UiContext *ui, FileBrowserState *fb, const StorageSnapshot *st) {
+    if (!fb || fb->selected_row < 0 || fb->selected_row >= (int)fb->entry_count) return;
+    const FileBrowserEntry *e = &fb->entries[fb->selected_row];
+    if (!e->enabled) {
+        ui_show_toast(ui, "Unidad no disponible. Conecta un USB compatible.", false, 2200);
+        return;
+    }
+
+    if (e->kind == FB_ENTRY_FILE) {
+        bool now_sel = false;
+        char err[160] = { 0 };
+        if (file_browser_toggle_file(fb, fb->selected_row, &now_sel, err, sizeof(err))) {
+            /* No toast spam on rapid toggle; visual checkbox + counter updates immediately */
+        } else if (err[0]) {
+            ui_show_toast(ui, err, false, 2400);
+        }
+    } else {
+        file_browser_enter_entry(fb, fb->selected_row, st);
+        clamp_browser_selection(fb);
+    }
+}
+
 static bool point_in_rect(int x, int y, SDL_Rect r) {
-    return (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+    return (r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
 }
 
 int main(int argc, char **argv) {
@@ -261,16 +394,22 @@ int main(int argc, char **argv) {
     padInitializeDefault(&pad);
     hidInitializeTouchScreen();
 
-    UiContext        *ui      = (UiContext *)calloc(1, sizeof(UiContext));
-    GameCatalog      *catalog = (GameCatalog *)calloc(1, sizeof(GameCatalog));
-    StorageSnapshot  *storage = (StorageSnapshot *)calloc(1, sizeof(StorageSnapshot));
-    XciBuilderJob    *xci_job = (XciBuilderJob *)calloc(1, sizeof(XciBuilderJob));
-    AsyncTitleScanner *scanner = (AsyncTitleScanner *)calloc(1, sizeof(AsyncTitleScanner));
-    AsyncUninstaller  *uninst  = (AsyncUninstaller *)calloc(1, sizeof(AsyncUninstaller));
+    UiContext          *ui        = (UiContext *)calloc(1, sizeof(UiContext));
+    GameCatalog        *catalog   = (GameCatalog *)calloc(1, sizeof(GameCatalog));
+    StorageSnapshot    *storage   = (StorageSnapshot *)calloc(1, sizeof(StorageSnapshot));
+    XciBuilderJob      *xci_job   = (XciBuilderJob *)calloc(1, sizeof(XciBuilderJob));
+    SuperXciBuilderJob *batch_job = (SuperXciBuilderJob *)calloc(1, sizeof(SuperXciBuilderJob));
+    AsyncTitleScanner  *scanner   = (AsyncTitleScanner *)calloc(1, sizeof(AsyncTitleScanner));
+    AsyncUninstaller   *uninst    = (AsyncUninstaller *)calloc(1, sizeof(AsyncUninstaller));
+    AsyncPkgAnalyzer   *analyzer  = (AsyncPkgAnalyzer *)calloc(1, sizeof(AsyncPkgAnalyzer));
+    FileBrowserState   *browser   = (FileBrowserState *)calloc(1, sizeof(FileBrowserState));
+    SuperXciAnalysis   *analysis  = (SuperXciAnalysis *)calloc(1, sizeof(SuperXciAnalysis));
 
-    if (!ui || !catalog || !storage || !xci_job || !scanner || !uninst) {
+    if (!ui || !catalog || !storage || !xci_job || !batch_job ||
+        !scanner || !uninst || !analyzer || !browser || !analysis) {
         LOG_ERROR("[MAIN] Out of memory allocating core application contexts");
-        free(ui); free(catalog); free(storage); free(xci_job); free(scanner); free(uninst);
+        free(ui); free(catalog); free(storage); free(xci_job); free(batch_job);
+        free(scanner); free(uninst); free(analyzer); free(browser); free(analysis);
         storage_exit();
         if (titles_ok) titles_exit();
         plExit();
@@ -280,12 +419,18 @@ int main(int argc, char **argv) {
 
     mutexInit(&scanner->lock);
     mutexInit(&uninst->lock);
+    mutexInit(&analyzer->lock);
     xci_builder_init(xci_job);
+    super_xci_builder_init(batch_job);
+    file_browser_init(browser);
 
     if (!ui_init(ui)) {
         LOG_ERROR("[MAIN] ui_init failed; aborting");
+        super_xci_builder_exit(batch_job);
         xci_builder_exit(xci_job);
-        free(ui); free(catalog); free(storage); free(xci_job); free(scanner); free(uninst);
+        file_browser_free(browser);
+        free(ui); free(catalog); free(storage); free(xci_job); free(batch_job);
+        free(scanner); free(uninst); free(analyzer); free(browser); free(analysis);
         storage_exit();
         if (titles_ok) titles_exit();
         plExit();
@@ -294,6 +439,8 @@ int main(int argc, char **argv) {
     }
 
     storage_get_snapshot(storage);
+    file_browser_open_root(browser, storage);
+
     if (titles_ok) {
         start_async_title_scan(scanner, ui);
     } else {
@@ -301,22 +448,21 @@ int main(int argc, char **argv) {
                       "No se pudieron inicializar los servicios ns/ncm de Horizon OS.");
     }
 
-    XciJobSnapshot job_snap;
-    memset(&job_snap, 0, sizeof(job_snap));
+    XciJobSnapshot      job_snap;
+    SuperXciJobSnapshot batch_snap;
+    memset(&job_snap,   0, sizeof(job_snap));
+    memset(&batch_snap, 0, sizeof(batch_snap));
 
-    u64 tick_freq        = armGetSystemTickFreq();
-    u64 hold_dir_start   = 0;
-    u64 hold_dir_repeat  = 0;
-    u64 cancel_b_start   = 0;
-    bool prev_usb_avail  = storage->usb.available;
+    u64 tick_freq       = armGetSystemTickFreq();
+    u64 hold_dir_start  = 0;
+    u64 hold_dir_repeat = 0;
+    u64 cancel_b_start  = 0;
+    bool prev_usb_avail = storage->usb.available;
 
-    /* Touch tracking */
-    bool touch_down      = false;
-    int  touch_start_x   = 0;
-    int  touch_start_y   = 0;
-    int  touch_last_x    = 0;
-    int  touch_last_y    = 0;
-    bool touch_dragged   = false;
+    bool touch_down    = false;
+    int  touch_start_x = 0, touch_start_y = 0;
+    int  touch_last_x  = 0, touch_last_y  = 0;
+    bool touch_dragged = false;
 
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -326,10 +472,15 @@ int main(int argc, char **argv) {
         /* 1. Poll async title scan */
         poll_async_title_scan(scanner, ui, catalog, storage);
 
-        /* 2. Poll USB hot-plug events when not actively dumping/uninstalling */
-        if (ui->modal != MODAL_PROGRESS && ui->modal != MODAL_UNINSTALL) {
+        /* 2. Poll USB hot-plug events when idle */
+        if (ui->modal != MODAL_PROGRESS && ui->modal != MODAL_BATCH_PROGRESS &&
+            ui->modal != MODAL_UNINSTALL && ui->modal != MODAL_ANALYZING) {
             if (storage_poll_hotplug()) {
                 storage_get_snapshot(storage);
+                if (ui->screen == SCREEN_FILE_BROWSER) {
+                    file_browser_refresh(browser, storage);
+                    clamp_browser_selection(browser);
+                }
                 if (storage->usb.available && !prev_usb_avail) {
                     char msg[128];
                     snprintf(msg, sizeof(msg), "Unidad USB conectada (%s)", storage->usb.fs_type_str);
@@ -358,13 +509,12 @@ int main(int argc, char **argv) {
                 touch_last_y  = ty;
                 touch_dragged = false;
             } else {
-                int dy_total = ty - touch_start_y;
-                if (abs(tx - touch_start_x) > 20 || abs(dy_total) > 20) {
+                if (abs(tx - touch_start_x) > 20 || abs(ty - touch_start_y) > 20) {
                     touch_dragged = true;
                 }
-                /* Vertical drag scrolling in Main Grid */
-                if (ui->modal == MODAL_NONE && !ui->is_scanning && catalog->count > UI_GRID_VISIBLE) {
-                    int dy_step = ty - touch_last_y;
+                int dy_step = ty - touch_last_y;
+                if (ui->modal == MODAL_NONE && ui->screen == SCREEN_INSTALLED_GAMES &&
+                    !ui->is_scanning && catalog->count > UI_GRID_VISIBLE) {
                     if (dy_step <= -56) {
                         ui->scroll_row++;
                         int total_rows = ((int)catalog->count + UI_GRID_COLS - 1) / UI_GRID_COLS;
@@ -374,6 +524,18 @@ int main(int argc, char **argv) {
                     } else if (dy_step >= 56) {
                         ui->scroll_row--;
                         if (ui->scroll_row < 0) ui->scroll_row = 0;
+                        touch_last_y = ty;
+                    }
+                } else if (ui->modal == MODAL_NONE && ui->screen == SCREEN_FILE_BROWSER &&
+                           !browser->at_root && browser->entry_count > UI_BROWSER_VISIBLE) {
+                    if (dy_step <= -44) {
+                        browser->scroll_top++;
+                        int max_sc = (int)browser->entry_count - UI_BROWSER_VISIBLE;
+                        if (browser->scroll_top > max_sc) browser->scroll_top = max_sc;
+                        touch_last_y = ty;
+                    } else if (dy_step >= 44) {
+                        browser->scroll_top--;
+                        if (browser->scroll_top < 0) browser->scroll_top = 0;
                         touch_last_y = ty;
                     }
                 }
@@ -388,11 +550,9 @@ int main(int argc, char **argv) {
             touch_down = false;
         }
 
-        /* 4. Handle state-specific input & background job transitions */
+        /* 4. Handle active modal states first */
         if (ui->modal == MODAL_PROGRESS) {
             xci_builder_get_snapshot(xci_job, &job_snap);
-
-            /* Hold B (~1.5s) to cancel safely and delete partial .xci */
             if (!job_snap.cancel_requested && (kHeld & HidNpadButton_B)) {
                 u64 now = armGetSystemTick();
                 if (cancel_b_start == 0) cancel_b_start = now;
@@ -426,6 +586,120 @@ int main(int argc, char **argv) {
                                   job_snap.error_msg[0] ? job_snap.error_msg
                                                         : "No se pudo completar el volcado a XCI.");
                 }
+            }
+        } else if (ui->modal == MODAL_BATCH_PROGRESS) {
+            super_xci_builder_get_snapshot(batch_job, &batch_snap);
+            if (!batch_snap.cancel_requested && (kHeld & HidNpadButton_B)) {
+                u64 now = armGetSystemTick();
+                if (cancel_b_start == 0) cancel_b_start = now;
+                u64 held_ms = ((now - cancel_b_start) * 1000ULL) / tick_freq;
+                ui->cancel_hold_pct = (float)held_ms / (float)CANCEL_HOLD_MS;
+                if (held_ms >= CANCEL_HOLD_MS) {
+                    super_xci_builder_request_cancel(batch_job);
+                    ui->cancel_hold_pct = 0.0f;
+                    cancel_b_start = 0;
+                }
+            } else {
+                cancel_b_start      = 0;
+                ui->cancel_hold_pct = 0.0f;
+            }
+
+            if (batch_snap.state != XCI_JOB_RUNNING) {
+                super_xci_builder_join_if_finished(batch_job);
+                cancel_b_start      = 0;
+                ui->cancel_hold_pct = 0.0f;
+                storage_refresh();
+                storage_get_snapshot(storage);
+                if (ui->screen == SCREEN_FILE_BROWSER) {
+                    file_browser_refresh(browser, storage);
+                }
+
+                if (batch_snap.state == XCI_JOB_DONE) {
+                    file_browser_clear_selection(browser);
+                    ui->batch_comp_scroll = 0;
+                    ui->modal             = MODAL_BATCH_COMPLETE;
+                } else if (batch_snap.state == XCI_JOB_CANCELLED) {
+                    ui->modal = MODAL_NONE;
+                    ui_show_toast(ui, "Conversión cancelada. Archivo parcial eliminado.", false, 2800);
+                } else {
+                    ui_show_error(ui, "Error creando Super XCI",
+                                  batch_snap.error_msg[0] ? batch_snap.error_msg
+                                                          : "No se pudo completar el ensamblado Super XCI.");
+                }
+            }
+        } else if (ui->modal == MODAL_ANALYZING) {
+            bool done = false;
+            SuperXciAnalysis swapped;
+            memset(&swapped, 0, sizeof(swapped));
+            mutexLock(&analyzer->lock);
+            if (analyzer->completed && !analyzer->running) {
+                done = true;
+                analyzer->completed = false;
+                swapped = analyzer->staging;
+                memset(&analyzer->staging, 0, sizeof(analyzer->staging));
+            }
+            mutexUnlock(&analyzer->lock);
+
+            if (done) {
+                if (analyzer->thread_created) {
+                    threadWaitForExit(&analyzer->thread);
+                    threadClose(&analyzer->thread);
+                    analyzer->thread_created = false;
+                }
+                pkg_analysis_free(analysis);
+                *analysis = swapped;
+                storage_get_snapshot(storage);
+
+                ui->summary_scroll = 0;
+                if (ui_summary_dest_enabled(storage, analysis, 0, NULL, 0))      ui->dest_sel = 0;
+                else if (ui_summary_dest_enabled(storage, analysis, 1, NULL, 0)) ui->dest_sel = 1;
+                else                                                             ui->dest_sel = 2;
+
+                ui->modal = MODAL_SUPERXCI_SUMMARY;
+            }
+        } else if (ui->modal == MODAL_SUPERXCI_SUMMARY) {
+            int vis_rows = (analysis->blocked_group_count > 0 || analysis->warning_count > 0) ? 3 : 4;
+            int max_sc = ((int)analysis->group_count > vis_rows) ? ((int)analysis->group_count - vis_rows) : 0;
+
+            if (kDown & HidNpadButton_B) {
+                ui->modal = MODAL_NONE;
+            } else if (kDown & HidNpadButton_AnyUp) {
+                ui->dest_sel = (ui->dest_sel + 2) % 3;
+            } else if (kDown & HidNpadButton_AnyDown) {
+                ui->dest_sel = (ui->dest_sel + 1) % 3;
+            } else if ((kDown & (HidNpadButton_L | HidNpadButton_ZL)) && ui->summary_scroll > 0) {
+                ui->summary_scroll--;
+            } else if ((kDown & (HidNpadButton_R | HidNpadButton_ZR)) && ui->summary_scroll < max_sc) {
+                ui->summary_scroll++;
+            } else if (kDown & HidNpadButton_A) {
+                confirm_summary_destination(ui, storage, analysis, batch_job);
+            } else if (tap_released) {
+                if (!point_in_rect(tap_x, tap_y, ui->hit.modal_rect)) {
+                    ui->modal = MODAL_NONE;
+                } else {
+                    for (int i = 0; i < ui->hit.modal_opt_count; i++) {
+                        if (point_in_rect(tap_x, tap_y, ui->hit.modal_opt_rects[i])) {
+                            if (ui->dest_sel == i || i == 2) {
+                                ui->dest_sel = i;
+                                confirm_summary_destination(ui, storage, analysis, batch_job);
+                            } else {
+                                ui->dest_sel = i;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (ui->modal == MODAL_BATCH_COMPLETE) {
+            int max_sc = ((int)batch_snap.output_count > 5) ? ((int)batch_snap.output_count - 5) : 0;
+            if (kDown & (HidNpadButton_A | HidNpadButton_B)) {
+                ui->modal = MODAL_NONE;
+            } else if ((kDown & HidNpadButton_AnyUp) && ui->batch_comp_scroll > 0) {
+                ui->batch_comp_scroll--;
+            } else if ((kDown & HidNpadButton_AnyDown) && ui->batch_comp_scroll < max_sc) {
+                ui->batch_comp_scroll++;
+            } else if (tap_released) {
+                ui->modal = MODAL_NONE;
             }
         } else if (ui->modal == MODAL_UNINSTALL) {
             bool done = false, ok = false;
@@ -531,14 +805,117 @@ int main(int argc, char **argv) {
             } else if (tap_released) {
                 ui->modal = MODAL_NONE;
             }
+        } else if (ui->screen == SCREEN_MODE_SELECT) {
+            /* ---- Screen 0: Mode Selection ---- */
+            if (kDown & HidNpadButton_Plus) {
+                LOG_INFO("[MAIN] (+) pressed on Mode Select: exiting cleanly to Homebrew Menu");
+                break;
+            }
+            if (kDown & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
+                ui->mode_sel = (ui->mode_sel == 0) ? 1 : 0;
+            } else if (kDown & HidNpadButton_A) {
+                if (ui->mode_sel == 0) {
+                    ui->screen = SCREEN_INSTALLED_GAMES;
+                } else {
+                    storage_refresh();
+                    storage_get_snapshot(storage);
+                    file_browser_open_root(browser, storage);
+                    ui->screen = SCREEN_FILE_BROWSER;
+                }
+            }
+            if (tap_released) {
+                for (int i = 0; i < 2; i++) {
+                    if (point_in_rect(tap_x, tap_y, ui->hit.mode_card_rects[i])) {
+                        if (ui->mode_sel == i) {
+                            if (i == 0) {
+                                ui->screen = SCREEN_INSTALLED_GAMES;
+                            } else {
+                                storage_refresh();
+                                storage_get_snapshot(storage);
+                                file_browser_open_root(browser, storage);
+                                ui->screen = SCREEN_FILE_BROWSER;
+                            }
+                        } else {
+                            ui->mode_sel = i;
+                        }
+                        break;
+                    }
+                }
+            }
+        } else if (ui->screen == SCREEN_FILE_BROWSER) {
+            /* ---- Screen 2: Simple Full-Width File Browser ---- */
+            if (kDown & HidNpadButton_Minus) {
+                LOG_INFO("[MAIN] (-) quick exit pressed in File Browser");
+                break;
+            }
+            if (kDown & HidNpadButton_Plus) {
+                trigger_browser_analysis(ui, browser, analyzer, catalog);
+            } else if (kDown & HidNpadButton_B) {
+                if (!file_browser_go_up(browser, storage)) {
+                    ui->screen = SCREEN_MODE_SELECT;
+                } else {
+                    clamp_browser_selection(browser);
+                }
+            } else if (kDown & HidNpadButton_A) {
+                activate_browser_row(ui, browser, storage);
+            } else {
+                bool mv_u = (kDown & HidNpadButton_AnyUp)   != 0;
+                bool mv_d = (kDown & HidNpadButton_AnyDown) != 0;
+                bool any_ud = ((kHeld & (HidNpadButton_AnyUp | HidNpadButton_AnyDown)) != 0);
+                if (mv_u || mv_d) {
+                    hold_dir_start  = armGetSystemTick();
+                    hold_dir_repeat = hold_dir_start;
+                } else if (any_ud) {
+                    u64 now = armGetSystemTick();
+                    if ((now - hold_dir_start) > (tick_freq * 300ULL / 1000ULL) &&
+                        (now - hold_dir_repeat) > (tick_freq * 95ULL / 1000ULL)) {
+                        mv_u = (kHeld & HidNpadButton_AnyUp)   != 0;
+                        mv_d = (kHeld & HidNpadButton_AnyDown) != 0;
+                        hold_dir_repeat = now;
+                    }
+                }
+                if (mv_u && browser->selected_row > 0) {
+                    browser->selected_row--;
+                    clamp_browser_selection(browser);
+                } else if (mv_d && browser->selected_row + 1 < (int)browser->entry_count) {
+                    browser->selected_row++;
+                    clamp_browser_selection(browser);
+                }
+            }
+
+            if (tap_released) {
+                if (point_in_rect(tap_x, tap_y, ui->hit.footer_analyze_rect)) {
+                    trigger_browser_analysis(ui, browser, analyzer, catalog);
+                } else if (point_in_rect(tap_x, tap_y, ui->hit.footer_back_rect)) {
+                    if (!file_browser_go_up(browser, storage)) {
+                        ui->screen = SCREEN_MODE_SELECT;
+                    } else {
+                        clamp_browser_selection(browser);
+                    }
+                } else {
+                    for (int i = 0; i < ui->hit.browser_drawn_count; i++) {
+                        if (point_in_rect(tap_x, tap_y, ui->hit.browser_row_rects[i])) {
+                            int ridx = ui->hit.browser_row_idx[i];
+                            if (browser->selected_row == ridx) {
+                                activate_browser_row(ui, browser, storage);
+                            } else {
+                                browser->selected_row = ridx;
+                                clamp_browser_selection(browser);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
         } else {
-            /* Main Grid Mode */
+            /* ---- Screen 1: Installed Games Grid (Preserved Existing Logic + B Return) ---- */
             if (kDown & HidNpadButton_Plus) {
                 LOG_INFO("[MAIN] (+) pressed: exiting cleanly to Homebrew Menu");
                 break;
             }
-
-            if (!ui->is_scanning && catalog->count > 0) {
+            if (kDown & HidNpadButton_B) {
+                ui->screen = SCREEN_MODE_SELECT;
+            } else if (!ui->is_scanning && catalog->count > 0) {
                 bool mv_l = (kDown & HidNpadButton_AnyLeft)  != 0;
                 bool mv_r = (kDown & HidNpadButton_AnyRight) != 0;
                 bool mv_u = (kDown & HidNpadButton_AnyUp)    != 0;
@@ -593,6 +970,8 @@ int main(int argc, char **argv) {
                         open_dest_modal(ui, storage, catalog);
                     } else if (point_in_rect(tap_x, tap_y, ui->hit.footer_details_rect)) {
                         ui->modal = MODAL_DETAILS;
+                    } else if (point_in_rect(tap_x, tap_y, ui->hit.footer_back_rect)) {
+                        ui->screen = SCREEN_MODE_SELECT;
                     } else {
                         for (int i = 0; i < ui->hit.card_drawn_count; i++) {
                             if (point_in_rect(tap_x, tap_y, ui->hit.card_rects[i])) {
@@ -608,14 +987,17 @@ int main(int argc, char **argv) {
                         }
                     }
                 }
+            } else if (tap_released && point_in_rect(tap_x, tap_y, ui->hit.footer_back_rect)) {
+                ui->screen = SCREEN_MODE_SELECT;
             }
         }
 
         /* 5. Render frame at VSync 60 FPS */
-        ui_render(ui, storage, catalog, &job_snap);
+        ui_render(ui, storage, catalog, &job_snap, browser, analysis, &batch_snap);
     }
 
-    /* Clean shutdown: wait for any active background workers before freeing services */
+    /* Clean shutdown */
+    super_xci_builder_exit(batch_job);
     xci_builder_exit(xci_job);
     if (scanner->thread_created) {
         threadWaitForExit(&scanner->thread);
@@ -625,6 +1007,13 @@ int main(int argc, char **argv) {
         threadWaitForExit(&uninst->thread);
         threadClose(&uninst->thread);
     }
+    if (analyzer->thread_created) {
+        threadWaitForExit(&analyzer->thread);
+        threadClose(&analyzer->thread);
+    }
+    pkg_analysis_free(&analyzer->staging);
+    pkg_analysis_free(analysis);
+    file_browser_free(browser);
     titles_catalog_free(&scanner->staging);
     titles_catalog_free(catalog);
 
@@ -633,12 +1022,8 @@ int main(int argc, char **argv) {
     if (titles_ok) titles_exit();
     plExit();
 
-    free(ui);
-    free(catalog);
-    free(storage);
-    free(xci_job);
-    free(scanner);
-    free(uninst);
+    free(ui); free(catalog); free(storage); free(xci_job); free(batch_job);
+    free(scanner); free(uninst); free(analyzer); free(browser); free(analysis);
 
     logger_exit();
     return 0;

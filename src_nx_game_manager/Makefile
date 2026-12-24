@@ -14,13 +14,13 @@ PORTLIBS := $(DEVKITPRO)/portlibs/switch
 #---------------------------------------------------------------------------------
 # TARGET is the name of the output (.nro)
 #---------------------------------------------------------------------------------
-TARGET		:=	NXGameManager
+TARGET		:=	NXXCIConverter
 BUILD		:=	build
 SOURCES		:=	source source/core source/ui
 DATA		:=	data
 INCLUDES	:=	source
 
-APP_TITLE	:=	NX GAME MANAGER
+APP_TITLE	:=	NX XCI Converter
 APP_AUTHOR	:=	StratosNX CFW Team
 APP_VERSION	:=	1.0.0
 APP_ICON	:=	$(TOPDIR)/icon.jpg
@@ -33,7 +33,8 @@ ARCH		:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS		:=	-g -Wall -Wextra -O2 -ffunction-sections \
 				$(ARCH) $(DEFINES) \
 				-I$(PORTLIBS)/include/SDL2 \
-				-I$(PORTLIBS)/include/freetype2
+				-I$(PORTLIBS)/include/freetype2 \
+				-I$(TOPDIR)/../repoatmosphere/libraries/libstratosphere/source/util
 
 CFLAGS		+=	$(INCLUDE) -D__SWITCH__
 

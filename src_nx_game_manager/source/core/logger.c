@@ -8,8 +8,8 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#define LOG_FALLBACK_DIR "sdmc:/switch/NXGameManager"
-#define LOG_FILENAME     "nx_game_manager.log"
+#define LOG_FALLBACK_DIR "sdmc:/switch/NXXCIConverter"
+#define LOG_FILENAME     "nx_xci_converter.log"
 
 static Mutex g_log_lock;
 static bool  g_log_lock_inited = false;
@@ -135,7 +135,7 @@ bool logger_init(const char *argv0) {
         format_timestamp(ts, sizeof(ts));
         fprintf(g_log_fp,
                 "\n======================================================================\n"
-                "[%s] [INFO] NX GAME MANAGER v1.0.0 starting (argv0=\"%s\", log=\"%s\")\n",
+                "[%s] [INFO] NX XCI CONVERTER v1.0.0 starting (argv0=\"%s\", log=\"%s\")\n",
                 ts, argv0 ? argv0 : "<null>", g_log_path);
         fflush(g_log_fp);
     }
@@ -150,7 +150,7 @@ void logger_exit(void) {
     if (g_log_fp) {
         char ts[80];
         format_timestamp(ts, sizeof(ts));
-        fprintf(g_log_fp, "[%s] [INFO] NX GAME MANAGER shutting down cleanly.\n", ts);
+        fprintf(g_log_fp, "[%s] [INFO] NX XCI CONVERTER shutting down cleanly.\n", ts);
         fflush(g_log_fp);
         fclose(g_log_fp);
         g_log_fp = NULL;

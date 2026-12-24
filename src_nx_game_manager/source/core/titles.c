@@ -545,9 +545,9 @@ static void format_display_version(const char *raw, u32 cnmt_ver, char *out, siz
 
 /* Supports both classic uncompressed NACP (16 languages) and HOS 20.0.0+ raw DEFLATE compressed
  * titles block (offset 0x3403 == 1, uint16 comp_len at 0x0000 + deflate stream at 0x0002). */
-static void extract_nacp_title_author(NacpStruct *nacp,
-                                      char *out_name, size_t out_name_sz,
-                                      char *out_author, size_t out_author_sz) {
+void titles_extract_nacp_info(NacpStruct *nacp,
+                              char *out_name, size_t out_name_sz,
+                              char *out_author, size_t out_author_sz) {
     if (!nacp || !out_name || out_name_sz == 0) return;
     out_name[0] = '\0';
     if (out_author && out_author_sz > 0) out_author[0] = '\0';
@@ -804,7 +804,7 @@ bool titles_scan_installed(GameCatalog *cat) {
         }
 
         if (got_ctrl) {
-            extract_nacp_title_author(&ctrl->nacp, g.name, sizeof(g.name), g.publisher, sizeof(g.publisher));
+            titles_extract_nacp_info(&ctrl->nacp, g.name, sizeof(g.name), g.publisher, sizeof(g.publisher));
             format_display_version(ctrl->nacp.display_version,
                                    g.has_update ? g.update_version : g.base_version,
                                    g.display_version, sizeof(g.display_version));

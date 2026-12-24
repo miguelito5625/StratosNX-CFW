@@ -1,4 +1,4 @@
-﻿# build_nx_game_manager.ps1 — Compila y empaqueta NX GAME MANAGER (NXGameManager.nro)
+﻿# build_nx_game_manager.ps1 — Compila y empaqueta NX XCI Converter (NXXCIConverter.nro)
 param(
     [switch]$Clean
 )
@@ -15,16 +15,16 @@ if ($Clean) {
     & make clean
 }
 
-Write-Host "[MAKE] Compilando NXGameManager.nro via Makefile..."
-& make -j4
+Write-Host "[MAKE] Compilando NXXCIConverter.nro via Makefile..."
+& make -j8
 if ($LASTEXITCODE -ne 0) {
-    throw "Falló la compilación de NXGameManager.nro"
+    throw "Falló la compilación de NXXCIConverter.nro"
 }
 
-$nroSrc = Join-Path $AppDir "NXGameManager.nro"
-$dstDir = Join-Path $RepoRoot "SD_card_root\switch\NXGameManager"
+$nroSrc = Join-Path $AppDir "NXXCIConverter.nro"
+$dstDir = Join-Path $RepoRoot "SD_card_root\switch\NXXCIConverter"
 New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
-$nroDst = Join-Path $dstDir "NXGameManager.nro"
+$nroDst = Join-Path $dstDir "NXXCIConverter.nro"
 Copy-Item $nroSrc $nroDst -Force
 
 $hash = (Get-FileHash $nroDst -Algorithm SHA256).Hash

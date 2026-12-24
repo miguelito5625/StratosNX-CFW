@@ -52,6 +52,9 @@ bool storage_poll_hotplug(void);
 /* Copies a thread-safe snapshot of current SD & USB storage status. */
 void storage_get_snapshot(StorageSnapshot *out);
 
+/* Copies all currently mounted USB volumes (for File Browser root listing). Returns count written. */
+u32 storage_get_usb_volumes(StorageVolumeInfo *out_vols, u32 max_vols);
+
 /* Ensures "<mount_root>/games" exists on the chosen target and fills out_dir (no trailing slash). */
 bool storage_ensure_games_dir(StorageDest dest, char *out_dir, size_t out_dir_sz,
                               char *out_display_dir, size_t out_disp_sz,

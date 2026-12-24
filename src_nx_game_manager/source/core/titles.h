@@ -114,6 +114,11 @@ const char *titles_location_str(TitleInstallLoc loc);
 /* Formats a 16-byte ID (NcmContentId or FsRightsId) to 32 lowercase hex chars. */
 void titles_hex16_lower(const u8 id[16], char out[33]);
 
+/* Extracts title & publisher from a raw NacpStruct (supports HOS 20.0.0+ DEFLATE compressed titles). */
+void titles_extract_nacp_info(NacpStruct *nacp,
+                              char *out_name, size_t out_name_sz,
+                              char *out_author, size_t out_author_sz);
+
 #ifdef __cplusplus
 }
 #endif

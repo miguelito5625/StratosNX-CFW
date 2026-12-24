@@ -16,14 +16,14 @@ typedef enum {
 } LogLevel;
 
 /* Initializes the thread-safe file logger.
- * Detects the .nro parent directory from argv0 (fallback: sdmc:/switch/NXGameManager/)
- * and opens <dir>/nx_game_manager.log. Flushes after every entry. */
+ * Detects the .nro parent directory from argv0 (fallback: sdmc:/switch/NXXCIConverter/)
+ * and opens <dir>/nx_xci_converter.log. Flushes after every entry. */
 bool logger_init(const char *argv0);
 
 /* Flushes and closes the log file cleanly. */
 void logger_exit(void);
 
-/* Returns the full resolved log file path (e.g. "sdmc:/switch/NXGameManager/nx_game_manager.log"). */
+/* Returns the full resolved log file path (e.g. "sdmc:/switch/NXXCIConverter/nx_xci_converter.log"). */
 const char *logger_get_path(void);
 
 /* Returns the detected .nro base directory without trailing slash. */

@@ -189,7 +189,294 @@ static SDL_Texture *bake_gradient_strip(SDL_Renderer *r, SDL_Color c0, SDL_Color
 
 /* ---- Crisp SDF Vector Icons ---- */
 static SDL_Texture *bake_app_logo_icon(SDL_Renderer *r) {
-    return make_rgba_texture(r, APP_ICON_W, APP_ICON_H, g_app_icon_rgba);
+    /* Circular glowing cyan-to-purple double-arrow convert emblem matching NX XCI Converter design */
+    const int W = 48, H = 48;
+    u32 *buf = (u32 *)calloc((size_t)W * H, sizeof(u32));
+    if (!buf) return make_rgba_texture(r, APP_ICON_W, APP_ICON_H, g_app_icon_rgba);
+
+    const float cx = 24.0f, cy = 24.0f;
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float dx = px - cx, dy = py - cy;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float ang  = atan2f(dy, dx); /* -pi..pi */
+
+            /* Subtle dark glowing circle backdrop */
+            float bg_a = clamp01(0.5f - (dist - 21.0f));
+            blend_pixel(&buf[y * W + x], 16, 30, 54, bg_a * 0.92f);
+
+            /* Soft outer halo */
+            float halo = clamp01(1.0f - fabsf(dist - 18.0f) / 6.0f);
+            float gt = clamp01((px + py) / 96.0f);
+            u8 hr = (u8)(34.0f + (139.0f - 34.0f) * gt);
+            u8 hg = (u8)(211.0f + (92.0f - 211.0f) * gt);
+            u8 hb = (u8)(238.0f + (246.0f - 238.0f) * gt);
+            blend_pixel(&buf[y * W + x], hr, hg, hb, halo * halo * 0.25f);
+
+            /* Top cyan arc: angle -2.65 .. -0.35 rad */
+            float ring_d = fabsf(dist - 14.2f) - 2.3f;
+            if (ang >= -2.70f && ang <= -0.32f) {
+                blend_pixel(&buf[y * W + x], 34, 211, 238, clamp01(0.6f - ring_d));
+            }
+            /* Bottom purple arc: angle 0.44 .. 2.82 rad */
+            if (ang >= 0.44f && ang <= 2.82f) {
+                blend_pixel(&buf[y * W + x], 139, 92, 246, clamp01(0.6f - ring_d));
+            }
+
+            /* Top-right arrowhead (cyan) */
+            float ah1 = sdf_segment(px, py, 33.5f, 12.2f, 38.2f, 19.2f) - 2.1f;
+            float ah2 = sdf_segment(px, py, 30.8f, 19.6f, 38.2f, 19.2f) - 2.1f;
+            blend_pixel(&buf[y * W + x], 56, 224, 248, clamp01(0.6f - fminf(ah1, ah2)));
+
+            /* Bottom-left arrowhead (purple) */
+            float bh1 = sdf_segment(px, py, 14.5f, 35.8f, 9.8f, 28.8f) - 2.1f;
+            float bh2 = sdf_segment(px, py, 17.2f, 28.4f, 9.8f, 28.8f) - 2.1f;
+            blend_pixel(&buf[y * W + x], 167, 139, 250, clamp01(0.6f - fminf(bh1, bh2)));
+        }
+    }
+    SDL_Texture *tex = make_rgba_texture(r, W, H, buf);
+    free(buf);
+    return tex;
+}
+
+static SDL_Texture *bake_mode_installed_art(SDL_Renderer *r) {
+    /* Stylized Nintendo Switch + conversion arrows + GameCard (220x128) */
+    const int W = 220, H = 128;
+    u32 *buf = (u32 *)calloc((size_t)W * H, sizeof(u32));
+    if (!buf) return NULL;
+
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+
+            /* Subtle cyan/purple ambient glow behind console */
+            float gdx = (px - 108.0f) / 96.0f, gdy = (py - 62.0f) / 52.0f;
+            float glow = clamp01(1.0f - sqrtf(gdx * gdx + gdy * gdy));
+            blend_pixel(&buf[y * W + x], 34, 211, 238, glow * glow * 0.22f);
+
+            /* Left Joy-Con (Cyan) */
+            float ljc = sdf_rounded_box(px, py, 44.0f, 60.0f, 16.0f, 40.0f, 12.0f);
+            float ljc_clip = px - 59.0f;
+            float ljc_d = fmaxf(ljc, ljc_clip);
+            blend_pixel(&buf[y * W + x], 28, 198, 228, clamp01(0.5f - ljc_d));
+            blend_pixel(&buf[y * W + x], 103, 232, 249, clamp01(0.5f - (fabsf(ljc_d) - 1.1f)) * 0.7f);
+            /* Left stick & buttons */
+            float lstick = sqrtf((px - 44.0f) * (px - 44.0f) + (py - 46.0f) * (py - 46.0f)) - 5.5f;
+            blend_pixel(&buf[y * W + x], 16, 44, 68, clamp01(0.5f - lstick));
+            float lb1 = sqrtf((px - 44.0f) * (px - 44.0f) + (py - 64.0f) * (py - 64.0f)) - 2.3f;
+            float lb2 = sqrtf((px - 44.0f) * (px - 44.0f) + (py - 74.0f) * (py - 74.0f)) - 2.3f;
+            float lb3 = sqrtf((px - 39.0f) * (px - 39.0f) + (py - 69.0f) * (py - 69.0f)) - 2.3f;
+            float lb4 = sqrtf((px - 49.0f) * (px - 49.0f) + (py - 69.0f) * (py - 69.0f)) - 2.3f;
+            blend_pixel(&buf[y * W + x], 16, 44, 68, clamp01(0.5f - fminf(fminf(lb1, lb2), fminf(lb3, lb4))));
+
+            /* Right Joy-Con (Purple) */
+            float rjc = sdf_rounded_box(px, py, 174.0f, 60.0f, 16.0f, 40.0f, 12.0f);
+            float rjc_clip = 159.0f - px;
+            float rjc_d = fmaxf(rjc, rjc_clip);
+            blend_pixel(&buf[y * W + x], 124, 72, 238, clamp01(0.5f - rjc_d));
+            blend_pixel(&buf[y * W + x], 167, 139, 250, clamp01(0.5f - (fabsf(rjc_d) - 1.1f)) * 0.7f);
+            float rstick = sqrtf((px - 174.0f) * (px - 174.0f) + (py - 70.0f) * (py - 70.0f)) - 5.5f;
+            blend_pixel(&buf[y * W + x], 28, 22, 68, clamp01(0.5f - rstick));
+            float rb1 = sqrtf((px - 174.0f) * (px - 174.0f) + (py - 41.0f) * (py - 41.0f)) - 2.3f;
+            float rb2 = sqrtf((px - 174.0f) * (px - 174.0f) + (py - 51.0f) * (py - 51.0f)) - 2.3f;
+            float rb3 = sqrtf((px - 169.0f) * (px - 169.0f) + (py - 46.0f) * (py - 46.0f)) - 2.3f;
+            float rb4 = sqrtf((px - 179.0f) * (px - 179.0f) + (py - 46.0f) * (py - 46.0f)) - 2.3f;
+            blend_pixel(&buf[y * W + x], 28, 22, 68, clamp01(0.5f - fminf(fminf(rb1, rb2), fminf(rb3, rb4))));
+
+            /* Switch Console Body & Screen */
+            float body = sdf_rounded_box(px, py, 109.0f, 60.0f, 51.0f, 40.0f, 4.0f);
+            blend_pixel(&buf[y * W + x], 18, 28, 46, clamp01(0.5f - body));
+            blend_pixel(&buf[y * W + x], 68, 92, 128, clamp01(0.5f - (fabsf(body) - 1.0f)));
+
+            float scr = sdf_rounded_box(px, py, 109.0f, 60.0f, 44.0f, 32.0f, 3.0f);
+            blend_pixel(&buf[y * W + x], 11, 19, 34, clamp01(0.5f - scr));
+
+            /* Subtle Home screen game tiles inside Switch display */
+            for (int t = 0; t < 3; t++) {
+                float tx = 81.0f + (float)t * 24.0f;
+                float td = sdf_rounded_box(px, py, tx, 54.0f, 9.5f, 9.5f, 2.5f);
+                blend_pixel(&buf[y * W + x], 28, 52, 82, clamp01(0.5f - td));
+                blend_pixel(&buf[y * W + x], 56, 189, 248, clamp01(0.5f - (fabsf(td) - 0.8f)) * 0.55f);
+            }
+
+            /* Central glowing cyan convert arrows over screen */
+            float adx = px - 109.0f, ady = py - 68.0f;
+            float adist = sqrtf(adx * adx + ady * ady);
+            float aang  = atan2f(ady, adx);
+            float aring = fabsf(adist - 14.5f) - 2.2f;
+            if ((aang >= -2.5f && aang <= -0.4f) || (aang >= 0.6f && aang <= 2.7f)) {
+                blend_pixel(&buf[y * W + x], 56, 224, 248, clamp01(0.6f - aring));
+            }
+            float ar1 = sdf_segment(px, py, 120.5f, 57.5f, 125.0f, 64.5f) - 1.9f;
+            float ar2 = sdf_segment(px, py, 117.0f, 64.5f, 125.0f, 64.5f) - 1.9f;
+            float al1 = sdf_segment(px, py, 97.5f, 78.5f, 93.0f, 71.5f) - 1.9f;
+            float al2 = sdf_segment(px, py, 101.0f, 71.5f, 93.0f, 71.5f) - 1.9f;
+            blend_pixel(&buf[y * W + x], 103, 232, 249, clamp01(0.6f - fminf(fminf(ar1, ar2), fminf(al1, al2))));
+
+            /* Foreground Switch GameCard cartridge (bottom-right) */
+            float ccx = 148.0f, ccy = 86.0f;
+            float ca = 0.24f;
+            float rpx = (px - ccx) * cosf(ca) + (py - ccy) * sinf(ca);
+            float rpy = -(px - ccx) * sinf(ca) + (py - ccy) * cosf(ca);
+            float card = sdf_rounded_box(rpx, rpy, 0.0f, 0.0f, 18.0f, 24.0f, 3.5f);
+            float notch = (18.0f - rpx) + (rpy + 24.0f) - 8.0f;
+            card = fmaxf(card, -notch);
+            blend_pixel(&buf[y * W + x], 34, 46, 68, clamp01(0.5f - card));
+            blend_pixel(&buf[y * W + x], 148, 163, 184, clamp01(0.5f - (fabsf(card) - 1.1f)));
+
+            /* Cartridge white sticker with red top band */
+            float lbl = sdf_rounded_box(rpx, rpy, 0.0f, 3.0f, 13.5f, 16.5f, 2.0f);
+            float a_lbl = clamp01(0.5f - lbl);
+            if (a_lbl > 0.01f) {
+                if (rpy < -5.0f) blend_pixel(&buf[y * W + x], 239, 68, 68, a_lbl);
+                else             blend_pixel(&buf[y * W + x], 236, 242, 248, a_lbl);
+            }
+        }
+    }
+    SDL_Texture *tex = make_rgba_texture(r, W, H, buf);
+    free(buf);
+    return tex;
+}
+
+static SDL_Texture *bake_mode_storage_art(SDL_Renderer *r) {
+    /* Stylized Folder + MicroSD + Transfer Arrows + NSZ/XCI File + USB Drive (220x128) */
+    const int W = 220, H = 128;
+    u32 *buf = (u32 *)calloc((size_t)W * H, sizeof(u32));
+    if (!buf) return NULL;
+
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+
+            /* Subtle purple/slate ambient glow */
+            float gdx = (px - 110.0f) / 96.0f, gdy = (py - 62.0f) / 52.0f;
+            float glow = clamp01(1.0f - sqrtf(gdx * gdx + gdy * gdy));
+            blend_pixel(&buf[y * W + x], 124, 58, 237, glow * glow * 0.20f);
+
+            /* Left: Folder silhouette */
+            float ftab = sdf_rounded_box(px, py, 56.0f, 38.0f, 16.0f, 7.0f, 3.0f);
+            float fbdy = sdf_rounded_box(px, py, 74.0f, 64.0f, 34.0f, 24.0f, 5.0f);
+            float fld  = fminf(ftab, fbdy);
+            blend_pixel(&buf[y * W + x], 58, 76, 106, clamp01(0.5f - fld));
+            blend_pixel(&buf[y * W + x], 130, 154, 188, clamp01(0.5f - (fabsf(fld) - 1.1f)));
+
+            /* Overlapping MicroSD card (bottom-left) */
+            float sd = sdf_rounded_box(px, py, 94.0f, 84.0f, 16.0f, 21.0f, 3.0f);
+            float sd_cut = (px - 78.0f) + (py - 63.0f) - 9.0f;
+            sd = fmaxf(sd, -sd_cut);
+            blend_pixel(&buf[y * W + x], 30, 44, 68, clamp01(0.5f - sd));
+            blend_pixel(&buf[y * W + x], 56, 208, 238, clamp01(0.5f - (fabsf(sd) - 1.2f)));
+            for (int p = 0; p < 4; p++) {
+                float pin = sdf_rounded_box(px, py, 88.0f + (float)p * 5.0f, 71.0f, 1.4f, 4.0f, 0.5f);
+                blend_pixel(&buf[y * W + x], 148, 163, 184, clamp01(0.5f - pin));
+            }
+
+            /* Top curved transfer arrow (folder -> package) */
+            float a1 = sdf_segment(px, py, 82.0f, 26.0f, 114.0f, 26.0f) - 2.0f;
+            float a2 = sdf_segment(px, py, 108.0f, 20.0f, 116.0f, 26.0f) - 1.8f;
+            float a3 = sdf_segment(px, py, 108.0f, 32.0f, 116.0f, 26.0f) - 1.8f;
+            blend_pixel(&buf[y * W + x], 148, 163, 184, clamp01(0.6f - fminf(a1, fminf(a2, a3))));
+
+            /* Center-right: Package file card (NSP/NSZ/XCI) */
+            float doc = sdf_rounded_box(px, py, 134.0f, 54.0f, 19.0f, 25.0f, 4.0f);
+            blend_pixel(&buf[y * W + x], 42, 56, 84, clamp01(0.5f - doc));
+            blend_pixel(&buf[y * W + x], 148, 163, 184, clamp01(0.5f - (fabsf(doc) - 1.1f)));
+            float pill = sdf_rounded_box(px, py, 134.0f, 54.0f, 16.0f, 9.0f, 3.0f);
+            blend_pixel(&buf[y * W + x], 34, 62, 104, clamp01(0.5f - pill));
+            blend_pixel(&buf[y * W + x], 96, 165, 250, clamp01(0.5f - (fabsf(pill) - 1.0f)));
+
+            /* Bottom-right: Tilted USB flash drive (Purple accent) */
+            float ucx = 166.0f, ucy = 76.0f;
+            float ua = 0.65f;
+            float upx = (px - ucx) * cosf(ua) + (py - ucy) * sinf(ua);
+            float upy = -(px - ucx) * sinf(ua) + (py - ucy) * cosf(ua);
+            float uplug = sdf_rounded_box(upx, upy, 0.0f, -20.0f, 8.0f, 8.0f, 1.5f);
+            float ubody = sdf_rounded_box(upx, upy, 0.0f, 6.0f, 12.0f, 18.0f, 4.5f);
+            blend_pixel(&buf[y * W + x], 186, 198, 218, clamp01(0.5f - uplug));
+            blend_pixel(&buf[y * W + x], 58, 48, 98, clamp01(0.5f - ubody));
+            blend_pixel(&buf[y * W + x], 167, 139, 250, clamp01(0.5f - (fabsf(ubody) - 1.3f)));
+        }
+    }
+    SDL_Texture *tex = make_rgba_texture(r, W, H, buf);
+    free(buf);
+    return tex;
+}
+
+static SDL_Texture *bake_folder_icon(SDL_Renderer *r) {
+    const int W = 26, H = 22;
+    u32 buf[26 * 22];
+    memset(buf, 0, sizeof(buf));
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float tab  = sdf_rounded_box(px, py, 7.5f, 5.5f, 5.5f, 3.0f, 1.5f);
+            float body = sdf_rounded_box(px, py, 13.0f, 13.0f, 11.0f, 7.0f, 2.2f);
+            blend_pixel(&buf[y * W + x], 255, 255, 255, clamp01(0.5f - fminf(tab, body)));
+        }
+    }
+    return make_rgba_texture(r, W, H, buf);
+}
+
+static SDL_Texture *bake_folder_up_icon(SDL_Renderer *r) {
+    const int W = 26, H = 22;
+    u32 buf[26 * 22];
+    memset(buf, 0, sizeof(buf));
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float tab  = sdf_rounded_box(px, py, 7.5f, 5.5f, 5.5f, 3.0f, 1.5f);
+            float body = sdf_rounded_box(px, py, 13.0f, 13.0f, 11.0f, 7.0f, 2.2f);
+            float a_bg = clamp01(0.5f - fminf(tab, body));
+            blend_pixel(&buf[y * W + x], 255, 255, 255, a_bg);
+
+            float stem = sdf_segment(px, py, 13.0f, 9.5f, 13.0f, 17.0f) - 1.1f;
+            float al   = sdf_segment(px, py, 9.5f, 13.0f, 13.0f, 9.5f) - 1.1f;
+            float ar   = sdf_segment(px, py, 16.5f, 13.0f, 13.0f, 9.5f) - 1.1f;
+            blend_pixel(&buf[y * W + x], 16, 24, 40, clamp01(0.6f - fminf(stem, fminf(al, ar))));
+        }
+    }
+    return make_rgba_texture(r, W, H, buf);
+}
+
+static SDL_Texture *bake_checkbox_icon(SDL_Renderer *r, bool checked) {
+    const int W = 22, H = 22;
+    u32 buf[22 * 22];
+    memset(buf, 0, sizeof(buf));
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float box = sdf_rounded_box(px, py, 11.0f, 11.0f, 8.8f, 8.8f, 4.0f);
+            if (checked) {
+                blend_pixel(&buf[y * W + x], 16, 185, 129, clamp01(0.5f - box));
+                blend_pixel(&buf[y * W + x], 52, 211, 153, clamp01(0.5f - (fabsf(box) - 0.8f)));
+                float c1 = sdf_segment(px, py, 6.2f, 11.4f, 9.6f, 14.8f) - 1.35f;
+                float c2 = sdf_segment(px, py, 9.6f, 14.8f, 16.0f, 7.2f) - 1.35f;
+                blend_pixel(&buf[y * W + x], 10, 32, 26, clamp01(0.6f - fminf(c1, c2)));
+            } else {
+                blend_pixel(&buf[y * W + x], 18, 28, 46, clamp01(0.5f - box));
+                blend_pixel(&buf[y * W + x], 92, 114, 148, clamp01(0.5f - (fabsf(box) - 1.1f)));
+            }
+        }
+    }
+    return make_rgba_texture(r, W, H, buf);
+}
+
+static SDL_Texture *bake_arrows_lr_icon(SDL_Renderer *r) {
+    const int W = 24, H = 16;
+    u32 buf[24 * 16];
+    memset(buf, 0, sizeof(buf));
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float l_w = (px - 2.5f) * 0.65f;
+            float a_l = (px >= 2.5f && px <= 10.0f) ? clamp01(l_w - fabsf(py - 8.0f) + 0.5f) : 0.0f;
+            float r_w = (21.5f - px) * 0.65f;
+            float a_r = (px >= 14.0f && px <= 21.5f) ? clamp01(r_w - fabsf(py - 8.0f) + 0.5f) : 0.0f;
+            blend_pixel(&buf[y * W + x], 203, 213, 225, fmaxf(a_l, a_r));
+        }
+    }
+    return make_rgba_texture(r, W, H, buf);
 }
 
 static SDL_Texture *bake_convert_icon(SDL_Renderer *r) {
@@ -858,7 +1145,7 @@ bool ui_init(UiContext *ui) {
         return false;
     }
 
-    ui->window = SDL_CreateWindow("NX GAME MANAGER", 0, 0, UI_WIN_W, UI_WIN_H, SDL_WINDOW_FULLSCREEN);
+    ui->window = SDL_CreateWindow("NX XCI CONVERTER", 0, 0, UI_WIN_W, UI_WIN_H, SDL_WINDOW_FULLSCREEN);
     if (!ui->window) {
         LOG_ERROR("[UI] SDL_CreateWindow failed: %s", SDL_GetError());
         TTF_Quit();
@@ -883,6 +1170,7 @@ bool ui_init(UiContext *ui) {
     Result rc = plGetSharedFontByType(&std_font, PlSharedFontType_Standard);
     if (R_SUCCEEDED(rc)) {
         ui->font_title   = open_shared_font(&std_font, 23, true);
+        ui->font_mode_t  = open_shared_font(&std_font, 28, true);
         ui->font_clock   = open_shared_font(&std_font, 26, true);
         ui->font_pct_big = open_shared_font(&std_font, 36, true);
         ui->font_h2      = open_shared_font(&std_font, 20, true);
@@ -915,26 +1203,37 @@ bool ui_init(UiContext *ui) {
     ui->tex_ring_r10_t2 = bake_corner_ring(ui->renderer, 10, 2);
     ui->tex_ring_r6_t1  = bake_corner_ring(ui->renderer,  6, 1);
 
-    ui->ico_app_logo     = bake_app_logo_icon(ui->renderer);
-    ui->ico_convert      = bake_convert_icon(ui->renderer);
-    ui->ico_microsd      = bake_microsd_icon(ui->renderer);
-    ui->ico_usb          = bake_usb_icon(ui->renderer);
-    ui->ico_cancel_x     = bake_cancel_x_icon(ui->renderer);
-    ui->ico_check_circle = bake_check_circle_icon(ui->renderer);
-    ui->ico_warn_circle  = bake_warn_circle_icon(ui->renderer);
-    ui->ico_trash        = bake_trash_icon(ui->renderer);
-    ui->ico_disk         = bake_disk_icon(ui->renderer);
-    ui->ico_file_sm      = bake_small_file_icon(ui->renderer);
-    ui->ico_step_check   = bake_step_check_icon(ui->renderer);
-    ui->ico_step_play    = bake_step_play_icon(ui->renderer);
-    ui->ico_step_box     = bake_step_box_icon(ui->renderer);
-    ui->ico_arrows_ud    = bake_arrows_ud_icon(ui->renderer);
+    ui->ico_app_logo       = bake_app_logo_icon(ui->renderer);
+    ui->ico_mode_installed = bake_mode_installed_art(ui->renderer);
+    ui->ico_mode_storage   = bake_mode_storage_art(ui->renderer);
+    ui->ico_convert        = bake_convert_icon(ui->renderer);
+    ui->ico_microsd        = bake_microsd_icon(ui->renderer);
+    ui->ico_usb            = bake_usb_icon(ui->renderer);
+    ui->ico_folder         = bake_folder_icon(ui->renderer);
+    ui->ico_folder_up      = bake_folder_up_icon(ui->renderer);
+    ui->ico_chk_off        = bake_checkbox_icon(ui->renderer, false);
+    ui->ico_chk_on         = bake_checkbox_icon(ui->renderer, true);
+    ui->ico_cancel_x       = bake_cancel_x_icon(ui->renderer);
+    ui->ico_check_circle   = bake_check_circle_icon(ui->renderer);
+    ui->ico_warn_circle    = bake_warn_circle_icon(ui->renderer);
+    ui->ico_trash          = bake_trash_icon(ui->renderer);
+    ui->ico_disk           = bake_disk_icon(ui->renderer);
+    ui->ico_file_sm        = bake_small_file_icon(ui->renderer);
+    ui->ico_step_check     = bake_step_check_icon(ui->renderer);
+    ui->ico_step_play      = bake_step_play_icon(ui->renderer);
+    ui->ico_step_box       = bake_step_box_icon(ui->renderer);
+    ui->ico_arrows_ud      = bake_arrows_ud_icon(ui->renderer);
+    ui->ico_arrows_lr      = bake_arrows_lr_icon(ui->renderer);
 
-    ui->ico_btn_a = bake_button_badge(ui->renderer, ui->font_badge, "A");
-    ui->ico_btn_b = bake_button_badge(ui->renderer, ui->font_badge, "B");
-    ui->ico_btn_x = bake_button_badge(ui->renderer, ui->font_badge, "X");
+    ui->ico_btn_a     = bake_button_badge(ui->renderer, ui->font_badge, "A");
+    ui->ico_btn_b     = bake_button_badge(ui->renderer, ui->font_badge, "B");
+    ui->ico_btn_x     = bake_button_badge(ui->renderer, ui->font_badge, "X");
+    ui->ico_btn_plus  = bake_button_badge(ui->renderer, ui->font_badge, "+");
+    ui->ico_btn_minus = bake_button_badge(ui->renderer, ui->font_badge, "-");
 
-    LOG_INFO("[UI] SDL2 1280x720 dark-mode renderer initialized cleanly");
+    ui->screen = SCREEN_MODE_SELECT;
+
+    LOG_INFO("[UI] SDL2 1280x720 dark-mode renderer initialized cleanly (NX XCI CONVERTER)");
     return true;
 }
 
@@ -963,18 +1262,21 @@ void ui_exit(UiContext *ui) {
         &ui->tex_bg, &ui->tex_corner_fill, &ui->tex_bar_cyan, &ui->tex_bar_purple,
         &ui->tex_ring_r14_t1, &ui->tex_ring_r14_t2, &ui->tex_ring_r14_t3,
         &ui->tex_ring_r18_t2, &ui->tex_ring_r10_t1, &ui->tex_ring_r10_t2, &ui->tex_ring_r6_t1,
-        &ui->ico_app_logo, &ui->ico_convert, &ui->ico_microsd, &ui->ico_usb,
+        &ui->ico_app_logo, &ui->ico_mode_installed, &ui->ico_mode_storage,
+        &ui->ico_convert, &ui->ico_microsd, &ui->ico_usb,
+        &ui->ico_folder, &ui->ico_folder_up, &ui->ico_chk_off, &ui->ico_chk_on,
         &ui->ico_cancel_x, &ui->ico_check_circle, &ui->ico_warn_circle,
         &ui->ico_trash, &ui->ico_disk, &ui->ico_file_sm,
         &ui->ico_step_check, &ui->ico_step_play, &ui->ico_step_box,
-        &ui->ico_btn_a, &ui->ico_btn_b, &ui->ico_btn_x, &ui->ico_arrows_ud
+        &ui->ico_btn_a, &ui->ico_btn_b, &ui->ico_btn_x, &ui->ico_btn_plus, &ui->ico_btn_minus,
+        &ui->ico_arrows_ud, &ui->ico_arrows_lr
     };
     for (size_t i = 0; i < sizeof(texs) / sizeof(texs[0]); i++) {
         if (*texs[i]) { SDL_DestroyTexture(*texs[i]); *texs[i] = NULL; }
     }
 
     TTF_Font **fonts[] = {
-        &ui->font_title, &ui->font_clock, &ui->font_pct_big, &ui->font_h2,
+        &ui->font_title, &ui->font_mode_t, &ui->font_clock, &ui->font_pct_big, &ui->font_h2,
         &ui->font_card_t, &ui->font_body, &ui->font_body_b, &ui->font_meta, &ui->font_badge
     };
     for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
@@ -1023,14 +1325,14 @@ void ui_show_warning(UiContext *ui, const char *title, const char *body) {
     ui->modal = MODAL_ERROR;
 }
 
-bool ui_dest_option_enabled(const StorageSnapshot *st, const InstalledGame *game, int opt_idx,
-                            char *out_reason, size_t reason_sz) {
+bool ui_dest_bytes_enabled(const StorageSnapshot *st, u64 required_bytes, int opt_idx,
+                           char *out_reason, size_t reason_sz) {
     if (out_reason && reason_sz > 0) out_reason[0] = '\0';
     if (opt_idx == 2) return true; /* Cancelar is always enabled */
-    if (!st || !game) return false;
+    if (!st) return false;
 
     const u64 margin = 4ULL * 1024ULL * 1024ULL;
-    const u64 req    = game->xci_required_bytes;
+    const u64 req    = required_bytes;
 
     if (opt_idx == 0) {
         if (!st->sd.available) {
@@ -1074,17 +1376,43 @@ bool ui_dest_option_enabled(const StorageSnapshot *st, const InstalledGame *game
     return false;
 }
 
+bool ui_dest_option_enabled(const StorageSnapshot *st, const InstalledGame *game, int opt_idx,
+                            char *out_reason, size_t reason_sz) {
+    if (opt_idx == 2) return true;
+    if (!game) return false;
+    return ui_dest_bytes_enabled(st, game->xci_required_bytes, opt_idx, out_reason, reason_sz);
+}
+
+bool ui_summary_dest_enabled(const StorageSnapshot *st, const SuperXciAnalysis *an, int opt_idx,
+                             char *out_reason, size_t reason_sz) {
+    if (out_reason && reason_sz > 0) out_reason[0] = '\0';
+    if (opt_idx == 2) return true;
+    if (!an || an->valid_group_count == 0) {
+        if (out_reason) snprintf(out_reason, reason_sz, "Bloqueado: falta archivo Base para crear Super XCI");
+        return false;
+    }
+    return ui_dest_bytes_enabled(st, an->total_required_bytes, opt_idx, out_reason, reason_sz);
+}
+
 /* ================= Section Renderers ================= */
-static void render_header(UiContext *ui, const GameCatalog *cat) {
-    /* Left app icon + title + dynamic count */
-    draw_tex(ui->renderer, ui->ico_app_logo, 32, 18, 44, 44);
+static void render_header(UiContext *ui, const GameCatalog *cat, const FileBrowserState *browser) {
+    /* Left app icon + title + screen-specific subtitle */
+    draw_tex(ui->renderer, ui->ico_app_logo, 30, 16, 48, 48);
 
     int tx = 90;
-    int tw = draw_text(ui, ui->font_title, "NX GAME MANAGER", tx, 16, COL_TEXT, 0);
+    int tw = draw_text(ui, ui->font_title, "NX XCI CONVERTER", tx, 16, COL_TEXT, 0);
     draw_text(ui, ui->font_body, "v1.0.0", tx + tw + 10, 23, COL_DIM, 0);
 
-    char sub[96];
-    if (ui->is_scanning) {
+    char sub[128];
+    if (ui->screen == SCREEN_MODE_SELECT) {
+        snprintf(sub, sizeof(sub), "SELECCIONA EL MODO DE OPERACIÓN  •  SELECT OPERATION MODE");
+    } else if (ui->screen == SCREEN_FILE_BROWSER) {
+        if (browser && browser->at_root) {
+            snprintf(sub, sizeof(sub), "EXPLORADOR DE ARCHIVOS  •  SELECCIONA ALMACENAMIENTO");
+        } else {
+            snprintf(sub, sizeof(sub), "EXPLORADOR DE ARCHIVOS  •  SELECCIONA ARCHIVOS PARA SUPER XCI");
+        }
+    } else if (ui->is_scanning) {
         snprintf(sub, sizeof(sub), "INSTALLED GAMES  •  SCANNING...");
     } else {
         snprintf(sub, sizeof(sub), "INSTALLED GAMES  •  %u %s FOUND",
@@ -1093,7 +1421,7 @@ static void render_header(UiContext *ui, const GameCatalog *cat) {
     }
     draw_text(ui, ui->font_meta, sub, tx, 45, COL_MUTED, 0);
 
-    /* Right: 24h system clock ONLY */
+    /* Right: 24h system clock */
     time_t now = time(NULL);
     struct tm tmv;
     memset(&tmv, 0, sizeof(tmv));
@@ -1332,15 +1660,426 @@ static void render_grid(UiContext *ui, const GameCatalog *cat) {
     }
 }
 
-static void render_footer(UiContext *ui) {
+/* ================= Screen 0: Mode Selection (Reference Image 1) ================= */
+static void render_mode_select(UiContext *ui, const GameCatalog *cat) {
+    const int card_y = 196;
+    const int card_h = 442;
+    const int card_w = 596;
+    const int card_x[2] = { 32, 652 };
+
+    for (int i = 0; i < 2; i++) {
+        int x = card_x[i], y = card_y, w = card_w, h = card_h;
+        bool sel = (ui->mode_sel == i);
+        ui->hit.mode_card_rects[i] = (SDL_Rect){ x, y, w, h };
+
+        if (sel) {
+            SDL_Color accent = (i == 0) ? COL_CYAN : COL_CYAN;
+            SDL_Color fill   = (i == 0) ? (SDL_Color){ 19, 44, 66, 246 } : (SDL_Color){ 24, 38, 66, 246 };
+            draw_rounded_glow(ui, x, y, w, h, 16, accent);
+            draw_rounded_fill(ui, x, y, w, h, 16, fill);
+            draw_rounded_border(ui, x, y, w, h, 16, 3, accent);
+        } else {
+            draw_rounded_fill(ui, x, y, w, h, 16, COL_CARD);
+            draw_rounded_border(ui, x, y, w, h, 16, 1, COL_CARD_BORDER);
+        }
+
+        /* Large centered vector illustration */
+        SDL_Texture *art = (i == 0) ? ui->ico_mode_installed : ui->ico_mode_storage;
+        draw_tex(ui->renderer, art, x + (w - 220) / 2, y + 36, 220, 128);
+
+        /* Centered bold 2-line title (no descriptive paragraphs) */
+        if (i == 0) {
+            draw_text_centered(ui, ui->font_mode_t, "Convertir Juegos", x + w / 2, y + 186, COL_TEXT, w - 48);
+            draw_text_centered(ui, ui->font_mode_t, "Instalados",       x + w / 2, y + 224, COL_TEXT, w - 48);
+        } else {
+            draw_text_centered(ui, ui->font_mode_t, "Convertir Archivos en", x + w / 2, y + 186, COL_TEXT, w - 48);
+            draw_text_centered(ui, ui->font_mode_t, "Almacenamiento",        x + w / 2, y + 224, COL_TEXT, w - 48);
+        }
+
+        /* Bottom-left badge pill */
+        char badge[96];
+        if (i == 0) {
+            if (ui->is_scanning) {
+                snprintf(badge, sizeof(badge), "Escaneando juegos...");
+            } else {
+                u32 cnt = cat ? cat->count : 0;
+                snprintf(badge, sizeof(badge), "%u %s", (unsigned)cnt,
+                         (cnt == 1) ? "juego detectado" : "juegos detectados");
+            }
+            int bw = measure_text_w(ui, ui->font_meta, badge) + 26;
+            int bx = x + 28, by = y + h - 102;
+            draw_rounded_fill(ui, bx, by, bw, 30, 8, COL_CYAN_BOX_BG);
+            draw_rounded_border(ui, bx, by, bw, 30, 8, 1, (SDL_Color){ 34, 211, 238, 180 });
+            draw_text(ui, ui->font_meta, badge, bx + 13, by + 6, (SDL_Color){ 103, 232, 249, 255 }, 0);
+        } else {
+            snprintf(badge, sizeof(badge), "Explorador de archivos (.nsp, .nsz, .xci, .xcz)");
+            int bw = measure_text_w(ui, ui->font_meta, badge) + 26;
+            int bx = x + 28, by = y + h - 102;
+            draw_rounded_fill(ui, bx, by, bw, 30, 8, COL_PURPLE_OPT_BG);
+            draw_rounded_border(ui, bx, by, bw, 30, 8, 1, (SDL_Color){ 139, 92, 246, 190 });
+            draw_text(ui, ui->font_meta, badge, bx + 13, by + 6, (SDL_Color){ 196, 181, 253, 255 }, 0);
+        }
+
+        /* Bottom inner separator & CTA row */
+        int sep_y = y + h - 56;
+        draw_rect_fill(ui->renderer, x + 24, sep_y, w - 48, 1, COL_CARD_INNER_LN);
+
+        int foot_y = sep_y + 17;
+        int px = x + 28;
+        if (i == 0) {
+            px += draw_text(ui, ui->font_body, "Presiona ", px, foot_y, COL_TEXT_SUB, 0);
+            draw_tex(ui->renderer, ui->ico_btn_a, px + 2, foot_y + 1, 19, 19);
+            px += 25;
+            draw_text(ui, ui->font_body, " para abrir lista de juegos", px, foot_y, COL_TEXT_SUB, 0);
+        } else {
+            px += draw_text(ui, ui->font_body, "Seleccionar con ", px, foot_y, COL_TEXT_SUB, 0);
+            draw_tex(ui->renderer, ui->ico_btn_a, px + 2, foot_y + 1, 19, 19);
+        }
+
+        if (sel) {
+            const char *sel_lbl = "SELECCIONADO";
+            int sw = measure_text_w(ui, ui->font_badge, sel_lbl) + 22;
+            int sx = x + w - 28 - sw;
+            int sy = foot_y - 2;
+            draw_rounded_fill(ui, sx, sy, sw, 24, 12, COL_CYAN_BOX_BG);
+            draw_rounded_border(ui, sx, sy, sw, 24, 12, 1, COL_CYAN);
+            draw_text_centered(ui, ui->font_badge, sel_lbl, sx + sw / 2, sy + 5, (SDL_Color){ 103, 232, 249, 255 }, 0);
+        }
+    }
+}
+
+/* ================= Screen 2: Simple Full-Width File Browser (Reference Image 2) ================= */
+static void render_file_browser(UiContext *ui, const FileBrowserState *fb) {
+    ui->hit.browser_drawn_count = 0;
+    if (!fb) return;
+
+    /* Path bar (full width, no tabs, no preview panel) */
+    const int px = 32, py = 194, pw = 1216, ph = 42;
+    draw_rounded_fill(ui, px, py, pw, ph, 10, COL_MODAL_INSET);
+    draw_rounded_border(ui, px, py, pw, ph, 10, 1, COL_CARD_BORDER);
+
+    draw_tex_tinted(ui->renderer, ui->ico_folder, px + 16, py + 11, 22, 19, COL_CYAN_TITLE);
+
+    int sel_badge_w = 0;
+    if (fb->selection.count > 0) {
+        char sel_txt[96], sz_s[32];
+        storage_format_size_1dp(fb->selection.total_bytes, sz_s, sizeof(sz_s));
+        snprintf(sel_txt, sizeof(sel_txt), "%u %s (%s)",
+                 (unsigned)fb->selection.count,
+                 (fb->selection.count == 1) ? "archivo seleccionado" : "archivos seleccionados",
+                 sz_s);
+        sel_badge_w = measure_text_w(ui, ui->font_meta, sel_txt) + 24;
+        int bx = px + pw - 10 - sel_badge_w;
+        int by = py + 7;
+        draw_rounded_fill(ui, bx, by, sel_badge_w, 28, 8, COL_EMERALD_PILL);
+        draw_rounded_border(ui, bx, by, sel_badge_w, 28, 8, 1, COL_EMERALD);
+        draw_text(ui, ui->font_meta, sel_txt, bx + 12, by + 5, COL_EMERALD_LT, 0);
+        sel_badge_w += 20;
+    }
+
+    char path_lbl[640];
+    if (fb->at_root) {
+        snprintf(path_lbl, sizeof(path_lbl), "Almacenamiento: %s", fb->current_display_path);
+    } else {
+        snprintf(path_lbl, sizeof(path_lbl), "Ruta: %s", fb->current_display_path);
+    }
+    draw_text(ui, ui->font_body, path_lbl, px + 48, py + 11, COL_CYAN_TITLE, pw - 64 - sel_badge_w);
+
+    /* List Area */
+    const int lx = 32, ly = 252, lw = 1216;
+
+    if (fb->at_root) {
+        /* Root Storage Cards (matching Image 2 exact aesthetic) */
+        int ry = ly;
+        const int rh = 94;
+        const int gap = 16;
+        for (u32 i = 0; i < fb->entry_count && i < UI_BROWSER_VISIBLE; i++) {
+            const FileBrowserEntry *e = &fb->entries[i];
+            bool focused = ((int)i == fb->selected_row);
+
+            SDL_Color bg = COL_CARD;
+            SDL_Color bd = COL_CARD_BORDER;
+            int b_thick  = 1;
+            if (!e->enabled) {
+                bg = (SDL_Color){ 17, 25, 39, 200 };
+                bd = (SDL_Color){ 36, 48, 68, 255 };
+            } else if (focused) {
+                bg = e->is_usb ? COL_PURPLE_OPT_BG : COL_CYAN_OPT_BG;
+                bd = e->is_usb ? COL_PURPLE : COL_CYAN;
+                b_thick = 2;
+                draw_rounded_glow(ui, lx, ry, lw, rh, 14, bd);
+            }
+
+            draw_rounded_fill(ui, lx, ry, lw, rh, 14, bg);
+            draw_rounded_border(ui, lx, ry, lw, rh, 14, b_thick, bd);
+
+            /* Left large device icon */
+            if (e->kind == FB_ENTRY_DRIVE_SD) {
+                draw_tex_tinted(ui->renderer, ui->ico_microsd, lx + 26, ry + 26, 34, 42,
+                                e->enabled ? COL_CYAN : COL_DIM);
+            } else {
+                draw_tex_tinted(ui->renderer, ui->ico_usb, lx + 26, ry + 26, 34, 42,
+                                e->enabled ? COL_PURPLE : COL_DIM);
+            }
+
+            /* Mini folder icon + device name + subtitle */
+            int tx = lx + 82;
+            draw_tex_tinted(ui->renderer, ui->ico_folder, tx, ry + 22, 22, 18,
+                            e->enabled ? (e->is_usb ? COL_PURPLE_TXT : COL_CYAN_TITLE) : COL_DIM);
+            draw_text(ui, ui->font_h2, e->name, tx + 30, ry + 18,
+                      e->enabled ? COL_TEXT : COL_DIM, lw - 320);
+            draw_text(ui, ui->font_meta, e->subtitle, tx, ry + 52,
+                      e->enabled ? COL_MUTED : COL_DIM, lw - 300);
+
+            /* Right CTA button pill */
+            if (!e->enabled) {
+                const char *na = "No disponible";
+                int pw_b = measure_text_w(ui, ui->font_meta, na) + 24;
+                int bx = lx + lw - 24 - pw_b, by = ry + (rh - 34) / 2;
+                draw_rounded_fill(ui, bx, by, pw_b, 34, 8, COL_MODAL_INSET);
+                draw_rounded_border(ui, bx, by, pw_b, 34, 8, 1, (SDL_Color){ 44, 56, 78, 255 });
+                draw_text(ui, ui->font_meta, na, bx + 12, by + 8, COL_DIM, 0);
+            } else if (focused) {
+                const char *lbl = "Abrir dispositivo";
+                int pw_b = 26 + measure_text_w(ui, ui->font_meta, lbl) + 24;
+                int bx = lx + lw - 24 - pw_b, by = ry + (rh - 36) / 2;
+                SDL_Color pill_bg = e->is_usb ? (SDL_Color){ 58, 36, 112, 255 } : COL_CYAN_BOX_BG;
+                SDL_Color pill_bd = e->is_usb ? COL_PURPLE : COL_CYAN;
+                draw_rounded_fill(ui, bx, by, pw_b, 36, 9, pill_bg);
+                draw_rounded_border(ui, bx, by, pw_b, 36, 9, 1, pill_bd);
+                draw_tex(ui->renderer, ui->ico_btn_a, bx + 11, by + 9, 18, 18);
+                draw_text(ui, ui->font_meta, lbl, bx + 35, by + 9, COL_TEXT, 0);
+            } else {
+                const char *l1 = "Presiona ";
+                const char *l2 = " para abrir";
+                int w1 = measure_text_w(ui, ui->font_meta, l1);
+                int w2 = measure_text_w(ui, ui->font_meta, l2);
+                int pw_b = w1 + 22 + w2 + 24;
+                int bx = lx + lw - 24 - pw_b, by = ry + (rh - 34) / 2;
+                draw_rounded_fill(ui, bx, by, pw_b, 34, 8, COL_BADGE_BG);
+                draw_rounded_border(ui, bx, by, pw_b, 34, 8, 1, COL_BADGE_BORDER);
+                int cx = bx + 12;
+                cx += draw_text(ui, ui->font_meta, l1, cx, by + 8, COL_MUTED, 0);
+                draw_tex(ui->renderer, ui->ico_btn_a, cx + 1, by + 8, 18, 18);
+                draw_text(ui, ui->font_meta, l2, cx + 21, by + 8, COL_MUTED, 0);
+            }
+
+            int hidx = ui->hit.browser_drawn_count++;
+            ui->hit.browser_row_rects[hidx] = (SDL_Rect){ lx, ry, lw, rh };
+            ui->hit.browser_row_idx[hidx]   = (int)i;
+            ry += rh + gap;
+        }
+        return;
+    }
+
+    /* Subfolder / File List (6 visible rows, full width) */
+    const int rh  = 56;
+    const int gap = 9;
+    int list_w = (fb->entry_count > UI_BROWSER_VISIBLE) ? (lw - 16) : lw;
+
+    if (fb->entry_count <= 1) {
+        /* Only ".." exists -> draw ".." plus helpful empty folder note below */
+        draw_rounded_fill(ui, lx, ly + rh + 24, lw, 118, 14, COL_CARD);
+        draw_rounded_border(ui, lx, ly + rh + 24, lw, 118, 14, 1, COL_CARD_BORDER);
+        draw_text_centered(ui, ui->font_h2, "No hay carpetas ni archivos compatibles aquí",
+                           lx + lw / 2, ly + rh + 54, COL_TEXT_SUB, 0);
+        draw_text_centered(ui, ui->font_meta,
+                           "Solo se muestran carpetas y archivos .nsp, .nsz, .xci y .xcz.",
+                           lx + lw / 2, ly + rh + 88, COL_MUTED, 0);
+    }
+
+    for (int slot = 0; slot < UI_BROWSER_VISIBLE; slot++) {
+        int idx = fb->scroll_top + slot;
+        if (idx < 0 || idx >= (int)fb->entry_count) break;
+
+        const FileBrowserEntry *e = &fb->entries[idx];
+        bool focused  = (idx == fb->selected_row);
+        bool selected = (e->kind == FB_ENTRY_FILE) && file_browser_is_selected(fb, e->full_path);
+
+        int ry = ly + slot * (rh + gap);
+
+        SDL_Color bg = COL_CARD;
+        SDL_Color bd = COL_CARD_BORDER;
+        int b_thick  = 1;
+        if (focused) {
+            bg = selected ? COL_EMERALD_BG : COL_CYAN_OPT_BG;
+            bd = selected ? COL_EMERALD    : COL_CYAN;
+            b_thick = 2;
+            draw_rounded_glow(ui, lx, ry, list_w, rh, 10, bd);
+        } else if (selected) {
+            bg = (SDL_Color){ 16, 44, 44, 235 };
+            bd = COL_EMERALD;
+            b_thick = 1;
+        }
+
+        draw_rounded_fill(ui, lx, ry, list_w, rh, 10, bg);
+        draw_rounded_border(ui, lx, ry, list_w, rh, 10, b_thick, bd);
+
+        if (e->kind == FB_ENTRY_PARENT_DIR) {
+            draw_tex_tinted(ui->renderer, ui->ico_folder_up, lx + 18, ry + 17, 26, 22, COL_AMBER_LT);
+            draw_text(ui, ui->font_body_b, e->name, lx + 56, ry + 10, COL_TEXT, list_w - 200);
+            draw_text(ui, ui->font_meta, e->subtitle, lx + 56, ry + 32, COL_MUTED, list_w - 200);
+        } else if (e->kind == FB_ENTRY_DIR) {
+            draw_tex_tinted(ui->renderer, ui->ico_folder, lx + 18, ry + 17, 26, 22, COL_CYAN_TITLE);
+            draw_text(ui, ui->font_body_b, e->name, lx + 56, ry + 17, COL_TEXT, list_w - 190);
+
+            const char *tag = "CARPETA";
+            int tw = measure_text_w(ui, ui->font_badge, tag) + 18;
+            int bx = lx + list_w - 18 - tw;
+            draw_rounded_fill(ui, bx, ry + 16, tw, 24, 6, COL_BADGE_BG);
+            draw_rounded_border(ui, bx, ry + 16, tw, 24, 6, 1, COL_BADGE_BORDER);
+            draw_text_centered(ui, ui->font_badge, tag, bx + tw / 2, ry + 21, COL_MUTED, 0);
+        } else {
+            /* Compatible File Row (.nsp / .nsz / .xci / .xcz) */
+            draw_tex(ui->renderer, selected ? ui->ico_chk_on : ui->ico_chk_off, lx + 18, ry + 17, 22, 22);
+
+            /* Format badge */
+            const char *fstr = file_browser_format_str(e->format);
+            SDL_Color fbg = COL_CYAN_BOX_BG, fbd = COL_CYAN, ftx = (SDL_Color){ 103, 232, 249, 255 };
+            if (e->format == PKG_FMT_NSZ) {
+                fbg = COL_PURPLE_OPT_BG; fbd = COL_PURPLE; ftx = (SDL_Color){ 196, 181, 253, 255 };
+            } else if (e->format == PKG_FMT_XCI) {
+                fbg = COL_EMERALD_PILL; fbd = COL_EMERALD; ftx = COL_EMERALD_LT;
+            } else if (e->format == PKG_FMT_XCZ) {
+                fbg = COL_AMBER_PILL; fbd = COL_AMBER; ftx = COL_AMBER_LT;
+            }
+            draw_rounded_fill(ui, lx + 52, ry + 16, 46, 24, 6, fbg);
+            draw_rounded_border(ui, lx + 52, ry + 16, 46, 24, 6, 1, fbd);
+            draw_text_centered(ui, ui->font_badge, fstr, lx + 75, ry + 21, ftx, 0);
+
+            /* Right side: size + optional SELECCIONADO pill */
+            int right_cursor = lx + list_w - 16;
+            if (selected) {
+                const char *slbl = "SELECCIONADO";
+                int sw = measure_text_w(ui, ui->font_badge, slbl) + 18;
+                right_cursor -= sw;
+                draw_rounded_fill(ui, right_cursor, ry + 16, sw, 24, 6, COL_EMERALD_PILL);
+                draw_rounded_border(ui, right_cursor, ry + 16, sw, 24, 6, 1, COL_EMERALD);
+                draw_text_centered(ui, ui->font_badge, slbl, right_cursor + sw / 2, ry + 21, COL_EMERALD_LT, 0);
+                right_cursor -= 12;
+            }
+
+            char sz_s[32];
+            storage_format_size_1dp(e->size_bytes, sz_s, sizeof(sz_s));
+            int sz_w = measure_text_w(ui, ui->font_meta, sz_s);
+            draw_text_right(ui, ui->font_meta, sz_s, right_cursor, ry + 19, COL_TEXT_SUB);
+            right_cursor -= (sz_w + 18);
+
+            /* Filename */
+            int name_max_w = right_cursor - (lx + 110);
+            if (name_max_w < 120) name_max_w = 120;
+            draw_text(ui, ui->font_body_b, e->name, lx + 110, ry + 17, COL_TEXT, name_max_w);
+        }
+
+        int hidx = ui->hit.browser_drawn_count++;
+        ui->hit.browser_row_rects[hidx] = (SDL_Rect){ lx, ry, list_w, rh };
+        ui->hit.browser_row_idx[hidx]   = idx;
+    }
+
+    /* Scrollbar when > 6 rows */
+    if (fb->entry_count > UI_BROWSER_VISIBLE) {
+        int track_x = lx + lw - 8;
+        int track_y = ly;
+        int track_h = UI_BROWSER_VISIBLE * rh + (UI_BROWSER_VISIBLE - 1) * gap;
+        draw_rounded_fill(ui, track_x, track_y, 6, track_h, 3, COL_TRACK);
+
+        int max_scroll = (int)fb->entry_count - UI_BROWSER_VISIBLE;
+        int thumb_h = (track_h * UI_BROWSER_VISIBLE) / (int)fb->entry_count;
+        if (thumb_h < 36) thumb_h = 36;
+        int thumb_y = track_y + ((track_h - thumb_h) * fb->scroll_top) / max_scroll;
+        draw_rounded_fill(ui, track_x, thumb_y, 6, thumb_h, 3, COL_CYAN);
+    }
+}
+
+static void render_footer(UiContext *ui, const FileBrowserState *browser) {
     const int fy = 664;
     draw_rect_fill(ui->renderer, 0, fy, UI_WIN_W, UI_WIN_H - fy, COL_FOOTER_BG);
     draw_rect_fill(ui->renderer, 0, fy, UI_WIN_W, 1, COL_DIVIDER);
 
-    int x = 32;
+    ui->hit.footer_convert_rect = (SDL_Rect){ 0, 0, 0, 0 };
+    ui->hit.footer_details_rect = (SDL_Rect){ 0, 0, 0, 0 };
+    ui->hit.footer_back_rect    = (SDL_Rect){ 0, 0, 0, 0 };
+    ui->hit.footer_analyze_rect = (SDL_Rect){ 0, 0, 0, 0 };
+
+    int x  = 32;
     int cy = fy + 18;
 
-    /* (A) Convert to XCI */
+    if (ui->screen == SCREEN_MODE_SELECT) {
+        draw_tex(ui->renderer, ui->ico_btn_a, x, cy, 20, 20);
+        x += 26;
+        x += draw_text(ui, ui->font_body, "Seleccionar   •   ", x, cy, COL_TEXT_SUB, 0);
+
+        draw_tex(ui->renderer, ui->ico_arrows_lr, x, cy + 2, 24, 16);
+        x += 30;
+        x += draw_text(ui, ui->font_body, "Navegar entre modos   •   ", x, cy, COL_TEXT_SUB, 0);
+
+        draw_tex(ui->renderer, ui->ico_btn_plus, x, cy, 20, 20);
+        x += 26;
+        draw_text(ui, ui->font_body, "Salir (+)", x, cy, COL_TEXT_SUB, 0);
+
+        draw_text_right(ui, ui->font_meta,
+                        "NX XCI CONVERTER • v1.0.0 • Herramienta de conversión para Nintendo Switch",
+                        UI_WIN_W - 32, cy + 2, COL_DIM);
+        return;
+    }
+
+    if (ui->screen == SCREEN_FILE_BROWSER) {
+        bool at_root = (!browser || browser->at_root);
+        u32 sel_cnt  = browser ? browser->selection.count : 0;
+
+        if (at_root) {
+            draw_tex(ui->renderer, ui->ico_btn_a, x, cy, 20, 20);
+            x += 26;
+            x += draw_text(ui, ui->font_body, "Abrir / Explorar   •   ", x, cy, COL_TEXT_SUB, 0);
+
+            draw_tex(ui->renderer, ui->ico_arrows_ud, x, cy + 2, 22, 16);
+            x += 28;
+            x += draw_text(ui, ui->font_body, "Navegar   •   ", x, cy, COL_TEXT_SUB, 0);
+
+            int start_b = x;
+            draw_tex(ui->renderer, ui->ico_btn_b, x, cy, 20, 20);
+            x += 26;
+            x += draw_text(ui, ui->font_body, "Volver al menú principal", x, cy, COL_TEXT_SUB, 0);
+            ui->hit.footer_back_rect = (SDL_Rect){ start_b - 6, fy + 8, (x - start_b) + 12, 40 };
+
+            if (sel_cnt > 0) {
+                x += 22;
+                int start_an = x;
+                char albl[96];
+                snprintf(albl, sizeof(albl), "Analizar y Crear Super XCI (%u sel.)", (unsigned)sel_cnt);
+                draw_tex(ui->renderer, ui->ico_btn_plus, x, cy, 20, 20);
+                x += 26;
+                x += draw_text(ui, ui->font_body_b, albl, x, cy, COL_CYAN, 0);
+                ui->hit.footer_analyze_rect = (SDL_Rect){ start_an - 6, fy + 8, (x - start_an) + 12, 40 };
+            } else {
+                draw_text_right(ui, ui->font_meta, "NX XCI CONVERTER • v1.0.0 • Explorador de archivos",
+                                UI_WIN_W - 32, cy + 2, COL_DIM);
+            }
+        } else {
+            draw_tex(ui->renderer, ui->ico_btn_a, x, cy, 20, 20);
+            x += 26;
+            x += draw_text(ui, ui->font_body, "Abrir carpeta / Seleccionar archivo   •   ", x, cy, COL_TEXT_SUB, 0);
+
+            int start_an = x;
+            char albl[96];
+            snprintf(albl, sizeof(albl), "Analizar y Crear Super XCI (%u sel.)", (unsigned)sel_cnt);
+            draw_tex(ui->renderer, ui->ico_btn_plus, x, cy, 20, 20);
+            x += 26;
+            x += draw_text(ui, sel_cnt > 0 ? ui->font_body_b : ui->font_body, albl, x, cy,
+                           sel_cnt > 0 ? COL_CYAN : COL_DIM, 0);
+            ui->hit.footer_analyze_rect = (SDL_Rect){ start_an - 6, fy + 8, (x - start_an) + 12, 40 };
+
+            x += 26;
+            int start_b = x;
+            draw_tex(ui->renderer, ui->ico_btn_b, x, cy, 20, 20);
+            x += 26;
+            x += draw_text(ui, ui->font_body, "Subir nivel", x, cy, COL_TEXT_SUB, 0);
+            ui->hit.footer_back_rect = (SDL_Rect){ start_b - 6, fy + 8, (x - start_b) + 12, 40 };
+        }
+        return;
+    }
+
+    /* SCREEN_INSTALLED_GAMES */
     int start_a = x;
     draw_tex(ui->renderer, ui->ico_btn_a, x, cy, 20, 20);
     x += 28;
@@ -1349,12 +2088,19 @@ static void render_footer(UiContext *ui) {
 
     x += 34;
 
-    /* (X) Game Details */
     int start_x = x;
     draw_tex(ui->renderer, ui->ico_btn_x, x, cy, 20, 20);
     x += 28;
     x += draw_text(ui, ui->font_body, "Game Details", x, cy, COL_TEXT_SUB, 0);
     ui->hit.footer_details_rect = (SDL_Rect){ start_x - 8, fy + 8, (x - start_x) + 16, 40 };
+
+    x += 34;
+
+    int start_b = x;
+    draw_tex(ui->renderer, ui->ico_btn_b, x, cy, 20, 20);
+    x += 28;
+    x += draw_text(ui, ui->font_body, "Volver al menú", x, cy, COL_TEXT_SUB, 0);
+    ui->hit.footer_back_rect = (SDL_Rect){ start_b - 8, fy + 8, (x - start_b) + 16, 40 };
 }
 
 /* ================= Shared Modal Shell Helper ================= */
@@ -1909,7 +2655,7 @@ static void render_modal_error(UiContext *ui) {
 
     draw_text_wrapped(ui, ui->font_body, ui->error_body, mx + 28, my + 122, mw - 56, 4, 22, COL_TEXT);
     if (!ui->error_is_warning) {
-        draw_text(ui, ui->font_meta, "Consulta nx_game_manager.log para detalles técnicos.",
+        draw_text(ui, ui->font_meta, "Consulta nx_xci_converter.log para detalles técnicos.",
                   mx + 28, my + 198, COL_MUTED, mw - 56);
     }
 
@@ -1943,11 +2689,526 @@ static void render_modal_uninstalling(UiContext *ui, const XciJobSnapshot *job) 
     draw_rounded_fill(ui, px + (int)((double)(pw - sw) * pos), py, sw, ph, 6, COL_EMERALD);
 }
 
+/* ================= Modal: Analyzing Selected Files ================= */
+static void render_modal_analyzing(UiContext *ui, const FileBrowserState *fb) {
+    const int mw = 560, mh = 216;
+    const int mx = (UI_WIN_W - mw) / 2;
+    const int my = (UI_WIN_H - mh) / 2;
+
+    draw_rect_fill(ui->renderer, 0, 0, UI_WIN_W, UI_WIN_H, (SDL_Color){ 5, 9, 18, 204 });
+    draw_rounded_fill(ui, mx, my, mw, mh, 18, COL_MODAL_BG);
+    draw_rounded_border(ui, mx, my, mw, mh, 18, 2, COL_CYAN);
+
+    draw_text_centered(ui, ui->font_h2, "Analizando archivos seleccionados...", mx + mw / 2, my + 40, COL_CYAN_TITLE, 0);
+    char sub[128];
+    snprintf(sub, sizeof(sub), "Inspeccionando %u archivo(s): CNMT, Title IDs, Base/Update/DLC...",
+             (unsigned)(fb ? fb->selection.count : 0));
+    draw_text_centered(ui, ui->font_body, sub, mx + mw / 2, my + 82, COL_TEXT, mw - 48);
+    draw_text_centered(ui, ui->font_meta, "Agrupando por juego y validando presencia de archivo Base...",
+                       mx + mw / 2, my + 116, COL_MUTED, mw - 48);
+
+    int px = mx + 48, py = my + 162, pw = mw - 96, ph = 12;
+    draw_rounded_fill(ui, px, py, pw, ph, 6, COL_TRACK);
+    double t = (double)(SDL_GetTicks() % 1100u) / 1100.0;
+    double pos = 0.5 - 0.5 * cos(t * 2.0 * 3.1415926535);
+    int sw = pw / 3;
+    draw_rounded_fill(ui, px + (int)((double)(pw - sw) * pos), py, sw, ph, 6, COL_CYAN);
+}
+
+/* ================= Modal: Super XCI Summary, Base Validation & Destination ================= */
+static void render_modal_superxci_summary(UiContext *ui, const StorageSnapshot *st, const SuperXciAnalysis *an) {
+    if (!an) return;
+    const int mw = 768, mh = 636;
+    const int mx = (UI_WIN_W - mw) / 2;
+    const int my = (UI_WIN_H - mh) / 2;
+
+    bool all_blocked = (an->valid_group_count == 0);
+    bool any_blocked = (an->blocked_group_count > 0 || an->warning_count > 0);
+
+    char hdr_tag[160];
+    if (an->valid_group_count > 0) {
+        char req_s[32];
+        storage_format_size_1dp(an->total_required_bytes, req_s, sizeof(req_s));
+        if (an->blocked_group_count > 0) {
+            snprintf(hdr_tag, sizeof(hdr_tag), "Se crearán %u Super XCI (%s) • %u bloqueado(s) sin Base",
+                     (unsigned)an->valid_group_count, req_s, (unsigned)an->blocked_group_count);
+        } else {
+            snprintf(hdr_tag, sizeof(hdr_tag), "Se crearán %u %s  •  Total: %s",
+                     (unsigned)an->valid_group_count,
+                     (an->valid_group_count == 1) ? "archivo Super XCI" : "archivos Super XCI",
+                     req_s);
+        }
+    } else {
+        snprintf(hdr_tag, sizeof(hdr_tag), "0 Super XCI válidos  •  Falta archivo Base");
+    }
+
+    render_modal_backdrop_and_shell(ui, mx, my, mw, mh,
+                                    all_blocked ? COL_RED_BG : COL_CYAN_BOX_BG,
+                                    all_blocked ? COL_RED    : COL_CYAN,
+                                    all_blocked ? NULL       : ui->ico_convert,
+                                    "RESUMEN DE CREACIÓN SUPER XCI",
+                                    all_blocked ? COL_RED    : COL_CYAN_TITLE,
+                                    NULL, 0);
+    if (all_blocked) {
+        draw_tex_tinted(ui->renderer, ui->ico_warn_circle, mx + 37, my + 33, 34, 34, COL_RED);
+    }
+
+    /* Custom header summary pill */
+    {
+        int tx = mx + 98;
+        int pill_w = measure_text_w(ui, ui->font_meta, hdr_tag) + 22;
+        if (pill_w > mw - 124) pill_w = mw - 124;
+        SDL_Color pbg = all_blocked ? COL_RED_BG : COL_TAG_BG;
+        SDL_Color pbd = all_blocked ? COL_RED    : COL_TAG_BORDER;
+        SDL_Color ptx = all_blocked ? (SDL_Color){ 252, 165, 165, 255 } : COL_TAG_TEXT;
+        draw_rounded_fill(ui, tx, my + 55, pill_w, 26, 6, pbg);
+        draw_rounded_border(ui, tx, my + 55, pill_w, 26, 6, 1, pbd);
+        draw_text(ui, ui->font_meta, hdr_tag, tx + 11, my + 59, ptx, pill_w - 16);
+    }
+
+    /* 1. Compact scrollable list of detected game groups */
+    const int gx = mx + 26, gy = my + 114, gw = mw - 52;
+    const int visible_rows = any_blocked ? 3 : 4;
+    const int row_h = 42;
+    const int list_h = visible_rows * row_h + 12;
+
+    draw_rounded_fill(ui, gx, gy, gw, list_h, 10, COL_MODAL_INSET);
+    draw_rounded_border(ui, gx, gy, gw, list_h, 10, 1, COL_TRACK_BORDER);
+
+    if (an->group_count == 0) {
+        draw_text_centered(ui, ui->font_body, "No se detectó ningún juego válido en los archivos seleccionados.",
+                           gx + gw / 2, gy + list_h / 2 - 10, COL_RED, gw - 24);
+    } else {
+        int max_sc = ((int)an->group_count > visible_rows) ? ((int)an->group_count - visible_rows) : 0;
+        int sc = ui->summary_scroll;
+        if (sc < 0) sc = 0;
+        if (sc > max_sc) sc = max_sc;
+
+        for (int r = 0; r < visible_rows; r++) {
+            int gi = sc + r;
+            if (gi >= (int)an->group_count) break;
+            const SuperXciGroup *g = &an->groups[gi];
+            int ry = gy + 6 + r * row_h;
+
+            if (r > 0) {
+                draw_rect_fill(ui->renderer, gx + 12, ry - 1, gw - 24, 1, (SDL_Color){ 28, 40, 62, 255 });
+            }
+
+            /* Right: size or BLOQUEADO */
+            int rx_right = gx + gw - 14;
+            if (g->blocked_no_base) {
+                const char *blk = "BLOQUEADO";
+                int bw = measure_text_w(ui, ui->font_badge, blk) + 14;
+                rx_right -= bw;
+                draw_rounded_fill(ui, rx_right, ry + 10, bw, 20, 5, COL_RED_BG);
+                draw_rounded_border(ui, rx_right, ry + 10, bw, 20, 5, 1, COL_RED);
+                draw_text_centered(ui, ui->font_badge, blk, rx_right + bw / 2, ry + 13,
+                                   (SDL_Color){ 252, 165, 165, 255 }, 0);
+                rx_right -= 10;
+            } else {
+                char sz_s[32];
+                storage_format_size_1dp(g->estimated_xci_bytes, sz_s, sizeof(sz_s));
+                int sw = measure_text_w(ui, ui->font_body_b, sz_s);
+                draw_text_right(ui, ui->font_body_b, sz_s, rx_right, ry + 11, COL_CYAN);
+                rx_right -= (sw + 14);
+            }
+
+            /* Component pills (right-to-left before size) */
+            if (g->has_ncz_streams) {
+                const char *nt = "NCZ";
+                int nw = measure_text_w(ui, ui->font_badge, nt) + 12;
+                rx_right -= nw;
+                draw_rounded_fill(ui, rx_right, ry + 10, nw, 20, 5, COL_AMBER_PILL);
+                draw_rounded_border(ui, rx_right, ry + 10, nw, 20, 5, 1, COL_AMBER);
+                draw_text_centered(ui, ui->font_badge, nt, rx_right + nw / 2, ry + 13, COL_AMBER_LT, 0);
+                rx_right -= 6;
+            }
+            if (g->dlc_count > 0) {
+                char dt[24];
+                snprintf(dt, sizeof(dt), "%u DLC%s", (unsigned)g->dlc_count, g->dlc_count == 1 ? "" : "s");
+                int dw = measure_text_w(ui, ui->font_badge, dt) + 12;
+                rx_right -= dw;
+                draw_rounded_fill(ui, rx_right, ry + 10, dw, 20, 5, COL_PURPLE_OPT_BG);
+                draw_rounded_border(ui, rx_right, ry + 10, dw, 20, 5, 1, COL_PURPLE);
+                draw_text_centered(ui, ui->font_badge, dt, rx_right + dw / 2, ry + 13,
+                                   (SDL_Color){ 196, 181, 253, 255 }, 0);
+                rx_right -= 6;
+            }
+            if (g->has_update) {
+                const char *ut = "UPDATE";
+                int uw = measure_text_w(ui, ui->font_badge, ut) + 12;
+                rx_right -= uw;
+                draw_rounded_fill(ui, rx_right, ry + 10, uw, 20, 5, COL_CYAN_BOX_BG);
+                draw_rounded_border(ui, rx_right, ry + 10, uw, 20, 5, 1, COL_CYAN);
+                draw_text_centered(ui, ui->font_badge, ut, rx_right + uw / 2, ry + 13,
+                                   (SDL_Color){ 103, 232, 249, 255 }, 0);
+                rx_right -= 6;
+            }
+            {
+                const char *bt = g->has_base ? "BASE" : "SIN BASE";
+                int bw = measure_text_w(ui, ui->font_badge, bt) + 12;
+                rx_right -= bw;
+                draw_rounded_fill(ui, rx_right, ry + 10, bw, 20, 5, g->has_base ? COL_EMERALD_PILL : COL_RED_BG);
+                draw_rounded_border(ui, rx_right, ry + 10, bw, 20, 5, 1, g->has_base ? COL_EMERALD : COL_RED);
+                draw_text_centered(ui, ui->font_badge, bt, rx_right + bw / 2, ry + 13,
+                                   g->has_base ? COL_EMERALD_LT : (SDL_Color){ 252, 165, 165, 255 }, 0);
+                rx_right -= 12;
+            }
+
+            /* Left: Game Name + [TitleID] */
+            char label[300];
+            snprintf(label, sizeof(label), "%s  [%016llX]", g->game_name, (unsigned long long)g->base_title_id);
+            int max_nw = rx_right - (gx + 14);
+            if (max_nw < 100) max_nw = 100;
+            draw_text(ui, ui->font_body_b, label, gx + 14, ry + 11,
+                      g->blocked_no_base ? (SDL_Color){ 252, 165, 165, 255 } : COL_TEXT, max_nw);
+        }
+
+        if (max_sc > 0) {
+            char sc_ind[32];
+            snprintf(sc_ind, sizeof(sc_ind), "%d-%d/%u (L/R)", sc + 1, sc + visible_rows, (unsigned)an->group_count);
+            draw_text_right(ui, ui->font_badge, sc_ind, gx + gw - 8, gy - 15, COL_MUTED);
+        }
+    }
+
+    int cur_y = gy + list_h + 10;
+
+    /* 2. Prominent Red/Amber Warning Callout whenever any group lacks Base (or parse warnings) */
+    if (any_blocked) {
+        int wh = 76;
+        SDL_Color wbg = all_blocked ? COL_RED_BG : COL_AMBER_BG;
+        SDL_Color wbd = all_blocked ? COL_RED    : COL_AMBER;
+        SDL_Color wtx = all_blocked ? (SDL_Color){ 254, 202, 202, 255 } : COL_AMBER_LT;
+
+        draw_rounded_fill(ui, gx, cur_y, gw, wh, 10, wbg);
+        draw_rounded_border(ui, gx, cur_y, gw, wh, 10, 2, wbd);
+        draw_tex_tinted(ui->renderer, ui->ico_warn_circle, gx + 14, cur_y + 21, 30, 30, wbd);
+
+        char wline1[300] = { 0 };
+        char wline2[256] = { 0 };
+
+        if (an->blocked_group_count > 0) {
+            /* Show first blocked game explicitly */
+            const SuperXciGroup *first_blk = NULL;
+            for (u32 i = 0; i < an->group_count; i++) {
+                if (an->groups[i].blocked_no_base) { first_blk = &an->groups[i]; break; }
+            }
+            if (first_blk) {
+                if (an->blocked_group_count == 1) {
+                    snprintf(wline1, sizeof(wline1), "Falta archivo Base: %s [%016llX] — No se puede crear Super XCI sin juego base.",
+                             first_blk->game_name, (unsigned long long)first_blk->base_title_id);
+                } else {
+                    snprintf(wline1, sizeof(wline1), "Falta archivo Base en %u juegos (ej. %s [%016llX]) — Bloqueados sin juego base.",
+                             (unsigned)an->blocked_group_count, first_blk->game_name,
+                             (unsigned long long)first_blk->base_title_id);
+                }
+            }
+            if (all_blocked) {
+                snprintf(wline2, sizeof(wline2),
+                         "No hay grupos válidos. Pulsa (B) / Cancelar para volver al explorador y seleccionar el archivo Base.");
+            } else {
+                snprintf(wline2, sizeof(wline2),
+                         "Los grupos sin Base serán omitidos. Solo se crearán los %u Super XCI que sí tienen archivo Base.",
+                         (unsigned)an->valid_group_count);
+            }
+        } else if (an->warning_count > 0) {
+            snprintf(wline1, sizeof(wline1), "Aviso: %s", an->warnings[0]);
+            snprintf(wline2, sizeof(wline2), "Se continuara únicamente con los archivos válidos detectados.");
+        }
+
+        draw_text(ui, ui->font_body_b, wline1, gx + 54, cur_y + 12, wtx, gw - 68);
+        draw_text(ui, ui->font_meta,   wline2, gx + 54, cur_y + 39, COL_TEXT_SUB, gw - 68);
+        cur_y += wh + 10;
+    }
+
+    /* 3. Destination Picker (MicroSD / USB / Cancelar) */
+    char req_s[32];
+    storage_format_size_1dp(an->total_required_bytes, req_s, sizeof(req_s));
+
+    ui->hit.modal_opt_count = 3;
+    const int ox = gx, ow = gw;
+    int oy = cur_y + 2;
+
+    for (int i = 0; i < 3; i++) {
+        char reason[160];
+        bool enabled = ui_summary_dest_enabled(st, an, i, reason, sizeof(reason));
+        bool focused = (ui->dest_sel == i);
+        int oh = (i < 2) ? 68 : 56;
+
+        SDL_Color bg = COL_CARD;
+        SDL_Color bd = COL_CARD_BORDER;
+        int b_thick  = 1;
+        if (!enabled) {
+            bg = (SDL_Color){ 18, 26, 40, 200 };
+            bd = (SDL_Color){ 36, 48, 68, 255 };
+        } else if (focused) {
+            if (i == 0)      { bg = COL_CYAN_OPT_BG;   bd = COL_CYAN;     draw_rounded_glow(ui, ox, oy, ow, oh, 10, COL_CYAN); }
+            else if (i == 1) { bg = COL_PURPLE_OPT_BG; bd = COL_PURPLE;   draw_rounded_glow(ui, ox, oy, ow, oh, 10, COL_PURPLE); }
+            else             { bg = COL_CARD_SEL;      bd = COL_TEXT_SUB; }
+            b_thick = 2;
+        }
+
+        draw_rounded_fill(ui, ox, oy, ow, oh, 10, bg);
+        draw_rounded_border(ui, ox, oy, ow, oh, 10, b_thick, bd);
+
+        int ix = ox + 18;
+        if (i == 0)      draw_tex_tinted(ui->renderer, ui->ico_microsd,  ix, oy + (oh - 30) / 2, 25, 30, enabled ? COL_CYAN : COL_DIM);
+        else if (i == 1) draw_tex_tinted(ui->renderer, ui->ico_usb,      ix, oy + (oh - 30) / 2, 25, 30, enabled ? COL_PURPLE : COL_DIM);
+        else             draw_tex_tinted(ui->renderer, ui->ico_cancel_x, ix, oy + (oh - 26) / 2, 26, 26, focused ? COL_TEXT : COL_MUTED);
+
+        int tx = ox + 58;
+        SDL_Color tcol = enabled ? COL_TEXT : COL_DIM;
+        if (i == 0) {
+            draw_text(ui, ui->font_body_b, "MicroSD (carpeta /games/)", tx, oy + 11, tcol, ow - 220);
+            if (enabled) {
+                char f_s[32], sub[192];
+                storage_format_size_1dp(st->sd.free_bytes, f_s, sizeof(f_s));
+                snprintf(sub, sizeof(sub), "Ruta: sdmc:/games/  •  Espacio libre: %s (Requerido: %s)", f_s, req_s);
+                draw_text(ui, ui->font_meta, sub, tx, oy + 35, COL_MUTED, ow - 190);
+            } else {
+                draw_text(ui, ui->font_meta, reason, tx, oy + 35, all_blocked ? COL_RED : COL_AMBER, ow - 80);
+            }
+        } else if (i == 1) {
+            draw_text(ui, ui->font_body_b, "USB (carpeta /games/)", tx, oy + 11, tcol, ow - 220);
+            if (enabled) {
+                char f_s[32], sub[192];
+                storage_format_size_1dp(st->usb.free_bytes, f_s, sizeof(f_s));
+                snprintf(sub, sizeof(sub), "Ruta: usb:/games/  •  Espacio libre: %s (Requerido: %s)", f_s, req_s);
+                draw_text(ui, ui->font_meta, sub, tx, oy + 35, COL_MUTED, ow - 190);
+            } else {
+                draw_text(ui, ui->font_meta, reason, tx, oy + 35, all_blocked ? COL_RED : COL_DIM, ow - 80);
+            }
+        } else {
+            draw_text(ui, ui->font_body_b, "Cancelar", tx, oy + 8, tcol, ow - 120);
+            draw_text(ui, ui->font_meta, "Volver al explorador conservando los archivos seleccionados", tx, oy + 29, COL_MUTED, ow - 80);
+        }
+
+        if (focused && enabled && i < 2) {
+            int rx = ox + ow - 150;
+            draw_tex(ui->renderer, ui->ico_btn_a, rx, oy + (oh - 18) / 2, 18, 18);
+            draw_text(ui, ui->font_meta, "Confirmar", rx + 24, oy + (oh - 16) / 2, COL_TEXT_SUB, 0);
+        }
+
+        ui->hit.modal_opt_rects[i] = (SDL_Rect){ ox, oy, ow, oh };
+        oy += oh + 9;
+    }
+
+    /* Modal footer */
+    int fy = my + mh - 46;
+    draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);
+    int fx = mx + 170, fty = fy + 14;
+    draw_tex(ui->renderer, ui->ico_arrows_ud, fx, fty + 2, 22, 15);
+    fx += 28;
+    fx += draw_text(ui, ui->font_meta, "Destino   •   ", fx, fty, COL_TEXT_SUB, 0);
+    draw_tex(ui->renderer, ui->ico_btn_a, fx, fty, 18, 18);
+    fx += 24;
+    fx += draw_text(ui, ui->font_meta, "Confirmar   •   ", fx, fty, COL_TEXT_SUB, 0);
+    draw_tex(ui->renderer, ui->ico_btn_b, fx, fty, 18, 18);
+    fx += 24;
+    draw_text(ui, ui->font_meta, "Volver al explorador", fx, fty, COL_TEXT_SUB, 0);
+}
+
+/* ================= Modal: Batch Super XCI Conversion Progress ================= */
+static void render_modal_batch_progress(UiContext *ui, const SuperXciJobSnapshot *job) {
+    if (!job) return;
+    const int mw = 600, mh = 528;
+    const int mx = (UI_WIN_W - mw) / 2;
+    const int my = (UI_WIN_H - mh) / 2;
+
+    char game_tag[320];
+    if (job->batch_total > 1) {
+        snprintf(game_tag, sizeof(game_tag), "Juego %u de %u  •  %s",
+                 (unsigned)job->batch_index, (unsigned)job->batch_total, job->game_name);
+    } else {
+        snprintf(game_tag, sizeof(game_tag), "%s", job->game_name);
+    }
+
+    render_modal_backdrop_and_shell(ui, mx, my, mw, mh,
+                                    COL_CYAN_BOX_BG, COL_CYAN, ui->ico_convert,
+                                    "CREANDO SUPER XCI...", COL_CYAN_TITLE,
+                                    game_tag, job->total_bytes);
+
+    int px = mx + 28, py = my + 120;
+    px += draw_text(ui, ui->font_body, "Destino: ", px, py, COL_MUTED, 0);
+    px += draw_text(ui, ui->font_body_b, job->dest_label, px, py, COL_TEXT, 0);
+    px += draw_text(ui, ui->font_body, "  •  Ruta: ", px, py, COL_MUTED, 0);
+    draw_text(ui, ui->font_body, job->display_path, px, py, COL_TEXT_SUB, (mx + mw - 28) - px);
+
+    char pct_s[16];
+    snprintf(pct_s, sizeof(pct_s), "%.1f%%", job->progress_percent);
+    draw_text_right(ui, ui->font_pct_big, pct_s, mx + mw - 28, my + 150, COL_CYAN);
+
+    draw_gradient_pill_bar(ui, mx + 28, my + 200, mw - 56, 20, job->progress_percent, false);
+
+    char dumped_s[32], total_s[32], col1_v[80], col2_v[32], col3_v[32];
+    storage_format_size_2dp(job->bytes_dumped, dumped_s, sizeof(dumped_s));
+    storage_format_size_2dp(job->total_bytes,  total_s,  sizeof(total_s));
+    snprintf(col1_v, sizeof(col1_v), "%s / %s", dumped_s, total_s);
+    snprintf(col2_v, sizeof(col2_v), "%.1f MB/s", job->speed_mbps);
+    if (job->speed_mbps > 0.1) {
+        snprintf(col3_v, sizeof(col3_v), "~%02u:%02u",
+                 (unsigned)(job->eta_seconds / 60u), (unsigned)(job->eta_seconds % 60u));
+    } else {
+        snprintf(col3_v, sizeof(col3_v), "~--:--");
+    }
+
+    int met_y = my + 236;
+    draw_text(ui, ui->font_meta,   "Progreso:",        mx + 28,  met_y,      COL_MUTED, 0);
+    draw_text(ui, ui->font_body_b, col1_v,             mx + 28,  met_y + 22, COL_TEXT,  0);
+    draw_text(ui, ui->font_meta,   "Velocidad:",       mx + 266, met_y,      COL_MUTED, 0);
+    draw_text(ui, ui->font_body_b, col2_v,             mx + 266, met_y + 22, COL_TEXT,  0);
+    draw_text(ui, ui->font_meta,   "Tiempo restante:", mx + 428, met_y,      COL_MUTED, 0);
+    draw_text(ui, ui->font_body_b, col3_v,             mx + 428, met_y + 22, COL_TEXT,  0);
+
+    /* 4-step checklist */
+    int box_x = mx + 28, box_y = my + 300, box_w = mw - 56, box_h = 148;
+    draw_rounded_fill(ui, box_x, box_y, box_w, box_h, 10, COL_MODAL_INSET);
+    draw_rounded_border(ui, box_x, box_y, box_w, box_h, 10, 1, COL_TRACK_BORDER);
+
+    char req_s[32];
+    storage_format_size_1dp(job->total_bytes, req_s, sizeof(req_s));
+    char step_labels[4][140];
+    snprintf(step_labels[0], sizeof(step_labels[0]), "Verificando espacio y destino (%s requeridos)...", req_s);
+    snprintf(step_labels[1], sizeof(step_labels[1]), "Creando estructura Super XCI / HFS0...");
+    if (job->current_nca_id[0]) {
+        snprintf(step_labels[2], sizeof(step_labels[2]), "%s (%s)...",
+                 job->is_decompressing_ncz ? "Descomprimiendo NCZ (Zstd+CTR)" : "Ensamblando Secure",
+                 job->current_nca_id);
+    } else {
+        snprintf(step_labels[2], sizeof(step_labels[2]), "Ensamblando partición Secure...");
+    }
+    snprintf(step_labels[3], sizeof(step_labels[3]), "Verificando integridad SHA-256 y metadatos...");
+
+    for (int s = 0; s < 4; s++) {
+        int ry = box_y + 15 + s * 31;
+        XciStepState st = job->steps[s];
+        SDL_Texture *sico = ui->ico_step_box;
+        SDL_Color lcol = COL_DIM, rcol = COL_DIM;
+        char rtxt[32] = "Esperando";
+
+        if (st == XCI_STEP_DONE) {
+            sico = ui->ico_step_check; lcol = COL_TEXT_SUB; rcol = COL_EMERALD_LT;
+            snprintf(rtxt, sizeof(rtxt), "OK");
+        } else if (st == XCI_STEP_ACTIVE) {
+            sico = ui->ico_step_play;  lcol = COL_TEXT;     rcol = COL_CYAN;
+            if (s == 2) snprintf(rtxt, sizeof(rtxt), "%.1f%%", job->progress_percent);
+            else        snprintf(rtxt, sizeof(rtxt), "En curso...");
+        } else if (st == XCI_STEP_ERROR) {
+            lcol = COL_RED; rcol = COL_RED; snprintf(rtxt, sizeof(rtxt), "ERROR");
+        }
+
+        draw_tex(ui->renderer, sico, box_x + 14, ry, 18, 18);
+        draw_text(ui, ui->font_meta, step_labels[s], box_x + 40, ry, lcol, box_w - 135);
+        draw_text_right(ui, ui->font_meta, rtxt, box_x + box_w - 16, ry, rcol);
+    }
+
+    int fy = my + mh - 56;
+    draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);
+    if (ui->cancel_hold_pct > 0.01f) {
+        int hbw = (int)((float)(mw - 56) * clamp01(ui->cancel_hold_pct));
+        draw_rounded_fill(ui, mx + 28, fy + 8, mw - 56, 36, 8, (SDL_Color){ 58, 22, 28, 180 });
+        if (hbw > 16) draw_rounded_fill(ui, mx + 28, fy + 8, hbw, 36, 8, (SDL_Color){ 220, 38, 38, 190 });
+        draw_text_centered(ui, ui->font_body_b, "Manteniendo (B) para cancelar y limpiar archivo parcial...",
+                           mx + mw / 2, fy + 16, COL_TEXT, 0);
+    } else if (job->cancel_requested) {
+        draw_text_centered(ui, ui->font_body_b, "Cancelando lote y limpiando archivo parcial...",
+                           mx + mw / 2, fy + 18, COL_AMBER, 0);
+    } else {
+        const char *clbl = "Cancelar conversión (Mantener presionado)";
+        int tw = measure_text_w(ui, ui->font_body, clbl);
+        int sx = mx + (mw - (26 + tw)) / 2;
+        draw_tex(ui->renderer, ui->ico_btn_b, sx, fy + 18, 20, 20);
+        draw_text(ui, ui->font_body, clbl, sx + 28, fy + 18, COL_TEXT_SUB, 0);
+    }
+}
+
+/* ================= Modal: Batch Super XCI Completion Summary ================= */
+static void render_modal_batch_complete(UiContext *ui, const SuperXciJobSnapshot *job) {
+    if (!job) return;
+    const int mw = 680, mh = 510;
+    const int mx = (UI_WIN_W - mw) / 2;
+    const int my = (UI_WIN_H - mh) / 2;
+
+    char tag[128];
+    snprintf(tag, sizeof(tag), "%u %s creado(s) • Tiempo total: %02u:%02u",
+             (unsigned)job->output_count,
+             (job->output_count == 1) ? "archivo Super XCI" : "archivos Super XCI",
+             (unsigned)(job->elapsed_seconds / 60u), (unsigned)(job->elapsed_seconds % 60u));
+
+    render_modal_backdrop_and_shell(ui, mx, my, mw, mh,
+                                    COL_EMERALD_BG, COL_EMERALD, ui->ico_check_circle,
+                                    "¡CONVERSIÓN SUPER XCI COMPLETADA!", COL_EMERALD_LT,
+                                    NULL, 0);
+    {
+        int tx = mx + 98;
+        int pw = measure_text_w(ui, ui->font_meta, tag) + 22;
+        draw_rounded_fill(ui, tx, my + 55, pw, 26, 6, COL_EMERALD_PILL);
+        draw_rounded_border(ui, tx, my + 55, pw, 26, 6, 1, COL_EMERALD);
+        draw_text(ui, ui->font_meta, tag, tx + 11, my + 59, COL_EMERALD_LT, 0);
+    }
+
+    int bx = mx + 28, by = my + 122, bw = mw - 56, bh = 286;
+    draw_rounded_fill(ui, bx, by, bw, bh, 12, COL_MODAL_INSET);
+    draw_rounded_border(ui, bx, by, bw, bh, 12, 1, COL_TRACK_BORDER);
+
+    const int vis = 5;
+    int max_sc = ((int)job->output_count > vis) ? ((int)job->output_count - vis) : 0;
+    int sc = ui->batch_comp_scroll;
+    if (sc < 0) sc = 0;
+    if (sc > max_sc) sc = max_sc;
+
+    for (int r = 0; r < vis; r++) {
+        int idx = sc + r;
+        if (idx >= (int)job->output_count) break;
+        const SuperXciOutputItem *oi = &job->outputs[idx];
+        int ry = by + 12 + r * 54;
+        if (r > 0) draw_rect_fill(ui->renderer, bx + 14, ry - 4, bw - 28, 1, (SDL_Color){ 28, 40, 62, 255 });
+
+        draw_tex_tinted(ui->renderer, ui->ico_file_sm, bx + 16, ry + 6, 16, 18, COL_EMERALD_LT);
+        draw_text(ui, ui->font_body_b, oi->game_name, bx + 42, ry + 2, COL_TEXT, bw - 180);
+
+        char sz_s[32];
+        storage_format_size_2dp(oi->size_bytes, sz_s, sizeof(sz_s));
+        draw_text_right(ui, ui->font_body_b, sz_s, bx + bw - 16, ry + 2, COL_EMERALD_LT);
+
+        char p_info[560];
+        if (oi->is_split && oi->split_part_count > 1) {
+            snprintf(p_info, sizeof(p_info), "%s (+%u partes FAT32) • Hash OK",
+                     oi->display_path, (unsigned)(oi->split_part_count - 1));
+        } else {
+            snprintf(p_info, sizeof(p_info), "%s • Hash OK (100%%)", oi->display_path);
+        }
+        draw_text(ui, ui->font_meta, p_info, bx + 42, ry + 25, COL_MUTED, bw - 58);
+    }
+
+    if (job->skipped_no_base > 0) {
+        char sk[160];
+        snprintf(sk, sizeof(sk), "Nota: se omitieron %u grupo(s) bloqueados por falta de archivo Base.",
+                 (unsigned)job->skipped_no_base);
+        draw_text(ui, ui->font_meta, sk, mx + 28, my + 420, COL_AMBER_LT, mw - 56);
+    } else {
+        draw_text(ui, ui->font_meta, "Todos los archivos .xci han sido verificados y guardados en /games/.",
+                  mx + 28, my + 420, COL_EMERALD_LT, mw - 56);
+    }
+
+    int fy = my + mh - 50;
+    draw_rect_fill(ui->renderer, mx + 1, fy, mw - 2, 1, COL_DIVIDER);
+    int sx = mx + (mw - 260) / 2;
+    draw_tex(ui->renderer, ui->ico_btn_a, sx, fy + 16, 18, 18);
+    sx += 24;
+    sx += draw_text(ui, ui->font_body, "Aceptar  •  ", sx, fy + 15, COL_TEXT_SUB, 0);
+    draw_tex(ui->renderer, ui->ico_btn_b, sx, fy + 16, 18, 18);
+    draw_text(ui, ui->font_body, "Volver al explorador", sx + 24, fy + 15, COL_TEXT_SUB, 0);
+}
+
 /* ================= Master Frame Render ================= */
 void ui_render(UiContext *ui,
                const StorageSnapshot *storage,
                const GameCatalog *catalog,
-               const XciJobSnapshot *job_snap) {
+               const XciJobSnapshot *job_snap,
+               const FileBrowserState *browser,
+               const SuperXciAnalysis *analysis,
+               const SuperXciJobSnapshot *batch_snap) {
     ui->frame_counter++;
 
     /* 1. Gradient navy background */
@@ -1958,16 +3219,24 @@ void ui_render(UiContext *ui,
         SDL_RenderClear(ui->renderer);
     }
 
-    /* 2. Main screen layers */
-    render_header(ui, catalog);
+    /* 2. Active screen layer */
+    render_header(ui, catalog, browser);
     render_storage_bars(ui, storage);
-    render_grid(ui, catalog);
-    render_footer(ui);
+
+    if (ui->screen == SCREEN_MODE_SELECT) {
+        render_mode_select(ui, catalog);
+    } else if (ui->screen == SCREEN_FILE_BROWSER) {
+        render_file_browser(ui, browser);
+    } else {
+        render_grid(ui, catalog);
+    }
+
+    render_footer(ui, browser);
 
     /* 3. Toast banner */
     if (ui->toast_msg[0] && armGetSystemTick() < ui->toast_until_tick) {
         int tw = measure_text_w(ui, ui->font_body, ui->toast_msg) + 44;
-        if (tw > 900) tw = 900;
+        if (tw > 960) tw = 960;
         int tx = (UI_WIN_W - tw) / 2;
         int ty = 18;
         SDL_Color bg = ui->toast_is_success ? COL_EMERALD_BG : COL_MODAL_HDR;
@@ -2005,6 +3274,18 @@ void ui_render(UiContext *ui,
             break;
         case MODAL_UNINSTALL:
             render_modal_uninstalling(ui, job_snap);
+            break;
+        case MODAL_ANALYZING:
+            render_modal_analyzing(ui, browser);
+            break;
+        case MODAL_SUPERXCI_SUMMARY:
+            render_modal_superxci_summary(ui, storage, analysis);
+            break;
+        case MODAL_BATCH_PROGRESS:
+            render_modal_batch_progress(ui, batch_snap);
+            break;
+        case MODAL_BATCH_COMPLETE:
+            render_modal_batch_complete(ui, batch_snap);
             break;
         default:
             break;

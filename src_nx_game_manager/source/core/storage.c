@@ -551,6 +551,97 @@ void storage_get_snapshot(StorageSnapshot *out) {
     mutexUnlock(&g_lock);
 }
 
+u32 storage_get_usb_volumes(StorageVolumeInfo *out_vols, u32 max_vols) {
+    if (!out_vols || max_vols == 0 || !g_inited) return 0;
+    u32 count = 0;
+    mutexLock(&g_lock);
+
+    if (g_stratos_usb_mode) {
+        StratosUsbStateFile st;
+        memset(&st, 0, sizeof(st));
+        if (read_stratos_state(&st) && st.device_connected && st.has_usable_usb) {
+            u32 vcnt = st.volume_count;
+            if (vcnt > STRATOS_USB_MAX_VOLUMES) vcnt = STRATOS_USB_MAX_VOLUMES;
+            for (u32 i = 0; i < vcnt && count < max_vols; i++) {
+                const StratosUsbVolInfo *v = &st.volumes[i];
+                if (!v->usable || !v->mount_name[0]) continue;
+                int vol_idx = (v->mount_name[3] >= '0' && v->mount_name[3] <= '7')
+                              ? (v->mount_name[3] - '0') : (int)i;
+                if (vol_idx < 0 || vol_idx >= STRATOS_USB_MAX_VOLUMES || !g_stratos_mounted[vol_idx]) continue;
+
+                StorageVolumeInfo *dst = &out_vols[count++];
+                memset(dst, 0, sizeof(*dst));
+                dst->available = true;
+                snprintf(dst->mount_root,   sizeof(dst->mount_root),   "usb%d:", vol_idx);
+                snprintf(dst->display_root, sizeof(dst->display_root), "usb%d:", vol_idx);
+                snprintf(dst->device_label, sizeof(dst->device_label), "%s",
+                         v->label[0] ? v->label : "Unidad USB");
+                if (v->fs_type == STRATOS_FS_NTFS)       snprintf(dst->fs_type_str, sizeof(dst->fs_type_str), "NTFS");
+                else if (v->fs_type == STRATOS_FS_EXFAT) snprintf(dst->fs_type_str, sizeof(dst->fs_type_str), "exFAT");
+                else if (v->fs_type == STRATOS_FS_FAT32) {
+                    snprintf(dst->fs_type_str, sizeof(dst->fs_type_str), "FAT32");
+                    dst->is_fat32 = true;
+                } else {
+                    snprintf(dst->fs_type_str, sizeof(dst->fs_type_str), "USB");
+                }
+
+                char qpath[48];
+                snprintf(qpath, sizeof(qpath), "%s/", dst->mount_root);
+                u64 tot = 0, fr = 0;
+                if (query_statvfs_capacity(qpath, &tot, &fr)) {
+                    dst->total_bytes = tot;
+                    dst->free_bytes  = fr;
+                } else {
+                    dst->total_bytes = v->capacity_bytes;
+                    dst->free_bytes  = 0;
+                }
+                fill_usage_fields(dst);
+            }
+        }
+    } else if (g_hsfs_inited && g_hsfs_count > 0) {
+        for (u32 i = 0; i < g_hsfs_count && count < max_vols; i++) {
+            const UsbHsFsDevice *d = &g_hsfs_devs[i];
+            if (!d->name[0]) continue;
+            StorageVolumeInfo *dst = &out_vols[count++];
+            memset(dst, 0, sizeof(*dst));
+            dst->available       = true;
+            dst->write_protected = d->write_protect;
+            dst->is_fat32        = (d->fs_type == UsbHsFsDeviceFileSystemType_FAT32 ||
+                                    d->fs_type == UsbHsFsDeviceFileSystemType_FAT16 ||
+                                    d->fs_type == UsbHsFsDeviceFileSystemType_FAT12);
+            snprintf(dst->mount_root,   sizeof(dst->mount_root),   "%s", d->name);
+            snprintf(dst->display_root, sizeof(dst->display_root), "%s", d->name);
+            snprintf(dst->fs_type_str,  sizeof(dst->fs_type_str),  "%s", LIBUSBHSFS_FS_TYPE_STR(d->fs_type));
+            if (d->manufacturer[0] && d->product_name[0]) {
+                snprintf(dst->device_label, sizeof(dst->device_label), "%s %s", d->manufacturer, d->product_name);
+            } else if (d->product_name[0]) {
+                snprintf(dst->device_label, sizeof(dst->device_label), "%s", d->product_name);
+            } else {
+                snprintf(dst->device_label, sizeof(dst->device_label), "Unidad USB (%s)", dst->fs_type_str);
+            }
+            char qpath[64];
+            snprintf(qpath, sizeof(qpath), "%s/", d->name);
+            u64 tot = 0, fr = 0;
+            if (query_statvfs_capacity(qpath, &tot, &fr)) {
+                dst->total_bytes = tot;
+                dst->free_bytes  = fr;
+            } else {
+                dst->total_bytes = d->capacity;
+                dst->free_bytes  = 0;
+            }
+            fill_usage_fields(dst);
+        }
+    }
+
+    if (count == 0 && g_snap.usb.available && max_vols > 0) {
+        out_vols[0] = g_snap.usb;
+        count = 1;
+    }
+
+    mutexUnlock(&g_lock);
+    return count;
+}
+
 bool storage_ensure_games_dir(StorageDest dest, char *out_dir, size_t out_dir_sz,
                               char *out_display_dir, size_t out_disp_sz,
                               bool *out_is_fat32, char *out_err, size_t out_err_sz) {
