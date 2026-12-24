@@ -1,0 +1,360 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:conv="clr-namespace:AutoXciMerger.Converters">
+
+    <!-- Palette matching NSCB Desktop dark aesthetic -->
+    <SolidColorBrush x:Key="BgTitleBar" Color="#0B0F17" />
+    <SolidColorBrush x:Key="BgSidebar" Color="#0D121B" />
+    <SolidColorBrush x:Key="BgCanvas" Color="#101520" />
+    <SolidColorBrush x:Key="BgPanel" Color="#131A26" />
+    <SolidColorBrush x:Key="BgCard" Color="#17202E" />
+    <SolidColorBrush x:Key="BgCardHover" Color="#1B2637" />
+    <SolidColorBrush x:Key="BgDropzone" Color="#151D2B" />
+    <SolidColorBrush x:Key="BgDropzoneHover" Color="#122826" />
+    <SolidColorBrush x:Key="BgDropzoneCollapsed" Color="#102422" />
+    <SolidColorBrush x:Key="BgInput" Color="#0E141E" />
+    <SolidColorBrush x:Key="BgInputDisabled" Color="#121824" />
+    <SolidColorBrush x:Key="BgTerminal" Color="#090D14" />
+
+    <SolidColorBrush x:Key="BorderSubtle" Color="#1C2434" />
+    <SolidColorBrush x:Key="BorderCard" Color="#243146" />
+    <SolidColorBrush x:Key="BorderDashedIdle" Color="#2E3C54" />
+    <SolidColorBrush x:Key="BorderInput" Color="#29374E" />
+
+    <SolidColorBrush x:Key="AccentEmerald" Color="#14C9A5" />
+    <SolidColorBrush x:Key="AccentEmeraldHover" Color="#1ADBB5" />
+    <SolidColorBrush x:Key="AccentEmeraldPressed" Color="#0FB090" />
+    <SolidColorBrush x:Key="AccentEmeraldSoftBg" Color="#112A27" />
+    <SolidColorBrush x:Key="AccentEmeraldSoftBorder" Color="#1C5A4E" />
+
+    <SolidColorBrush x:Key="AccentPurpleBg" Color="#1E1C36" />
+    <SolidColorBrush x:Key="AccentPurpleBorder" Color="#322C58" />
+    <SolidColorBrush x:Key="AccentPurpleFg" Color="#A78BFA" />
+
+    <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9" />
+    <SolidColorBrush x:Key="TextSecondary" Color="#94A3B8" />
+    <SolidColorBrush x:Key="TextMuted" Color="#64748B" />
+    <SolidColorBrush x:Key="TextPreview" Color="#88A0BD" />
+    <SolidColorBrush x:Key="TextWarning" Color="#FBBF24" />
+    <SolidColorBrush x:Key="TextDanger" Color="#F87171" />
+
+    <SolidColorBrush x:Key="BadgeBaseBg" Color="#2B3548" />
+    <SolidColorBrush x:Key="BadgeBaseFg" Color="#CBD5E1" />
+    <SolidColorBrush x:Key="BadgeUpdateBg" Color="#2563EB" />
+    <SolidColorBrush x:Key="BadgeUpdateFg" Color="#EFF6FF" />
+    <SolidColorBrush x:Key="BadgeDlcBg" Color="#7C3AED" />
+    <SolidColorBrush x:Key="BadgeDlcFg" Color="#F5F3FF" />
+
+    <!-- Converters -->
+    <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
+    <conv:BoolToVisibilityConverter x:Key="InverseBoolToVis" Invert="True" />
+    <conv:StatusToBackgroundConverter x:Key="StatusToBg" />
+    <conv:StatusToBorderConverter x:Key="StatusToBorder" />
+    <conv:StatusToForegroundConverter x:Key="StatusToFg" />
+    <conv:ColorToBrushConverter x:Key="ColorToBrush" />
+
+    <!-- Base Typography -->
+    <Style TargetType="Window">
+        <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, Arial" />
+        <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+        <Setter Property="Background" Value="{StaticResource BgCanvas}" />
+    </Style>
+
+    <!-- Titlebar Window Buttons -->
+    <Style x:Key="TitleBarButtonStyle" TargetType="Button">
+        <Setter Property="Width" Value="42" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="#94A3B8" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#1B2333" />
+                            <Setter Property="Foreground" Value="#F1F5F9" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#253046" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="TitleBarCloseButtonStyle" TargetType="Button" BasedOn="{StaticResource TitleBarButtonStyle}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#C81E2B" />
+                            <Setter Property="Foreground" Value="#FFFFFF" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#9E1621" />
+                            <Setter Property="Foreground" Value="#FFFFFF" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Secondary Outlined Button -->
+    <Style x:Key="SecondaryButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="#161E2C" />
+        <Setter Property="Foreground" Value="#E2E8F0" />
+        <Setter Property="BorderBrush" Value="#2C3B54" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="16,9" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="7"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#1F2B3F" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#3E5274" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#131B28" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Bd" Property="Background" Value="#121824" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#1D2638" />
+                            <Setter Property="Foreground" Value="#4B596F" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Danger Subtle Outlined Button -->
+    <Style x:Key="DangerOutlineButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+        <Setter Property="Background" Value="#261318" />
+        <Setter Property="Foreground" Value="#FCA5A5" />
+        <Setter Property="BorderBrush" Value="#68242E" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="7"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#3A1820" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#9B2C3B" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#1E0E12" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Primary Emerald CTA Button (INICIAR CONVERSIÓN) -->
+    <Style x:Key="PrimaryCtaButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="{StaticResource AccentEmerald}" />
+        <Setter Property="Foreground" Value="#041E18" />
+        <Setter Property="BorderBrush" Value="#2BE0BC" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="24,10" />
+        <Setter Property="MinWidth" Value="275" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="8"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentEmeraldHover}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentEmeraldPressed}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Bd" Property="Background" Value="#1B2332" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#253044" />
+                            <Setter Property="Foreground" Value="#5C6B82" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Discreet Icon Remove Button on Cards -->
+    <Style x:Key="CardRemoveButtonStyle" TargetType="Button">
+        <Setter Property="Width" Value="26" />
+        <Setter Property="Height" Value="26" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="#64748B" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#341920" />
+                            <Setter Property="Foreground" Value="#F87171" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#481E27" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Dark TextBox -->
+    <Style x:Key="DarkTextBoxStyle" TargetType="TextBox">
+        <Setter Property="Background" Value="{StaticResource BgInput}" />
+        <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+        <Setter Property="CaretBrush" Value="{StaticResource AccentEmerald}" />
+        <Setter Property="SelectionBrush" Value="#1E6B5D" />
+        <Setter Property="BorderBrush" Value="{StaticResource BorderInput}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="12,9" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="Bd"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="7">
+                        <ScrollViewer x:Name="PART_ContentHost"
+                                      VerticalAlignment="Center"
+                                      Margin="0" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentEmerald}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgInputDisabled}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#1D2638" />
+                            <Setter Property="Foreground" Value="#55637A" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Format Pill Tag (XCI / NSP / NSZ / XCZ) -->
+    <Style x:Key="FormatPillStyle" TargetType="Border">
+        <Setter Property="Background" Value="#192232" />
+        <Setter Property="BorderBrush" Value="#2B3850" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="5" />
+        <Setter Property="Padding" Value="10,3.5" />
+        <Setter Property="Margin" Value="4,0" />
+    </Style>
+
+    <!-- Slim Dark ProgressBar -->
+    <Style x:Key="EmeraldProgressBarStyle" TargetType="ProgressBar">
+        <Setter Property="Height" Value="8" />
+        <Setter Property="Background" Value="#1A2434" />
+        <Setter Property="Foreground" Value="{StaticResource AccentEmerald}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ProgressBar">
+                    <Grid>
+                        <Border x:Name="PART_Track"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="4" />
+                        <Border x:Name="PART_Indicator"
+                                HorizontalAlignment="Left"
+                                Background="{TemplateBinding Foreground}"
+                                CornerRadius="4" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Slim Dark ScrollBar -->
+    <Style TargetType="ScrollBar">
+        <Setter Property="Width" Value="7" />
+        <Setter Property="MinWidth" Value="7" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Grid Background="Transparent" Margin="1,2">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border x:Name="ThumbBd" Background="#2A374E" CornerRadius="3.5" />
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ThumbBd" Property="Background" Value="#3E5070" />
+                                                </Trigger>
+                                                <Trigger Property="IsDragging" Value="True">
+                                                    <Setter TargetName="ThumbBd" Property="Background" Value="#14C9A5" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+</ResourceDictionary>

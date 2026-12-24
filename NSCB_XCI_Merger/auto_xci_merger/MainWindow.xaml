@@ -1,0 +1,842 @@
+<Window x:Class="AutoXciMerger.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NSCB Desktop — Auto XCI Merger"
+        Width="1120"
+        Height="780"
+        MinWidth="900"
+        MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        Background="#0B0F17"
+        AllowDrop="True"
+        PreviewDragOver="Window_PreviewDragOver"
+        DragLeave="Window_DragLeave"
+        Drop="Window_Drop"
+        Closing="Window_Closing">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="34"
+                      CornerRadius="0"
+                      GlassFrameThickness="1"
+                      ResizeBorderThickness="5"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Border x:Name="RootWindowBorder" BorderBrush="#1C2434" BorderThickness="1" Background="#101520">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="34" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- ==================== CUSTOM DARK TITLE BAR ==================== -->
+            <Border Grid.Row="0" Background="{StaticResource BgTitleBar}" BorderBrush="#1A2232" BorderThickness="0,0,0,1">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                        <!-- Mini Switch Joy-Con red/blue glyph -->
+                        <Grid Width="18" Height="15" Margin="0,0,8,0">
+                            <Border Width="7.5" Height="15" HorizontalAlignment="Left" CornerRadius="3,1,1,3" Background="#EF4444">
+                                <Ellipse Width="2.5" Height="2.5" Fill="#0B0F17" Margin="0,3,0,0" VerticalAlignment="Top" />
+                            </Border>
+                            <Border Width="7.5" Height="15" HorizontalAlignment="Right" CornerRadius="1,3,3,1" Background="#38BDF8">
+                                <Ellipse Width="2.5" Height="2.5" Fill="#0B0F17" Margin="0,0,0,3" VerticalAlignment="Bottom" />
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="NSCB Desktop"
+                                   Foreground="#CBD5E1"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Style="{StaticResource TitleBarButtonStyle}" Click="Minimize_Click" ToolTip="Minimizar">
+                            <Path Data="M 0,5 L 10,5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" />
+                        </Button>
+                        <Button Style="{StaticResource TitleBarButtonStyle}" Click="MaximizeRestore_Click" ToolTip="Maximizar / Restaurar">
+                            <Path x:Name="MaxRestoreIcon" Data="M 0.5,0.5 L 9.5,0.5 L 9.5,9.5 L 0.5,9.5 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" Fill="Transparent" />
+                        </Button>
+                        <Button Style="{StaticResource TitleBarCloseButtonStyle}" Click="Close_Click" ToolTip="Cerrar">
+                            <Path Data="M 1,1 L 9,9 M 9,1 L 1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ==================== BODY: SIDEBAR + MAIN AREA ==================== -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="216" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- ==================== MINIMALIST LEFT SIDEBAR ==================== -->
+                <Border Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Brand Logo + Name/Version -->
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="18,22,16,24" VerticalAlignment="Center">
+                            <Border Width="34" Height="34" CornerRadius="8" Background="#0F2625" BorderBrush="#1C584D" BorderThickness="1" Margin="0,0,11,0">
+                                <Grid Width="18" Height="16">
+                                    <Border Width="7.5" Height="16" HorizontalAlignment="Left" CornerRadius="3.5,1,1,3.5" BorderBrush="#14C9A5" BorderThickness="1.4" Background="Transparent">
+                                        <Ellipse Width="2.5" Height="2.5" Fill="#14C9A5" Margin="0,2.5,0,0" VerticalAlignment="Top" />
+                                    </Border>
+                                    <Border Width="7.5" Height="16" HorizontalAlignment="Right" CornerRadius="1,3.5,3.5,1" BorderBrush="#14C9A5" BorderThickness="1.4" Background="#14C9A5">
+                                        <Ellipse Width="2.5" Height="2.5" Fill="#0D121B" Margin="0,0,0,2.5" VerticalAlignment="Bottom" />
+                                    </Border>
+                                </Grid>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="NSCB Desktop" Foreground="{StaticResource TextPrimary}" FontSize="14.5" FontWeight="Bold" />
+                                <TextBlock Text="Auto XCI Merger v1.0" Foreground="{StaticResource TextMuted}" FontSize="11" Margin="0,1,0,0" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Single Active Menu Item: Merge -->
+                        <Grid Grid.Row="1" Margin="0,2,14,0">
+                            <!-- Active emerald accent indicator bar -->
+                            <Border Width="3.5" Height="24" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="0,3,3,0" Background="{StaticResource AccentEmerald}" />
+
+                            <Border Margin="14,0,0,0"
+                                    Background="{StaticResource AccentEmeraldSoftBg}"
+                                    BorderBrush="{StaticResource AccentEmeraldSoftBorder}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="13,10">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <!-- Merge Branch Icon -->
+                                    <Viewbox Width="16" Height="16" Margin="0,0,10,0">
+                                        <Canvas Width="24" Height="24">
+                                            <Ellipse Canvas.Left="4" Canvas.Top="3" Width="5" Height="5" Stroke="#14C9A5" StrokeThickness="2" />
+                                            <Ellipse Canvas.Left="4" Canvas.Top="16" Width="5" Height="5" Stroke="#14C9A5" StrokeThickness="2" />
+                                            <Ellipse Canvas.Left="15" Canvas.Top="16" Width="5" Height="5" Stroke="#14C9A5" StrokeThickness="2" />
+                                            <Path Data="M 6.5,8 L 6.5,16 M 6.5,8 C 6.5,12 17.5,10 17.5,16" Stroke="#14C9A5" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock Text="Merge" Foreground="#2DD4BF" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Bottom Backend Status Indicator -->
+                        <Border Grid.Row="3"
+                                x:Name="BackendStatusContainer"
+                                BorderBrush="{StaticResource BorderSubtle}"
+                                BorderThickness="0,1,0,0"
+                                Padding="18,14"
+                                Background="Transparent">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="BackendStatusDot" Width="8" Height="8" Fill="#10B981" Margin="0,0,9,0" VerticalAlignment="Center">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect Color="#10B981" BlurRadius="8" ShadowDepth="0" Opacity="0.85" />
+                                    </Ellipse.Effect>
+                                </Ellipse>
+                                <StackPanel>
+                                    <TextBlock x:Name="BackendStatusLabel" Text="nscb_rust Backend" Foreground="#8896AC" FontSize="11.5" FontWeight="Medium" />
+                                    <TextBlock x:Name="BackendVersionSubLabel" Text="" Foreground="#55637A" FontSize="10" Visibility="Collapsed" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- ==================== MAIN CONTENT AREA ==================== -->
+                <Grid Grid.Column="1" Background="{StaticResource BgCanvas}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Main Header -->
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="28,22,28,16" VerticalAlignment="Center">
+                        <Border Width="42" Height="42" CornerRadius="10" Background="{StaticResource AccentPurpleBg}" BorderBrush="{StaticResource AccentPurpleBorder}" BorderThickness="1" Margin="0,0,14,0">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse Canvas.Left="4" Canvas.Top="3" Width="5" Height="5" Stroke="#A78BFA" StrokeThickness="2" />
+                                    <Ellipse Canvas.Left="4" Canvas.Top="16" Width="5" Height="5" Stroke="#A78BFA" StrokeThickness="2" />
+                                    <Ellipse Canvas.Left="15" Canvas.Top="16" Width="5" Height="5" Stroke="#A78BFA" StrokeThickness="2" />
+                                    <Path Data="M 6.5,8 L 6.5,16 M 6.5,8 C 6.5,12 17.5,10 17.5,16" Stroke="#A78BFA" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Merge (Auto XCI Merger)"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       FontSize="20"
+                                       FontWeight="Bold" />
+                            <TextBlock Text="Detecta y fusiona automáticamente carpetas de juegos en archivos .xci únicos (Base + Update + DLC)"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       FontSize="12.5"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Main Rounded Container (States 1, 2 & 3) -->
+                    <Border Grid.Row="1"
+                            Margin="28,0,28,16"
+                            Background="{StaticResource BgPanel}"
+                            BorderBrush="{StaticResource BorderSubtle}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="20">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <!-- ==================== STATE 1: LARGE INITIAL DRAG & DROP ZONE ==================== -->
+                            <Grid x:Name="EmptyDropzonePanel"
+                                  Grid.Row="0"
+                                  Grid.RowSpan="2"
+                                  Margin="0,0,0,16"
+                                  Visibility="Visible">
+                                <Border x:Name="EmptyDropzoneBg"
+                                        Background="{StaticResource BgDropzone}"
+                                        CornerRadius="10" />
+                                <Rectangle x:Name="EmptyDropzoneDash"
+                                           Stroke="{StaticResource BorderDashedIdle}"
+                                           StrokeThickness="1.5"
+                                           StrokeDashArray="5 4"
+                                           RadiusX="10"
+                                           RadiusY="10"
+                                           IsHitTestVisible="False" />
+
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="32,20">
+                                    <!-- Upload Icon Tile -->
+                                    <Border Width="62" Height="62" CornerRadius="14" Background="#162E32" BorderBrush="#1D4B4A" BorderThickness="1" HorizontalAlignment="Center" Margin="0,0,0,18">
+                                        <Viewbox Width="28" Height="28">
+                                            <Canvas Width="24" Height="24">
+                                                <Path Data="M 12,16 L 12,5 M 7,10 L 12,5 L 17,10" Stroke="#14C9A5" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                                <Path Data="M 4,15 L 4,18 C 4,19.1 4.9,20 6,20 L 18,20 C 19.1,20 20,19.1 20,18 L 20,15" Stroke="#14C9A5" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Border>
+
+                                    <TextBlock Text="Arrastra tus carpetas o archivos aquí"
+                                               Foreground="{StaticResource TextPrimary}"
+                                               FontSize="20"
+                                               FontWeight="Bold"
+                                               HorizontalAlignment="Center" />
+
+                                    <TextBlock Text="Suelta carpetas con juegos base, actualizaciones y DLCs (.xci, .nsp, .nsz, .xcz).&#x0a;El programa agrupará automáticamente cada juego base con su update y DLC según el Title ID."
+                                               Foreground="{StaticResource TextSecondary}"
+                                               FontSize="12.5"
+                                               TextAlignment="Center"
+                                               LineHeight="19"
+                                               Margin="0,10,0,20"
+                                               HorizontalAlignment="Center" />
+
+                                    <Button Content="Buscar Carpetas..."
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            HorizontalAlignment="Center"
+                                            Padding="22,10"
+                                            FontSize="13"
+                                            Click="BrowseFolders_Click" />
+
+                                    <!-- Discreet optional file picker link -->
+                                    <Button Content="o seleccionar archivos sueltos"
+                                            HorizontalAlignment="Center"
+                                            Margin="0,8,0,0"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Foreground="#6E829E"
+                                            FontSize="11.5"
+                                            Cursor="Hand"
+                                            Click="BrowseFiles_Click">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <TextBlock x:Name="Txt" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" />
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Txt" Property="Foreground" Value="#14C9A5" />
+                                                        <Setter TargetName="Txt" Property="TextDecorations" Value="Underline" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+
+                                    <!-- Accepted Format Pills -->
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,0">
+                                        <Border Style="{StaticResource FormatPillStyle}">
+                                            <TextBlock Text="XCI" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" />
+                                        </Border>
+                                        <Border Style="{StaticResource FormatPillStyle}">
+                                            <TextBlock Text="NSP" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" />
+                                        </Border>
+                                        <Border Style="{StaticResource FormatPillStyle}">
+                                            <TextBlock Text="NSZ" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" />
+                                        </Border>
+                                        <Border Style="{StaticResource FormatPillStyle}">
+                                            <TextBlock Text="XCZ" Foreground="#94A3B8" FontSize="11" FontWeight="SemiBold" />
+                                        </Border>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- ==================== STATE 2: COMPACT TOP DROPZONE BAR ==================== -->
+                            <Grid x:Name="CompactDropzonePanel"
+                                  Grid.Row="0"
+                                  Margin="0,0,0,14"
+                                  Visibility="Collapsed">
+                                <Border x:Name="CompactDropzoneBg"
+                                        Background="{StaticResource BgDropzoneCollapsed}"
+                                        CornerRadius="9" />
+                                <Rectangle x:Name="CompactDropzoneDash"
+                                           Stroke="#1D6E5E"
+                                           StrokeThickness="1.4"
+                                           StrokeDashArray="5 4"
+                                           RadiusX="9"
+                                           RadiusY="9"
+                                           IsHitTestVisible="False" />
+
+                                <Grid Margin="16,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Cursor="Hand" MouseLeftButtonUp="CompactDropzone_Click">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <!-- Folder Check Icon -->
+                                            <Viewbox Width="17" Height="17" Margin="0,0,9,0">
+                                                <Canvas Width="24" Height="24">
+                                                    <Path Data="M 3,6 C 3,4.9 3.9,4 5,4 L 9.5,4 L 11.5,6.5 L 19,6.5 C 20.1,6.5 21,7.4 21,8.5 L 21,18 C 21,19.1 20.1,20 19,20 L 5,20 C 3.9,20 3,19.1 3,18 Z"
+                                                          Stroke="#2DD4BF" StrokeThickness="1.8" Fill="Transparent" StrokeLineJoin="Round" />
+                                                    <Path Data="M 8.5,13.5 L 11,16 L 16,10.5"
+                                                          Stroke="#2DD4BF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                                </Canvas>
+                                            </Viewbox>
+                                            <TextBlock x:Name="ScanSummaryHeadline"
+                                                       Text="0 archivos escaneados y agrupados por Title ID"
+                                                       Foreground="{StaticResource TextPrimary}"
+                                                       FontSize="13.5"
+                                                       FontWeight="SemiBold" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="ScanSummarySubtext"
+                                                   Text="Arrastra más carpetas o archivos aquí para añadir • XCI, NSP, NSZ, XCZ"
+                                                   Foreground="#7E97A8"
+                                                   FontSize="11.5"
+                                                   Margin="26,3,0,0" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="ClearListButton"
+                                                Content="Limpiar lista"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Padding="14,7"
+                                                Click="ClearList_Click" />
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <!-- ==================== STATE 3: BATCH CONVERSION PROGRESS BANNER ==================== -->
+                            <Border x:Name="BatchProgressPanel"
+                                    Grid.Row="0"
+                                    Margin="0,0,0,14"
+                                    Background="#121C2A"
+                                    BorderBrush="#22364E"
+                                    BorderThickness="1"
+                                    CornerRadius="9"
+                                    Padding="16,13"
+                                    Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,16,0">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock x:Name="BatchHeadlineText"
+                                                       Text="Conversión en lote en curso..."
+                                                       Foreground="{StaticResource TextPrimary}"
+                                                       FontSize="14"
+                                                       FontWeight="Bold" />
+                                            <TextBlock x:Name="BatchPercentText"
+                                                       Text="0%"
+                                                       Foreground="{StaticResource AccentEmerald}"
+                                                       FontSize="13.5"
+                                                       FontWeight="Bold"
+                                                       Margin="10,0,0,0" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="BatchDetailText"
+                                                   Text="Preparando cola de conversión a Super XCI..."
+                                                   Foreground="{StaticResource TextSecondary}"
+                                                   FontSize="12"
+                                                   Margin="0,3,0,0"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="CancelBatchButton"
+                                                Content="Cancelar entre juegos"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Padding="14,7"
+                                                Click="CancelBatch_Click" />
+                                        <Button x:Name="ForceStopButton"
+                                                Content="Detener ahora"
+                                                Style="{StaticResource DangerOutlineButtonStyle}"
+                                                Padding="12,7"
+                                                Margin="8,0,0,0"
+                                                Visibility="Collapsed"
+                                                Click="ForceStop_Click" />
+                                        <Button x:Name="OpenOutputButton"
+                                                Content="Abrir carpeta"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Padding="14,7"
+                                                Visibility="Collapsed"
+                                                Click="OpenOutputFolder_Click" />
+                                        <Button x:Name="NewBatchButton"
+                                                Content="Nuevo lote"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Padding="14,7"
+                                                Margin="8,0,0,0"
+                                                Visibility="Collapsed"
+                                                Click="NewBatch_Click" />
+                                    </StackPanel>
+
+                                    <ProgressBar x:Name="OverallProgressBar"
+                                                 Grid.Row="1"
+                                                 Grid.ColumnSpan="2"
+                                                 Style="{StaticResource EmeraldProgressBarStyle}"
+                                                 Minimum="0"
+                                                 Maximum="100"
+                                                 Value="0"
+                                                 Margin="0,11,0,0" />
+                                </Grid>
+                            </Border>
+
+                            <!-- ==================== STATE 2 & 3: DETECTED GAMES LIST ==================== -->
+                            <Grid x:Name="GamesListSection" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,12">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Scanning Progress Indicator (shown while inspecting dropped files) -->
+                                <Border x:Name="ScanningBar"
+                                        Grid.Row="0"
+                                        Background="#112233"
+                                        BorderBrush="#1E3F60"
+                                        BorderThickness="1"
+                                        CornerRadius="7"
+                                        Padding="12,8"
+                                        Margin="0,0,0,10"
+                                        Visibility="Collapsed">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="180" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="ScanningStatusText"
+                                                   Text="Escaneando metadatos y Title IDs con nscb_rust..."
+                                                   Foreground="#7DD3FC"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <ProgressBar x:Name="ScanningProgressBar"
+                                                     Grid.Column="1"
+                                                     Style="{StaticResource EmeraldProgressBarStyle}"
+                                                     Height="6"
+                                                     VerticalAlignment="Center"
+                                                     Minimum="0"
+                                                     Maximum="100"
+                                                     Value="0" />
+                                    </Grid>
+                                </Border>
+
+                                <!-- List Section Header + Scan Error Notice -->
+                                <Grid Grid.Row="1" Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock x:Name="GamesListHeader"
+                                               Text="Juegos detectados y componentes agrupados"
+                                               Foreground="{StaticResource TextPrimary}"
+                                               FontSize="13.5"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+
+                                    <Border x:Name="ScanErrorsBadge"
+                                            Grid.Column="1"
+                                            Background="#2D161A"
+                                            BorderBrush="#6B252F"
+                                            BorderThickness="1"
+                                            CornerRadius="6"
+                                            Padding="10,3.5"
+                                            Cursor="Hand"
+                                            Visibility="Collapsed"
+                                            MouseLeftButtonUp="OpenLogsFromBadge_Click">
+                                        <TextBlock x:Name="ScanErrorsBadgeText"
+                                                   Text="⚠ 0 errores de lectura (ver logs)"
+                                                   Foreground="#FCA5A5"
+                                                   FontSize="11.5"
+                                                   FontWeight="Medium" />
+                                    </Border>
+                                </Grid>
+
+                                <!-- Scrollable Cards -->
+                                <ScrollViewer Grid.Row="2"
+                                              VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              Padding="0,0,4,0">
+                                    <ItemsControl x:Name="GamesItemsControl">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{StaticResource BgCard}"
+                                                        BorderBrush="{StaticResource BorderCard}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="10"
+                                                        Padding="13,10"
+                                                        Margin="0,0,0,8">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="56" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <!-- Game Icon (Real eShop/NUTDB icon or styled monogram fallback) -->
+                                                        <Border Grid.Column="0"
+                                                                Width="52"
+                                                                Height="52"
+                                                                CornerRadius="8"
+                                                                ClipToBounds="True"
+                                                                HorizontalAlignment="Left"
+                                                                VerticalAlignment="Top"
+                                                                Margin="0,2,0,0"
+                                                                BorderBrush="#2C3C56"
+                                                                BorderThickness="1">
+                                                            <Grid>
+                                                                <!-- Fallback Monogram Tile -->
+                                                                <Border Background="#131C2B" CornerRadius="7">
+                                                                    <Grid>
+                                                                        <Border Background="{Binding PlaceholderAccentColor, Converter={StaticResource ColorToBrush}}" Opacity="0.22" CornerRadius="7" />
+                                                                        <TextBlock Text="{Binding Monogram}"
+                                                                                   Foreground="{Binding PlaceholderAccentColor, Converter={StaticResource ColorToBrush}}"
+                                                                                   FontSize="16"
+                                                                                   FontWeight="Bold"
+                                                                                   HorizontalAlignment="Center"
+                                                                                   VerticalAlignment="Center" />
+                                                                    </Grid>
+                                                                </Border>
+
+                                                                <!-- Loaded Game Icon with clean rounded corners -->
+                                                                <Image Source="{Binding IconImage}"
+                                                                       Width="50"
+                                                                       Height="50"
+                                                                       Stretch="UniformToFill"
+                                                                       RenderOptions.BitmapScalingMode="HighQuality"
+                                                                       Visibility="{Binding HasIconImage, Converter={StaticResource BoolToVis}}">
+                                                                    <Image.Clip>
+                                                                        <RectangleGeometry RadiusX="7" RadiusY="7" Rect="0,0,50,50" />
+                                                                    </Image.Clip>
+                                                                </Image>
+                                                            </Grid>
+                                                        </Border>
+
+                                                        <!-- Game Info, Badges, Warnings & Output Preview -->
+                                                        <StackPanel Grid.Column="1" Margin="12,0,14,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding TitleName}"
+                                                                       Foreground="{StaticResource TextPrimary}"
+                                                                       FontSize="14"
+                                                                       FontWeight="Bold"
+                                                                       TextTrimming="CharacterEllipsis" />
+
+                                                            <TextBlock Text="{Binding BaseTitleId}"
+                                                                       Foreground="#7D91AD"
+                                                                       FontFamily="Cascadia Mono, Consolas, Courier New"
+                                                                       FontSize="11.5"
+                                                                       Margin="0,2,0,7" />
+
+                                                            <!-- Component Badges Row -->
+                                                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <!-- BASE Badge -->
+                                                                <StackPanel Orientation="Horizontal"
+                                                                            Margin="0,0,12,4"
+                                                                            Visibility="{Binding HasBase, Converter={StaticResource BoolToVis}}">
+                                                                    <Border Background="{StaticResource BadgeBaseBg}" CornerRadius="4" Padding="6,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="BASE" Foreground="{StaticResource BadgeBaseFg}" FontSize="10" FontWeight="Bold" />
+                                                                    </Border>
+                                                                    <TextBlock Text="{Binding BaseSummary}" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" />
+                                                                </StackPanel>
+
+                                                                <!-- UPDATE Badge -->
+                                                                <StackPanel Orientation="Horizontal"
+                                                                            Margin="0,0,12,4"
+                                                                            Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}">
+                                                                    <Border Background="{StaticResource BadgeUpdateBg}" CornerRadius="4" Padding="6,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="UPDATE" Foreground="{StaticResource BadgeUpdateFg}" FontSize="10" FontWeight="Bold" />
+                                                                    </Border>
+                                                                    <TextBlock Text="{Binding UpdateSummary}" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" />
+                                                                </StackPanel>
+
+                                                                <!-- DLC Badge -->
+                                                                <StackPanel Orientation="Horizontal"
+                                                                            Margin="0,0,12,4"
+                                                                            Visibility="{Binding HasDlc, Converter={StaticResource BoolToVis}}">
+                                                                    <Border Background="{StaticResource BadgeDlcBg}" CornerRadius="4" Padding="6,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="DLC" Foreground="{StaticResource BadgeDlcFg}" FontSize="10" FontWeight="Bold" />
+                                                                    </Border>
+                                                                    <TextBlock Text="{Binding DlcSummary}" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                            </WrapPanel>
+
+                                                            <!-- Output Preview Line (always .xci) -->
+                                                            <TextBlock Text="{Binding OutputPreviewLine}"
+                                                                       Foreground="{StaticResource TextPreview}"
+                                                                       FontSize="11.5"
+                                                                       Margin="0,3,0,0"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       ToolTip="{Binding OutputPreviewLine}" />
+
+                                                            <!-- Optional Warnings (Multiple updates auto-picked, Orphan update/DLC, etc.) -->
+                                                            <TextBlock Text="{Binding WarningSummary}"
+                                                                       Foreground="{StaticResource TextWarning}"
+                                                                       FontSize="11"
+                                                                       Margin="0,4,0,0"
+                                                                       TextWrapping="Wrap"
+                                                                       Visibility="{Binding HasWarnings, Converter={StaticResource BoolToVis}}" />
+
+                                                            <!-- Live Conversion Status Detail / Error Message -->
+                                                            <TextBlock Text="{Binding StatusDetail}"
+                                                                       Foreground="{Binding Status, Converter={StaticResource StatusToFg}}"
+                                                                       FontSize="11"
+                                                                       Margin="0,4,0,0"
+                                                                       TextWrapping="Wrap"
+                                                                       Visibility="{Binding HasStatusDetail, Converter={StaticResource BoolToVis}}" />
+
+                                                            <!-- Subtle per-game progress bar while merging -->
+                                                            <ProgressBar Style="{StaticResource EmeraldProgressBarStyle}"
+                                                                         Height="4"
+                                                                         Minimum="0"
+                                                                         Maximum="100"
+                                                                         Value="{Binding ItemProgress}"
+                                                                         Margin="0,6,0,0"
+                                                                         Visibility="{Binding IsProcessing, Converter={StaticResource BoolToVis}}" />
+                                                        </StackPanel>
+
+                                                        <!-- Right Status Pill + Discreet Remove Button -->
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Border Background="{Binding Status, Converter={StaticResource StatusToBg}}"
+                                                                    BorderBrush="{Binding Status, Converter={StaticResource StatusToBorder}}"
+                                                                    BorderThickness="1"
+                                                                    CornerRadius="12"
+                                                                    Padding="11,4.5"
+                                                                    VerticalAlignment="Center">
+                                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                    <Ellipse Width="6.5"
+                                                                             Height="6.5"
+                                                                             Fill="{Binding Status, Converter={StaticResource StatusToFg}}"
+                                                                             Margin="0,0,6.5,0"
+                                                                             VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding StatusLabel}"
+                                                                               Foreground="{Binding Status, Converter={StaticResource StatusToFg}}"
+                                                                               FontSize="11.5"
+                                                                               FontWeight="SemiBold"
+                                                                               VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                            </Border>
+
+                                                            <Button Style="{StaticResource CardRemoveButtonStyle}"
+                                                                    Margin="8,0,0,0"
+                                                                    ToolTip="Quitar este juego de la cola"
+                                                                    Tag="{Binding}"
+                                                                    Click="RemoveGame_Click"
+                                                                    Visibility="{Binding CanRemove, Converter={StaticResource BoolToVis}}">
+                                                                <Path Data="M 2,2 L 10,10 M 10,2 L 2,10"
+                                                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                                      StrokeThickness="1.6"
+                                                                      StrokeStartLineCap="Round"
+                                                                      StrokeEndLineCap="Round" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+
+                            <!-- ==================== COLLAPSIBLE BACKEND LOGS PANEL ==================== -->
+                            <Border x:Name="LogsSection"
+                                    Grid.Row="2"
+                                    Background="#0C111A"
+                                    BorderBrush="#1E2A3D"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Margin="0,0,0,12"
+                                    Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <Grid Grid.Row="0" Margin="12,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Button x:Name="ToggleLogsButton"
+                                                Grid.Column="0"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                HorizontalContentAlignment="Left"
+                                                Cursor="Hand"
+                                                Click="ToggleLogs_Click">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <ContentPresenter />
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock x:Name="LogsChevron" Text="▸" Foreground="#14C9A5" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LogsHeaderTitle" Text="Logs del backend (nscb_rust)" Foreground="#CBD5E1" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="LogsCountText" Text="• 0 líneas" Foreground="#64748B" FontSize="11.5" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button x:Name="CopyLogsButton"
+                                                Grid.Column="1"
+                                                Content="Copiar logs"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                Padding="10,4"
+                                                FontSize="11"
+                                                Visibility="Collapsed"
+                                                Click="CopyLogs_Click" />
+                                    </Grid>
+
+                                    <TextBox x:Name="LogsTextBox"
+                                             Grid.Row="1"
+                                             Height="135"
+                                             Background="{StaticResource BgTerminal}"
+                                             Foreground="#A8B8CC"
+                                             BorderBrush="#1A2434"
+                                             BorderThickness="0,1,0,0"
+                                             FontFamily="Cascadia Mono, Consolas, Courier New"
+                                             FontSize="11.5"
+                                             Padding="12,8"
+                                             IsReadOnly="True"
+                                             TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Auto"
+                                             Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
+
+                            <!-- ==================== OUTPUT FOLDER SECTION ==================== -->
+                            <StackPanel Grid.Row="3">
+                                <TextBlock Text="Carpeta de destino"
+                                           Foreground="{StaticResource TextPrimary}"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,7" />
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Grid Grid.Column="0">
+                                        <TextBox x:Name="OutputFolderTextBox"
+                                                 Style="{StaticResource DarkTextBoxStyle}"
+                                                 IsEnabled="False"
+                                                 IsReadOnly="False"
+                                                 TextChanged="OutputFolderTextBox_TextChanged"
+                                                 Text="" />
+                                        <TextBlock x:Name="OutputPlaceholderText"
+                                                   Text="Se habilitará tras arrastrar los archivos..."
+                                                   Foreground="#58677E"
+                                                   FontSize="12.5"
+                                                   VerticalAlignment="Center"
+                                                   Margin="13,0,12,0"
+                                                   IsHitTestVisible="False" />
+                                    </Grid>
+
+                                    <Button x:Name="BrowseOutputButton"
+                                            Grid.Column="1"
+                                            Content="Examinar"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            MinWidth="112"
+                                            Margin="10,0,0,0"
+                                            IsEnabled="False"
+                                            Click="BrowseOutput_Click" />
+                                </Grid>
+
+                                <TextBlock x:Name="OutputHelperCaption"
+                                           Text="Cada juego se fusionará en un único Super XCI en esta carpeta."
+                                           Foreground="#6B7E99"
+                                           FontSize="11.5"
+                                           Margin="0,6,0,0"
+                                           Visibility="Collapsed" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- ==================== FOOTER BAR ==================== -->
+                    <Border Grid.Row="2"
+                            Background="#0E131D"
+                            BorderBrush="{StaticResource BorderSubtle}"
+                            BorderThickness="0,1,0,0"
+                            Padding="28,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock x:Name="FooterSummaryText"
+                                       Grid.Column="0"
+                                       Text="0 juegos detectados • Arrastra carpetas para comenzar"
+                                       Foreground="#94A3B8"
+                                       FontSize="12.5"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       Margin="0,0,16,0" />
+
+                            <Button x:Name="StartConversionButton"
+                                    Grid.Column="1"
+                                    Style="{StaticResource PrimaryCtaButtonStyle}"
+                                    IsEnabled="False"
+                                    Click="StartConversion_Click">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <TextBlock x:Name="StartButtonTitle"
+                                               Text="INICIAR CONVERSIÓN"
+                                               FontSize="13.5"
+                                               FontWeight="Bold"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock x:Name="StartButtonSubtitle"
+                                               Text="Esperando archivos..."
+                                               FontSize="11"
+                                               Opacity="0.82"
+                                               Margin="0,1,0,0"
+                                               HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
