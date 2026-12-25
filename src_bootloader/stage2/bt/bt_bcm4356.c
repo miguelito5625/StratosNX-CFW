@@ -50,6 +50,9 @@ typedef enum _bt_bcm_stage_t
 	BCM_ST_POST_PATCH_BAUD_WAIT,
 	BCM_ST_POST_PATCH_RESET,
 	BCM_ST_POST_PATCH_RESET_WAIT,
+	BCM_ST_POST_PATCH_PROBE_3M_WAIT,
+	BCM_ST_POST_PATCH_PROBE_3M,
+	BCM_ST_COLD_ROM_WAIT,
 	BCM_ST_FALLBACK_RESET,
 	BCM_ST_BAUD_CMD,
 	BCM_ST_BAUD_PRE_SWITCH,
@@ -295,6 +298,26 @@ static void _begin_rom_fallback_reset(bt_bcm4356_async_t *st)
 	st->stage = BCM_ST_FALLBACK_RESET;
 }
 
+static bool _begin_cold_rom_fallback(bt_bcm4356_async_t *st, uint32_t now, const char *reason)
+{
+	if (st->rom_fallback_tried)
+		return false;
+
+	if (st->ops->log && reason)
+		st->ops->log(st->ctx, reason);
+
+	st->ops->power_off(st->ctx);
+	st->rom_fallback_tried   = true;
+	st->skip_patchram        = true;
+	st->info.patchram_loaded = false;
+	st->info.patchram_cmds   = 0;
+	st->info.active_baud     = BT_BCM_INITIAL_BAUD;
+	st->reset_attempt        = 0;
+	st->wait_until_ms        = now + 30u;
+	st->stage                = BCM_ST_COLD_ROM_WAIT;
+	return true;
+}
+
 bool bt_bcm4356_async_begin(bt_bcm4356_async_t *st,
                             const bt_transport_ops_t *ops, void *ctx,
                             const uint8_t *host_bd_addr,
@@ -385,7 +408,8 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 			if (ops->log)
 				ops->log(ctx, "BT_BCM: Initial HCI_Reset OK @ 115200");
 
-			if (st->hcd && st->hcd_len > 0 && bt_bcm4356_validate_hcd(st->hcd, st->hcd_len, NULL))
+			if (!st->skip_patchram && st->hcd && st->hcd_len > 0 &&
+			    bt_bcm4356_validate_hcd(st->hcd, st->hcd_len, NULL))
 			{
 				_bcm_cmd_start(st, BCM_OP_DOWNLOAD_MINIDRV, NULL, 0, 500);
 				st->stage = BCM_ST_MINIDRV_CMD;
@@ -505,6 +529,21 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 					st->stage = BCM_ST_POST_PATCH_RESET_WAIT;
 					return BT_BCM_STEP_BUSY;
 				}
+				/*
+				 * Some Broadcom BCM4356A3 HCD images or fast host handoffs come up directly
+				 * at operational baudrate after Launch_RAM: probe target_baud before falling
+				 * back to a clean cold-reset ROM boot instead of giving up with BT: ERR.
+				 */
+				if (st->target_baud > BT_BCM_INITIAL_BAUD && ops->set_baud(ctx, st->target_baud))
+				{
+					if (ops->log)
+						ops->log(ctx, "BT_BCM: Post-PatchRAM reset silent @ 115200 -> probing target baud");
+					st->wait_until_ms = now + 20u;
+					st->stage         = BCM_ST_POST_PATCH_PROBE_3M_WAIT;
+					return BT_BCM_STEP_BUSY;
+				}
+				if (_begin_cold_rom_fallback(st, now, "BT_BCM: Post-PatchRAM reset failed -> cold ROM fallback"))
+					return BT_BCM_STEP_BUSY;
 				ops->power_off(ctx);
 				st->stage = BCM_ST_FAILED;
 				return BT_BCM_STEP_FAILED;
@@ -533,8 +572,44 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 		case BCM_ST_POST_PATCH_RESET_WAIT:
 			if ((int32_t)(now - st->wait_until_ms) < 0)
 				return BT_BCM_STEP_BUSY;
+			ops->rx_flush(ctx);
 			_bcm_cmd_start(st, HCI_OP_RESET, NULL, 0, 500);
 			st->stage = BCM_ST_POST_PATCH_RESET;
+			break;
+
+		case BCM_ST_POST_PATCH_PROBE_3M_WAIT:
+			if ((int32_t)(now - st->wait_until_ms) < 0)
+				return BT_BCM_STEP_BUSY;
+			ops->rx_flush(ctx);
+			_bcm_cmd_start(st, HCI_OP_RESET, NULL, 0, 500);
+			st->stage = BCM_ST_POST_PATCH_PROBE_3M;
+			break;
+
+		case BCM_ST_POST_PATCH_PROBE_3M:
+		{
+			bt_bcm_cmd_res_t cr = _bcm_cmd_step(st);
+			if (cr == BCM_CMD_BUSY)
+				return BT_BCM_STEP_BUSY;
+			if (cr == BCM_CMD_OK)
+			{
+				st->info.active_baud = st->target_baud;
+				if (ops->log)
+					ops->log(ctx, "BT_BCM: Post-PatchRAM HCI_Reset OK @ target baud");
+				_bcm_cmd_start(st, HCI_OP_READ_LOCAL_VER, NULL, 0, 400);
+				st->stage = BCM_ST_READ_VER;
+				break;
+			}
+			if (_begin_cold_rom_fallback(st, now, "BT_BCM: Post-PatchRAM reset failed -> cold ROM fallback"))
+				return BT_BCM_STEP_BUSY;
+			ops->power_off(ctx);
+			st->stage = BCM_ST_FAILED;
+			return BT_BCM_STEP_FAILED;
+		}
+
+		case BCM_ST_COLD_ROM_WAIT:
+			if ((int32_t)(now - st->wait_until_ms) < 0)
+				return BT_BCM_STEP_BUSY;
+			st->stage = BCM_ST_POWER_ON;
 			break;
 
 		case BCM_ST_FALLBACK_RESET:
@@ -544,6 +619,8 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 				return BT_BCM_STEP_BUSY;
 			if (cr == BCM_CMD_FAIL)
 			{
+				if (_begin_cold_rom_fallback(st, now, "BT_BCM: Warm ROM fallback failed -> cold ROM fallback"))
+					return BT_BCM_STEP_BUSY;
 				ops->power_off(ctx);
 				st->stage = BCM_ST_FAILED;
 				return BT_BCM_STEP_FAILED;

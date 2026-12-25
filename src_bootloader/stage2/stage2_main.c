@@ -543,7 +543,13 @@ static void __attribute__((noinline)) _stage2_run(void)
 			}
 			else if (dock_pd_is_dp_ready())
 			{
-				if (dp_retry_count < 3u && (s32)(now - next_dp_retry) >= 0)
+				/*
+				 * Defer heavy DP SOR1/PLL/LDO8 activation until BCM4356 finishes its
+				 * ~3.5s PatchRAM bring-up (matches proven c8e4356 hardware ordering while
+				 * keeping touchscreen & physical buttons 100% instant from frame 0).
+				 */
+				if (!(bt_ok && stratos_bt_is_initializing()) &&
+				    dp_retry_count < 3u && (s32)(now - next_dp_retry) >= 0)
 				{
 					if (dp_dock_enable(dock_pd_get_lanes()))
 					{

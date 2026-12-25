@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <power/regulator_5v.h>
+#include <soc/clock.h>
 #include <soc/fuse.h>
 #include <soc/gpio.h>
 #include <soc/i2c.h>
@@ -134,6 +135,7 @@
 #define I2C_PACKET_TRANSFER_STATUS  (0x58u / 4u)
 #define I2C_FIFO_CONTROL            (0x5Cu / 4u)
 #define I2C_FIFO_STATUS             (0x60u / 4u)
+#define I2C_INT_STATUS              (0x68u / 4u)
 #define I2C_CONFIG_LOAD             (0x8Cu / 4u)
 
 #define I2C_CNFG_CMD1_WRITE         (0u << 6)
@@ -147,6 +149,10 @@
 #define I2C_FIFO_RX_FLUSH           BIT(0)
 #define I2C_FIFO_TX_FLUSH           BIT(1)
 #define I2C_FIFO_RX_FULL_CNT        0xFu
+#define I2C_INT_ARB_LOST            BIT(2)
+#define I2C_INT_NO_ACK              BIT(3)
+#define I2C_INT_ALL_PACKETS_COMPLETE BIT(6)
+#define I2C_INT_PACKET_COMPLETE     BIT(7)
 #define I2C_PKT_PROT_I2C            BIT(4)
 #define I2C_HDR_REP_START           BIT(16)
 #define I2C_HDR_IE_ENABLE           BIT(17)
@@ -154,6 +160,7 @@
 #define I2C_PKT_XFER_COMPLETE       BIT(24)
 #define I2C_CFG_LOAD_MSTR           BIT(0)
 #define I2C_CFG_LOAD_TIMEOUT        BIT(2)
+#define I2C_PKT_TMO_MS              25u
 
 typedef struct __attribute__((packed)) _pd_object_t
 {
@@ -204,6 +211,7 @@ typedef enum _bm92t_state_t
 	ST_VDM_ACCEPT_DISC_MODE,
 	ST_VDM_ENTER_ND_SENT,
 	ST_VDM_ACCEPT_ENTER_ND,
+	ST_DP_ENTER_WAIT,
 	ST_DP_DISCOVER_MODE,
 	ST_DP_CFG_START_HPD_SENT,
 	ST_VDM_ND_QUERY_SENT,
@@ -255,6 +263,8 @@ static struct
 	u32           state_ts_ms;
 	u32           init_ts_ms;
 	u32           last_pdo_try_ms;
+	u32           i2c_err_streak;
+	u32           next_poll_ms;
 	bool          have_prev_regs;
 	u16           prev_s1;
 	u16           prev_s2;
@@ -278,6 +288,7 @@ static const char * const s_state_names[] = {
 	"ST_VDM_ACCEPT_DISC_MODE",
 	"ST_VDM_ENTER_ND_SENT",
 	"ST_VDM_ACCEPT_ENTER_ND",
+	"ST_DP_ENTER_WAIT",
 	"ST_DP_DISCOVER_MODE",
 	"ST_DP_CFG_START_HPD_SENT",
 	"ST_VDM_ND_QUERY_SENT",
@@ -300,6 +311,24 @@ static void _i2c1_load_cfg_wait(vu32 *base)
 	}
 }
 
+static void _i2c1_flush_fifos_wait(vu32 *base)
+{
+	base[I2C_FIFO_CONTROL] = I2C_FIFO_RX_FLUSH | I2C_FIFO_TX_FLUSH;
+	for (u32 i = 0; i < 200; i++)
+	{
+		if (!(base[I2C_FIFO_CONTROL] & (I2C_FIFO_RX_FLUSH | I2C_FIFO_TX_FLUSH)))
+			break;
+		usleep(1);
+	}
+}
+
+/* Reset Tegra210 I2C_1 master FSM and run 9-SCL-clock hardware Bus Clear to unstick SDA. */
+static void _i2c1_recover_bus(void)
+{
+	clock_enable_i2c(I2C_1);
+	i2c_init(I2C_1);
+}
+
 /*
  * Clean packet-mode write on I2C_1 with proper I2C STOP (no CONT_XFER).
  * Supports up to 20 bytes in one 32-byte FIFO transfer (covers 14-byte Dock VDMs).
@@ -311,10 +340,12 @@ static int _bm92t_write_packet(const u8 *buf, u32 size)
 
 	vu32 *base = (vu32 *)I2C_BASE; /* I2C_1 offset is 0x0 */
 	int res = 0;
+	bool need_recover = false;
 
 	base[I2C_CMD_ADDR0] = (BM92T36_I2C_ADDR << 1);
 	base[I2C_CNFG] = I2C_CNFG_DEBOUNCE_4T | I2C_CNFG_NEW_MASTER_FSM | I2C_CNFG_CMD1_WRITE;
-	base[I2C_FIFO_CONTROL] = I2C_FIFO_RX_FLUSH | I2C_FIFO_TX_FLUSH;
+	_i2c1_flush_fifos_wait(base);
+	base[I2C_INT_STATUS] = base[I2C_INT_STATUS];
 	_i2c1_load_cfg_wait(base);
 
 	base[I2C_CNFG] = (base[I2C_CNFG] & ~I2C_CNFG_NORMAL_MODE_GO) | I2C_CNFG_PACKET_MODE_GO;
@@ -335,41 +366,52 @@ static int _bm92t_write_packet(const u8 *buf, u32 size)
 		rem -= chunk;
 	}
 
-	u32 deadline = get_tmr_ms() + 150u;
+	u32 deadline = get_tmr_ms() + I2C_PKT_TMO_MS;
 	while (true)
 	{
+		u32 ist    = base[I2C_INT_STATUS];
 		u32 pkt_st = base[I2C_PACKET_TRANSFER_STATUS];
-		if (base[I2C_STATUS] & I2C_STATUS_NOACK)
+		if ((ist & I2C_INT_NO_ACK) || (base[I2C_STATUS] & I2C_STATUS_NOACK))
 		{
 			res = 1;
 			break;
 		}
+		if (ist & I2C_INT_ARB_LOST)
+		{
+			res = 1;
+			need_recover = true;
+			break;
+		}
+		if (ist & (I2C_INT_ALL_PACKETS_COMPLETE | I2C_INT_PACKET_COMPLETE))
+			break;
 		if ((pkt_st & I2C_PKT_XFER_COMPLETE) &&
 		    (((pkt_st >> 4) & 0xFFFu) == (size - 1u)))
 		{
+			/* Give 100 kHz I2C bus time for final ACK + STOP before leaving packet mode */
+			usleep(120);
 			break;
 		}
 		if ((s32)(get_tmr_ms() - deadline) >= 0)
 		{
 			res = 1;
+			need_recover = true;
 			break;
 		}
 		usleep(20);
 	}
 
-	if (!res)
-	{
-		u32 bus_wait = get_tmr_ms() + 10u;
-		while ((base[I2C_STATUS] & I2C_STATUS_BUSY) &&
-		       (s32)(get_tmr_ms() - bus_wait) < 0)
-			usleep(10);
-	}
-
-	if (base[I2C_STATUS] & I2C_STATUS_NOACK)
+	if (!res && (base[I2C_STATUS] & I2C_STATUS_NOACK))
 		res = 1;
 
-	usleep(20);
+	/* Allow bus-free t_BUF before disabling packet mode and reloading clean config */
+	usleep(40);
 	base[I2C_CNFG] &= ~(I2C_CNFG_PACKET_MODE_GO | I2C_CNFG_NORMAL_MODE_GO);
+	_i2c1_load_cfg_wait(base);
+	base[I2C_INT_STATUS] = base[I2C_INT_STATUS];
+
+	if (need_recover)
+		_i2c1_recover_bus();
+
 	return res;
 }
 
@@ -384,7 +426,7 @@ static int _bm92t_write_raw(const u8 *buf, u32 len)
 
 /*
  * Clean packet-mode repeated-start read on I2C_1 (1-byte reg + up to 32-byte RX)
- * with early NOACK detection and BUSY completion wait.
+ * with early NOACK/ARB_LOST detection, ALL_PACKETS_COMPLETE sync, and auto bus-clear.
  */
 static int _bm92t_read_packet(u8 reg, u8 *rx_buf, u32 rx_size)
 {
@@ -393,10 +435,12 @@ static int _bm92t_read_packet(u8 reg, u8 *rx_buf, u32 rx_size)
 
 	vu32 *base = (vu32 *)I2C_BASE; /* I2C_1 offset is 0x0 */
 	int res = 0;
+	bool need_recover = false;
 
 	base[I2C_CMD_ADDR0] = (BM92T36_I2C_ADDR << 1) | 1u;
 	base[I2C_CNFG] = I2C_CNFG_DEBOUNCE_4T | I2C_CNFG_NEW_MASTER_FSM | I2C_CNFG_CMD1_READ;
-	base[I2C_FIFO_CONTROL] = I2C_FIFO_RX_FLUSH | I2C_FIFO_TX_FLUSH;
+	_i2c1_flush_fifos_wait(base);
+	base[I2C_INT_STATUS] = base[I2C_INT_STATUS];
 	_i2c1_load_cfg_wait(base);
 
 	base[I2C_CNFG] = (base[I2C_CNFG] & ~I2C_CNFG_NORMAL_MODE_GO) | I2C_CNFG_PACKET_MODE_GO;
@@ -407,13 +451,13 @@ static int _bm92t_read_packet(u8 reg, u8 *rx_buf, u32 rx_size)
 	base[I2C_TX_FIFO] = I2C_HDR_REP_START | (BM92T36_I2C_ADDR << 1);
 	base[I2C_TX_FIFO] = (u32)reg;
 
-	/* Packet 2: read rx_size bytes followed by STOP */
+	/* Packet 2: read rx_size bytes followed by STOP + completion flag */
 	base[I2C_TX_FIFO] = I2C_PKT_PROT_I2C;
 	base[I2C_TX_FIFO] = rx_size - 1u;
-	base[I2C_TX_FIFO] = I2C_HDR_READ | (BM92T36_I2C_ADDR << 1);
+	base[I2C_TX_FIFO] = I2C_HDR_IE_ENABLE | I2C_HDR_READ | (BM92T36_I2C_ADDR << 1);
 
 	u32 rem = rx_size;
-	u32 deadline = get_tmr_ms() + 150u;
+	u32 deadline = get_tmr_ms() + I2C_PKT_TMO_MS;
 	while (rem)
 	{
 		if (base[I2C_FIFO_STATUS] & I2C_FIFO_RX_FULL_CNT)
@@ -425,14 +469,22 @@ static int _bm92t_read_packet(u8 reg, u8 *rx_buf, u32 rx_size)
 			rem -= chunk;
 			continue;
 		}
-		if (base[I2C_STATUS] & I2C_STATUS_NOACK)
+		u32 ist = base[I2C_INT_STATUS];
+		if ((ist & I2C_INT_NO_ACK) || (base[I2C_STATUS] & I2C_STATUS_NOACK))
 		{
 			res = 1;
+			break;
+		}
+		if (ist & I2C_INT_ARB_LOST)
+		{
+			res = 1;
+			need_recover = true;
 			break;
 		}
 		if ((s32)(get_tmr_ms() - deadline) >= 0)
 		{
 			res = 1;
+			need_recover = true;
 			break;
 		}
 		usleep(15);
@@ -440,17 +492,23 @@ static int _bm92t_read_packet(u8 reg, u8 *rx_buf, u32 rx_size)
 
 	if (!res)
 	{
-		u32 bus_wait = get_tmr_ms() + 10u;
-		while ((base[I2C_STATUS] & I2C_STATUS_BUSY) &&
-		       (s32)(get_tmr_ms() - bus_wait) < 0)
+		/* Wait briefly for hardware STOP completion (typically ~20 us, never 10 ms) */
+		u32 stop_wait = get_tmr_ms() + 2u;
+		while (!(base[I2C_INT_STATUS] & I2C_INT_ALL_PACKETS_COMPLETE) &&
+		       (s32)(get_tmr_ms() - stop_wait) < 0)
 			usleep(10);
+		if (base[I2C_STATUS] & I2C_STATUS_NOACK)
+			res = 1;
 	}
 
-	if (base[I2C_STATUS] & I2C_STATUS_NOACK)
-		res = 1;
-
-	usleep(20);
+	usleep(40);
 	base[I2C_CNFG] &= ~(I2C_CNFG_PACKET_MODE_GO | I2C_CNFG_NORMAL_MODE_GO);
+	_i2c1_load_cfg_wait(base);
+	base[I2C_INT_STATUS] = base[I2C_INT_STATUS];
+
+	if (need_recover)
+		_i2c1_recover_bus();
+
 	return res;
 }
 
@@ -887,10 +945,14 @@ void dock_pd_poll(void)
 	if (!s_pd.inited)
 		return;
 
+	u32 poll_now = get_tmr_ms();
+	if (s_pd.next_poll_ms && (s32)(poll_now - s_pd.next_poll_ms) < 0)
+		return;
+
 	/* Non-blocking post-init settle sequence (replaces 100-200 ms boot msleep stalls) */
 	if (s_pd.state == ST_BOOT_WAIT_VCONN)
 	{
-		if ((s32)(get_tmr_ms() - s_pd.state_ts_ms) < 40)
+		if ((s32)(poll_now - s_pd.state_ts_ms) < 40)
 			return;
 
 		u16 s1 = 0, dp_st = 0;
@@ -930,6 +992,12 @@ void dock_pd_poll(void)
 		s_pd.init_ts_ms = get_tmr_ms();
 		_bm92t_set_state(ST_INIT);
 	}
+	else if (s_pd.state == ST_DP_ENTER_WAIT)
+	{
+		if ((s32)(get_tmr_ms() - s_pd.state_ts_ms) < 100)
+			return;
+		_bm92t_set_state(ST_DP_DISCOVER_MODE);
+	}
 
 	u16 alert = 0, s1 = 0, s2 = 0, dp_st = 0;
 	if (_bm92t_read_u16(REG_ALERT_STATUS, &alert) ||
@@ -937,14 +1005,27 @@ void dock_pd_poll(void)
 	    _bm92t_read_u16(REG_STATUS2, &s2) ||
 	    _bm92t_read_u16(REG_DP_STATUS, &dp_st))
 	{
+		s_pd.i2c_err_streak++;
+		if (s_pd.i2c_err_streak <= 2u || (s_pd.i2c_err_streak % 5u) == 0u)
+			_i2c1_recover_bus();
+
+		u32 backoff = 100u;
+		if (s_pd.i2c_err_streak >= 6u)      backoff = 1000u;
+		else if (s_pd.i2c_err_streak >= 4u) backoff = 500u;
+		else if (s_pd.i2c_err_streak >= 2u) backoff = 250u;
+
 		u32 err_now = get_tmr_ms();
+		s_pd.next_poll_ms = err_now + backoff;
 		if (err_now - s_pd.last_pdo_try_ms >= 1000u)
 		{
 			s_pd.last_pdo_try_ms = err_now;
-			dock_log_printf("PD: poll I2C read error!");
+			dock_log_printf("PD: poll I2C read error (streak=%u backoff=%ums)",
+			                s_pd.i2c_err_streak, backoff);
 		}
 		return;
 	}
+	s_pd.i2c_err_streak = 0;
+	s_pd.next_poll_ms   = 0;
 
 	/* Ignore spurious pure DP event bit without blocking state machine or watchdog. */
 	alert &= (u16)~ALERT_DP_EVENT;
@@ -1222,10 +1303,7 @@ void dock_pd_poll(void)
 			    (vdm[5] & VDO_DP_SUPPORT))
 			{
 				if (_bm92t_send_cmd(CMD_DP_ENTER_MODE) == 0)
-				{
-					msleep(100);
-					_bm92t_set_state(ST_DP_DISCOVER_MODE);
-				}
+					_bm92t_set_state(ST_DP_ENTER_WAIT);
 			}
 			else
 			{
@@ -1255,10 +1333,7 @@ void dock_pd_poll(void)
 			    vdm[3] == 0x7Eu && vdm[4] == 0x05u)
 			{
 				if (_bm92t_send_cmd(CMD_DP_ENTER_MODE) == 0)
-				{
-					msleep(100);
-					_bm92t_set_state(ST_DP_DISCOVER_MODE);
-				}
+					_bm92t_set_state(ST_DP_ENTER_WAIT);
 			}
 			else
 			{

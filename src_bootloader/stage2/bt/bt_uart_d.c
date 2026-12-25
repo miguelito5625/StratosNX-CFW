@@ -429,11 +429,23 @@ static void _uart_d_power_off(void *ctx)
 	                   st->rx_lsr_errs, st->tx_timeouts);
 }
 
+static void _uart_d_rx_flush(void *ctx);
+
 static bool _uart_d_set_baud(void *ctx, uint32_t baud)
 {
 	bt_uart_d_state_t *st = (bt_uart_d_state_t *)ctx;
 	if (!st->powered)
 		return false;
+
+	/*
+	 * Avoid redundant DLAB / MCR=0 (RTS drop) / CAR clock reconfiguration when UART_D
+	 * is already operating at the requested baudrate (e.g. 115200 right after Launch_RAM).
+	 */
+	if (st->baud == baud)
+	{
+		_uart_d_rx_flush(ctx);
+		return true;
+	}
 
 	_uart_d_configure_regs(baud, st->cts_detected);
 	st->baud = baud;

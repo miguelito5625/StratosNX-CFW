@@ -114,6 +114,8 @@ typedef struct _sim_bcm_t
 	bool     minidrv_started;
 	uint32_t write_ram_cmds;
 	bool     patchram_launched;
+	bool     post_launch_silent_115k;
+	bool     post_launch_silent_all;
 	uint8_t  scan_enable;
 	uint16_t def_link_policy;
 	uint8_t  last_accept_role;
@@ -291,6 +293,13 @@ static void sim_handle_hci_cmd(sim_bcm_t *sim, uint16_t op, const uint8_t *p, ui
 	switch (op)
 	{
 	case 0x0C03u: /* HCI_Reset */
+		if (sim->patchram_launched)
+		{
+			if (sim->post_launch_silent_all)
+				break; /* Simulate bricked/incompatible PatchRAM image -> forces cold ROM fallback */
+			if (sim->post_launch_silent_115k && sim->baud == BT_BCM_INITIAL_BAUD)
+				break; /* Simulate firmware that boots directly at 3 Mbaud after Launch_RAM */
+		}
 		sim->scan_enable = 0;
 		sim_emit_cmd_complete(sim, op, &ok, 1);
 		break;
@@ -819,6 +828,7 @@ static void sim_power_off(void *ctx)
 	sim_bcm_t *sim = (sim_bcm_t *)ctx;
 	sim->powered = false;
 	sim->power_off_calls++;
+	sim->power_step_stage = 0;
 	sim->patchram_launched = false;
 	sim->minidrv_started = false;
 }
@@ -1961,6 +1971,80 @@ static bool test_abort_shutdown_mid_async_init(void)
 	return true;
 }
 
+/* =========================================================================
+ * TEST 14: Post-PatchRAM Recovery (3 Mbaud Probe + Cold-Reset ROM Fallback)
+ * ========================================================================= */
+static bool test_post_patchram_recovery_3m_and_cold_rom_fallback(void)
+{
+	uint8_t db_raw[4096], hi_raw[64], hcd[128];
+	uint8_t host_bd[6] = { 0xD8, 0x6B, 0xF7, 0x10, 0x20, 0x30 };
+	size_t db_len  = build_test_ams_db(db_raw, sizeof(db_raw));
+	size_t hi_len  = build_test_host_info(hi_raw, sizeof(hi_raw), host_bd);
+	size_t hcd_len = build_test_hcd(hcd, sizeof(hcd));
+
+	/* Case A: Post-Launch_RAM silent @ 115200, responds cleanly @ 3,000,000 baud */
+	sim_bcm_t sim;
+	memset(&sim, 0, sizeof(sim));
+	sim_configure_default_devs(&sim);
+	sim.post_launch_silent_115k = true;
+
+	bt_manager_t mgr;
+	CHECK(bt_manager_begin_from_buffers(&mgr, &s_sim_async_ops, &sim,
+	                                    db_raw, db_len, hi_raw, hi_len, NULL,
+	                                    hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
+	      "Case A begin failed");
+
+	uint32_t ticks = 0;
+	while (bt_manager_is_initializing(&mgr) && ticks < 4000u)
+	{
+		bt_manager_poll(&mgr);
+		sim.now_ms += 10u;
+		ticks++;
+	}
+
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_READY, "Case A expected BT_MGR_READY (got %d)",
+	      (int)bt_manager_get_state(&mgr));
+	CHECK(mgr.bcm.patchram_loaded && mgr.bcm.active_baud == BT_BCM_OPERATIONAL_BAUD,
+	      "Case A expected PatchRAM @ 3M (patch=%u baud=%u)",
+	      mgr.bcm.patchram_loaded, mgr.bcm.active_baud);
+	CHECK(sim.sleep_calls == 0u, "Case A must remain 100%% non-blocking");
+	bt_manager_shutdown(&mgr);
+
+	/* Case B: Post-Launch_RAM completely unresponsive -> automatic cold-reset ROM fallback */
+	memset(&sim, 0, sizeof(sim));
+	sim_configure_default_devs(&sim);
+	sim.post_launch_silent_all = true;
+
+	CHECK(bt_manager_begin_from_buffers(&mgr, &s_sim_async_ops, &sim,
+	                                    db_raw, db_len, hi_raw, hi_len, NULL,
+	                                    hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
+	      "Case B begin failed");
+
+	ticks = 0;
+	while (bt_manager_is_initializing(&mgr) && ticks < 6000u)
+	{
+		bt_manager_poll(&mgr);
+		sim.now_ms += 10u;
+		ticks++;
+	}
+
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_READY, "Case B expected BT_MGR_READY via ROM fallback (got %d)",
+	      (int)bt_manager_get_state(&mgr));
+	CHECK(!mgr.bcm.patchram_loaded && mgr.bcm.active_baud == BT_BCM_INITIAL_BAUD,
+	      "Case B expected ROM mode @ 115200 (patch=%u baud=%u)",
+	      mgr.bcm.patchram_loaded, mgr.bcm.active_baud);
+	CHECK(sim.power_off_calls >= 1u && sim.power_on_calls >= 2u,
+	      "Case B expected cold hardware power cycle (off=%u on=%u)",
+	      sim.power_off_calls, sim.power_on_calls);
+	CHECK(mgr.bcm.bd_addr_set && sim.scan_enable == 0x02u,
+	      "Case B expected BD_ADDR + Page Scan ready (bd=%u scan=0x%02X)",
+	      mgr.bcm.bd_addr_set, sim.scan_enable);
+	CHECK(sim.sleep_calls == 0u, "Case B must remain 100%% non-blocking");
+	bt_manager_shutdown(&mgr);
+
+	return true;
+}
+
 int main(void)
 {
 	printf("=== StratosNX Stage 2 Bluetooth Stack - Automated Host Simulation Suite ===\n");
@@ -1979,6 +2063,7 @@ int main(void)
 	RUN_TEST(test_third_party_sdp_and_cfg_rsp_recovery);
 	RUN_TEST(test_async_nonblocking_init_and_connect);
 	RUN_TEST(test_abort_shutdown_mid_async_init);
+	RUN_TEST(test_post_patchram_recovery_3m_and_cold_rom_fallback);
 
 	printf("\n=== SUMMARY: %d/%d tests passed (%d assertions verified) ===\n",
 	       s_tests_run - s_tests_failed, s_tests_run, s_checks_passed);

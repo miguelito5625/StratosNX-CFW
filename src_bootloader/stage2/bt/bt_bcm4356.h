@@ -61,6 +61,8 @@ typedef struct _bt_bcm4356_async_t
 
 	uint8_t                   stage;
 	uint8_t                   reset_attempt;
+	bool                      skip_patchram;
+	bool                      rom_fallback_tried;
 	uint32_t                  wait_until_ms;
 
 	/* In-flight non-blocking HCI command transaction */
