@@ -488,17 +488,26 @@ static size_t _uart_d_send_nb(void *ctx, const uint8_t *data, size_t len)
 	gpio_write(GPIO_PORT_H, GPIO_PIN_3, GPIO_HIGH);
 
 	/*
-	 * UART_LSR_THRE == 1 guarantees the 36-byte Tegra UART_D TX FIFO is completely empty.
-	 * Burst up to 16 bytes into hardware FIFO with zero blocking (~2 us CPU time).
-	 * Auto-CTS pauses hardware shifting safely if the peer deasserts CTS.
+	 * Check UART_LSR_THRE before EVERY single byte (exact same hardware handshake as
+	 * _uart_d_send() / Hekate uart_send()) with an APB read barrier so we NEVER overflow
+	 * the 36-byte Tegra TX FIFO. Bounded to <= 1 ms per call so UI touch/buttons stay
+	 * completely responsive while sustaining 100% of 115200 baud wire speed.
 	 */
-	if (!(u->UART_LSR & UART_LSR_THRE))
-		return 0;
-
-	size_t chunk = (len > 16u) ? 16u : len;
-	for (size_t i = 0; i < chunk; i++)
-		u->UART_THR_DLAB = data[i];
-	return chunk;
+	size_t sent = 0;
+	u32 t0_us = get_tmr_us();
+	while (sent < len)
+	{
+		if (u->UART_LSR & UART_LSR_THRE)
+		{
+			u->UART_THR_DLAB = data[sent++];
+			(void)u->UART_SPR;
+		}
+		else if ((u32)(get_tmr_us() - t0_us) >= 1000u)
+		{
+			break;
+		}
+	}
+	return sent;
 }
 
 static bool _uart_d_tx_idle(void *ctx)

@@ -171,6 +171,14 @@ static bool _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 		}
 		break;
 
+	case UI_ITEM_POWEROFF:
+		ui_render(emummc, *batt_pct, *charging, item, item,
+		          "Apagando consola...",
+		          0xFFFF3B30);
+		msleep(160);
+		boot_action_poweroff();
+		break;
+
 	default:
 		break;
 	}
@@ -596,7 +604,7 @@ static void __attribute__((noinline)) _stage2_run(void)
 		 * continue running cleanly at 60 Hz with 0 ms freeze.
 		 */
 		if (bt_ok && stratos_bt_is_initializing())
-			usleep(200);
+			usleep(50);
 		else
 			msleep(16);
 	}

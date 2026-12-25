@@ -24,7 +24,8 @@
 #define BOOT_MENU_OFW        (1)
 #define BOOT_MENU_HEKATE     (2)
 #define BOOT_MENU_EMUMMC     (3)
-#define BOOT_MENU_COUNT      (4)
+#define BOOT_MENU_POWEROFF   (4)
+#define BOOT_MENU_COUNT      (5)
 
 typedef struct _boot_input_state_t
 {

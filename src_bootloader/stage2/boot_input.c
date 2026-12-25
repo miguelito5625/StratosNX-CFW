@@ -69,6 +69,7 @@ int boot_nav_move_main(int focused, uint32_t dir_pulse)
 	if (focused < 0 || focused >= BOOT_MENU_COUNT)
 	{
 		if (dir_pulse & BT_NAV_UP)    return BOOT_MENU_EMUMMC;
+		if (dir_pulse & BT_NAV_DOWN)  return BOOT_MENU_POWEROFF;
 		if (dir_pulse & BT_NAV_RIGHT) return BOOT_MENU_OFW;
 		if (dir_pulse & BT_NAV_LEFT)  return BOOT_MENU_HEKATE;
 		return BOOT_MENU_ATMOSPHERE;
@@ -82,6 +83,7 @@ int boot_nav_move_main(int focused, uint32_t dir_pulse)
 		case BOOT_MENU_OFW:        return BOOT_MENU_HEKATE;
 		case BOOT_MENU_HEKATE:     return BOOT_MENU_ATMOSPHERE;
 		case BOOT_MENU_EMUMMC:     return BOOT_MENU_HEKATE;
+		case BOOT_MENU_POWEROFF:   return BOOT_MENU_HEKATE;
 		default:                   return BOOT_MENU_ATMOSPHERE;
 		}
 	}
@@ -94,14 +96,17 @@ int boot_nav_move_main(int focused, uint32_t dir_pulse)
 		case BOOT_MENU_OFW:        return BOOT_MENU_ATMOSPHERE;
 		case BOOT_MENU_HEKATE:     return BOOT_MENU_OFW;
 		case BOOT_MENU_EMUMMC:     return BOOT_MENU_ATMOSPHERE;
+		case BOOT_MENU_POWEROFF:   return BOOT_MENU_ATMOSPHERE;
 		default:                   return BOOT_MENU_ATMOSPHERE;
 		}
 	}
 
 	if (dir_pulse & BT_NAV_UP)
 	{
-		if (focused == BOOT_MENU_EMUMMC)
+		if (focused == BOOT_MENU_POWEROFF)
 			return BOOT_MENU_OFW;
+		if (focused == BOOT_MENU_EMUMMC)
+			return BOOT_MENU_POWEROFF;
 		return BOOT_MENU_EMUMMC;
 	}
 
@@ -109,7 +114,9 @@ int boot_nav_move_main(int focused, uint32_t dir_pulse)
 	{
 		if (focused == BOOT_MENU_EMUMMC)
 			return BOOT_MENU_OFW;
-		return BOOT_MENU_EMUMMC;
+		if (focused == BOOT_MENU_POWEROFF)
+			return BOOT_MENU_EMUMMC;
+		return BOOT_MENU_POWEROFF;
 	}
 
 	return focused;

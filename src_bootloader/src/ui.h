@@ -17,7 +17,8 @@ typedef enum _ui_item_t
 	UI_ITEM_OFW        = 1,
 	UI_ITEM_HEKATE     = 2,
 	UI_ITEM_EMUMMC     = 3,
-	UI_ITEM_COUNT      = 4
+	UI_ITEM_POWEROFF   = 4,
+	UI_ITEM_COUNT      = 5
 } ui_item_t;
 
 typedef struct _ui_rect_t

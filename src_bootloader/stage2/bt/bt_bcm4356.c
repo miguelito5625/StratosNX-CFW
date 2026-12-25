@@ -140,29 +140,22 @@ static bt_bcm_cmd_res_t _bcm_cmd_step(bt_bcm4356_async_t *st)
 	void *ctx = st->ctx;
 	uint32_t now = ops->get_ms(ctx);
 
-	/* Phase 1: Non-blocking TX (burst into HW FIFO if send_nb available, else fallback to send) */
+	/* Phase 1: Non-blocking TX (1 bounded call per tick if send_nb available, else fallback to send) */
 	if (st->tx_pos < st->tx_len)
 	{
 		if (ops->send_nb)
 		{
-			for (int bursts = 0; bursts < 4 && st->tx_pos < st->tx_len; bursts++)
+			size_t rem = (size_t)(st->tx_len - st->tx_pos);
+			size_t n = ops->send_nb(ctx, st->tx_pkt + st->tx_pos, rem);
+			if (n > 0)
 			{
-				size_t rem = (size_t)(st->tx_len - st->tx_pos);
-				size_t n = ops->send_nb(ctx, st->tx_pkt + st->tx_pos, rem);
-				if (n > 0)
-				{
-					st->tx_pos = (uint16_t)(st->tx_pos + n);
-					st->tx_last_progress_ms = now;
-				}
-				else
-				{
-					break;
-				}
+				st->tx_pos = (uint16_t)(st->tx_pos + n);
+				st->tx_last_progress_ms = ops->get_ms(ctx);
 			}
 
 			if (st->tx_pos < st->tx_len)
 			{
-				if ((int32_t)(now - st->tx_last_progress_ms) >= (int32_t)BCM_TX_STALL_TMO_MS)
+				if ((int32_t)(ops->get_ms(ctx) - st->tx_last_progress_ms) >= (int32_t)BCM_TX_STALL_TMO_MS)
 					return BCM_CMD_FAIL;
 				return BCM_CMD_BUSY;
 			}

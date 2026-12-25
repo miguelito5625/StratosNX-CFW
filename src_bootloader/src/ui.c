@@ -50,6 +50,7 @@ static const ui_rect_t s_hitboxes[UI_ITEM_COUNT] = {
 	[UI_ITEM_OFW]        = { 518, 282,  770, 434 },
 	[UI_ITEM_HEKATE]     = { 780, 186, 1142, 538 },
 	[UI_ITEM_EMUMMC]     = { 516, 142,  780, 222 },
+	[UI_ITEM_POWEROFF]   = { 536, 566,  744, 616 },
 };
 
 /* Neon accent colors per item (0xFFRRGGBB) */
@@ -58,6 +59,7 @@ static const u32 s_item_accent[UI_ITEM_COUNT] = {
 	[UI_ITEM_OFW]        = 0xFFFF3B30,
 	[UI_ITEM_HEKATE]     = 0xFFE040FB,
 	[UI_ITEM_EMUMMC]     = 0xFF34FF6B,
+	[UI_ITEM_POWEROFF]   = 0xFFFF4D58,
 };
 
 /* Cached DRAM buffers (X8R8G8B8, top-down) */
@@ -747,11 +749,18 @@ void ui_render(const stratos_emummc_state_t *emummc,
 	}
 #endif
 
-	/* Interactive focus / press highlight */
-	if (pressed != UI_ITEM_NONE)
+	/* Interactive focus / press highlight for artwork cards */
+	if (pressed != UI_ITEM_NONE && pressed != UI_ITEM_POWEROFF)
 		_draw_item_highlight(pressed, true, emummc);
-	else if (focused != UI_ITEM_NONE)
+	else if (focused != UI_ITEM_NONE && focused != UI_ITEM_POWEROFF)
 		_draw_item_highlight(focused, false, emummc);
+
+	/* Cyberpunk neon Power Off button centered below OFW */
+	ui_draw_cyber_button(&s_hitboxes[UI_ITEM_POWEROFF], "APAGAR",
+	                     s_item_accent[UI_ITEM_POWEROFF],
+	                     focused == UI_ITEM_POWEROFF,
+	                     pressed == UI_ITEM_POWEROFF,
+	                     false);
 
 	/* Optional status toast near bottom edge */
 	if (toast_msg && toast_msg[0])

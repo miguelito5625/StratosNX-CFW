@@ -172,6 +172,14 @@ static bool _activate_item(ui_item_t item, stratos_emummc_state_t *emummc,
 		}
 		break;
 
+	case UI_ITEM_POWEROFF:
+		ui_render(emummc, *batt_pct, *charging, item, item,
+		          "Apagando consola...",
+		          0xFFFF3B30);
+		msleep(160);
+		boot_action_poweroff();
+		break;
+
 	default:
 		break;
 	}

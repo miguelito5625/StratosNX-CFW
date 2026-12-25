@@ -1615,15 +1615,24 @@ static bool test_boot_menu_navigation_and_hold_repeat(void)
 	focus = boot_nav_move_main(focus, ev.nav_pulse);
 	CHECK(focus == BOOT_MENU_ATMOSPHERE, "expected Atmosphere wrap (0), got %d", focus);
 
-	/* 5. Press DOWN from Atmosphere (0) -> emuMMC (3) */
+	/* 5. Press DOWN from Atmosphere (0) -> Power Off (4) */
 	boot_input_update(&st, BT_NAV_DOWN, 1600u, &ev);
 	focus = boot_nav_move_main(focus, ev.nav_pulse);
-	CHECK(focus == BOOT_MENU_EMUMMC, "DOWN from Atmosphere should reach emuMMC, got %d", focus);
+	CHECK(focus == BOOT_MENU_POWEROFF, "DOWN from Atmosphere should reach POWEROFF, got %d", focus);
 
-	/* 6. Press UP from emuMMC (3) -> centered card OFW (1) */
+	/* 6. Press UP from Power Off (4) -> centered card OFW (1) */
 	boot_input_update(&st, BT_NAV_UP, 1650u, &ev);
 	focus = boot_nav_move_main(focus, ev.nav_pulse);
-	CHECK(focus == BOOT_MENU_OFW, "UP from emuMMC should reach OFW (1), got %d", focus);
+	CHECK(focus == BOOT_MENU_OFW, "UP from POWEROFF should reach OFW (1), got %d", focus);
+
+	/* 6b. Release UP, press UP again from OFW (1) -> emuMMC (3), then DOWN -> OFW (1) */
+	boot_input_update(&st, 0u, 1655u, &ev);
+	boot_input_update(&st, BT_NAV_UP, 1660u, &ev);
+	focus = boot_nav_move_main(focus, ev.nav_pulse);
+	CHECK(focus == BOOT_MENU_EMUMMC, "UP from OFW should reach emuMMC (3), got %d", focus);
+	boot_input_update(&st, BT_NAV_DOWN, 1670u, &ev);
+	focus = boot_nav_move_main(focus, ev.nav_pulse);
+	CHECK(focus == BOOT_MENU_OFW, "DOWN from emuMMC should reach OFW (1), got %d", focus);
 
 	/* 7. Press LEFT from OFW (1) -> Atmosphere (0) */
 	boot_input_update(&st, BT_NAV_LEFT, 1680u, &ev);
