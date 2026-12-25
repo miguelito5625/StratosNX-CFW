@@ -8,7 +8,7 @@
 
 > Mantener esta sección siempre actualizada.
 
-- **Versión actual del proyecto:** `2.15.1`
+- **Versión actual del proyecto:** `2.16.0`
 - **Último release publicado en GitHub:** `2.15.0` (2026-12-24)
 - **Último commit incluido en el último release:** `28ad1caea011d0d932c1d64863ac7b125d14fb80` (`28ad1ca`)
 - **Repositorio destino:** `miguelito5625/StratosNX-CFW` (rama `master`)
