@@ -599,12 +599,12 @@ static void __attribute__((noinline)) _stage2_run(void)
 		}
 
 		/*
-		 * While BCM4356 PatchRAM streams in the background, wake every 200 us so the
-		 * 16-byte UART_D TX FIFO stays saturated (~99% line rate) while touch/buttons
-		 * continue running cleanly at 60 Hz with 0 ms freeze.
+		 * While BCM4356 PatchRAM streams in the background (1 atomic HCD cmd ~18ms per tick),
+		 * yield briefly (500 us) so RX Command_Complete arrives cleanly while touch/buttons
+		 * continue running at ~55-60 Hz with 0 ms startup freeze.
 		 */
 		if (bt_ok && stratos_bt_is_initializing())
-			usleep(50);
+			usleep(500);
 		else
 			msleep(16);
 	}

@@ -342,7 +342,7 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 
 #ifdef STRATOS_STAGE2
 		if (stratos_bt_is_initializing())
-			usleep(200);
+			usleep(500);
 		else
 			msleep(16);
 #else

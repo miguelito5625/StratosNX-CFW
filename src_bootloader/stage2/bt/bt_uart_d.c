@@ -476,40 +476,6 @@ static bool _uart_d_send(void *ctx, const uint8_t *data, size_t len)
 	return true;
 }
 
-static size_t _uart_d_send_nb(void *ctx, const uint8_t *data, size_t len)
-{
-	bt_uart_d_state_t *st = (bt_uart_d_state_t *)ctx;
-	if (!st->powered || !data || len == 0)
-		return 0;
-
-	uart_t *u = _uart_d_regs();
-
-	/* Keep BCM4356 awake during TX */
-	gpio_write(GPIO_PORT_H, GPIO_PIN_3, GPIO_HIGH);
-
-	/*
-	 * Check UART_LSR_THRE before EVERY single byte (exact same hardware handshake as
-	 * _uart_d_send() / Hekate uart_send()) with an APB read barrier so we NEVER overflow
-	 * the 36-byte Tegra TX FIFO. Bounded to <= 1 ms per call so UI touch/buttons stay
-	 * completely responsive while sustaining 100% of 115200 baud wire speed.
-	 */
-	size_t sent = 0;
-	u32 t0_us = get_tmr_us();
-	while (sent < len)
-	{
-		if (u->UART_LSR & UART_LSR_THRE)
-		{
-			u->UART_THR_DLAB = data[sent++];
-			(void)u->UART_SPR;
-		}
-		else if ((u32)(get_tmr_us() - t0_us) >= 1000u)
-		{
-			break;
-		}
-	}
-	return sent;
-}
-
 static bool _uart_d_tx_idle(void *ctx)
 {
 	bt_uart_d_state_t *st = (bt_uart_d_state_t *)ctx;
@@ -597,7 +563,7 @@ static const bt_transport_ops_t s_uart_d_ops = {
 	.sleep_ms      = _uart_d_sleep_ms,
 	.log           = _uart_d_log,
 	.power_on_step = _uart_d_power_on_step,
-	.send_nb       = _uart_d_send_nb,
+	.send_nb       = NULL, /* Use proven atomic _uart_d_send() (1 HCD cmd ~18ms/tick = ~55Hz UI) */
 	.tx_idle       = _uart_d_tx_idle,
 };
 

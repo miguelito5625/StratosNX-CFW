@@ -330,7 +330,8 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 	const bt_transport_ops_t *ops = st->ops;
 	void *ctx = st->ctx;
 
-	/* Allow instant back-to-back state transitions (bounded) without waiting an extra loop tick */
+	/* Allow at most one atomic blocking TX per call so UI stays ~55-60 Hz during PatchRAM */
+	bool did_blocking_tx = false;
 	for (int hops = 0; hops < 4; hops++)
 	{
 		uint32_t now = ops->get_ms(ctx);
@@ -436,7 +437,10 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 
 		case BCM_ST_HCD_CMD:
 		{
+			bool was_unsent = (st->tx_pos == 0u);
 			bt_bcm_cmd_res_t cr = _bcm_cmd_step(st);
+			if (was_unsent && !ops->send_nb)
+				did_blocking_tx = true;
 			if (cr == BCM_CMD_BUSY)
 				return BT_BCM_STEP_BUSY;
 			if (cr == BCM_CMD_FAIL)
@@ -460,6 +464,9 @@ bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st)
 				_begin_rom_fallback_reset(st);
 				break;
 			}
+			/* Yield back to UI loop if this tick already performed an atomic 18ms TX */
+			if (did_blocking_tx)
+				return BT_BCM_STEP_BUSY;
 			break;
 		}
 

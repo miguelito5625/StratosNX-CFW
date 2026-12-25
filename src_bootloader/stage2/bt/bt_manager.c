@@ -620,6 +620,16 @@ uint32_t stratos_bt_poll(void)
 
 void stratos_bt_shutdown(void)
 {
+	if (bt_manager_is_initializing(&s_bt_mgr))
+	{
+		bt_boot_log_printf("BT_INIT: aborted phase=%u stage=%u hcd_cmds=%u tx=%u/%u rx_st=%u",
+		                   (u32)s_bt_mgr.init_phase,
+		                   (u32)s_bt_mgr.bcm_async.stage,
+		                   (u32)s_bt_mgr.bcm_async.hcd_cmds_sent,
+		                   (u32)s_bt_mgr.bcm_async.tx_pos,
+		                   (u32)s_bt_mgr.bcm_async.tx_len,
+		                   (u32)s_bt_mgr.bcm_async.rx_st);
+	}
 	s_bt_pending_sd_load = false;
 	bt_manager_shutdown(&s_bt_mgr);
 	_stratos_bt_free_hcd();
