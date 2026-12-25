@@ -39,6 +39,7 @@ public:
     Result launch(std::uint64_t titleId, AccountUid uid, bool takeForeground = true);
     Result resume();
     Result terminate();
+    Result terminateWithin(std::uint64_t gracefulTimeoutNs, const char* reason);
     Result kill(); // HomeNX: terminate now, no graceful-exit wait
     Result requestExitLibraryAppletOrTerminate(std::uint64_t timeoutNs);
     Result areLibraryAppletsLeft(bool* out);
@@ -79,6 +80,7 @@ Event* stateChangedEvent();
 Result launch(std::uint64_t titleId, AccountUid uid, bool takeForeground = true);
 Result resume();
 Result terminate();
+Result terminateWithin(std::uint64_t gracefulTimeoutNs, const char* reason);
 Result kill();
 Result areLibraryAppletsLeft(bool* out);
 Result requestExitLibraryAppletOrTerminate(std::uint64_t timeoutNs);

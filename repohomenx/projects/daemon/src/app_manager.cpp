@@ -381,6 +381,14 @@ Result ApplicationSession::terminate() {
     return stopCurrent(kGracefulExitTimeoutNs, "explicit-terminate");
 }
 
+Result ApplicationSession::terminateWithin(std::uint64_t gracefulTimeoutNs, const char* reason) {
+    if (!isRunning() && !appletApplicationActive(&m_application)) {
+        resetToIdle();
+        return 0;
+    }
+    return stopCurrent(gracefulTimeoutNs, reason ? reason : "bounded-terminate");
+}
+
 Result ApplicationSession::kill() {
     if (!appletApplicationActive(&m_application)) {
         resetToIdle();
@@ -452,6 +460,9 @@ Result launch(std::uint64_t titleId, AccountUid uid, bool takeForeground) {
 }
 Result resume() { return session().resume(); }
 Result terminate() { return session().terminate(); }
+Result terminateWithin(std::uint64_t gracefulTimeoutNs, const char* reason) {
+    return session().terminateWithin(gracefulTimeoutNs, reason);
+}
 Result kill() { return session().kill(); }
 Result areLibraryAppletsLeft(bool* out) { return session().areLibraryAppletsLeft(out); }
 Result requestExitLibraryAppletOrTerminate(std::uint64_t timeoutNs) {

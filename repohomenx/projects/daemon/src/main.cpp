@@ -914,6 +914,12 @@ static void stopControlCacheWorker();
 static Result startEventManager();
 static void stopEventManager();
 
+static constexpr std::uint64_t kHomeForwarderGracefulExitNs = 2'500'000'000ULL;
+
+static bool isInstalledHomebrewForwarder(std::uint64_t titleId) {
+    return titleId != 0 && ((titleId >> 56) == 0x05ULL);
+}
+
 static bool closeHomebrewApp(const char* why);
 
 static Result launchPendingHomeMenu() {
@@ -930,6 +936,31 @@ static Result launchPendingHomeMenu() {
         && !std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc);
     if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
         closeHomebrewApp("home");
+
+    // Installed NRO forwarders (05... TIDs, e.g. XCI Loader NX V2, Tinfoil/Sphaira/NXXCIConverter)
+    // hold open sdmc: (exFAT) / @Usb0:/ sessions as Application processes. Leaving a 05... process
+    // suspended in background while PhotoViewer (010000000000100D) initializes fsp-srv can freeze
+    // Horizon OS's real fs service (0100000000000000) system-wide on exFAT/HOS 23.x. Close them
+    // cleanly via bounded RequestExit before launching PhotoViewer (commercial 01... games stay
+    // suspended as usual; opt-out via sdmc:/config/SwitchU/keep_forwarder_on_home).
+    if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
+        const std::uint64_t runningTid = daemon::app::suspendedTitleId();
+        if (isInstalledHomebrewForwarder(runningTid)) {
+            std::error_code fwdEc;
+            const bool keepForwarder =
+                std::filesystem::exists("sdmc:/config/SwitchU/keep_forwarder_on_home", fwdEc);
+            if (!keepForwarder) {
+                switchu::FileLog::log(
+                    "[home] closing 05-forwarder 0x%016lX cleanly before PhotoViewer",
+                    runningTid);
+                const Result stopRc =
+                    daemon::app::terminateWithin(kHomeForwarderGracefulExitNs, "home-forwarder");
+                switchu::FileLog::log(
+                    "[home] 05-forwarder 0x%016lX closed rc=0x%X",
+                    runningTid, stopRc);
+            }
+        }
+    }
 
     const char* source = g_pendingHomeMenuSource ? g_pendingHomeMenuSource : "home";
     const uint64_t startedAt = g_pendingHomeMenuStartedAt;
@@ -1538,7 +1569,7 @@ static void releaseHomebrewHost() {
 static bool closeHomebrewApp(const char* why) {
     if (g_homebrewHostTitleId == 0 || !daemon::app::isRunning())
         return false;
-    const Result rc = daemon::app::kill();
+    const Result rc = daemon::app::terminateWithin(kHomeForwarderGracefulExitNs, why);
     switchu::FileLog::log("[homebrew] closed on %s rc=0x%X", why, rc);
     releaseHomebrewHost();
     return true;
