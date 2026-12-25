@@ -234,7 +234,11 @@ inline bool checkFinished() {
         g_lastExitReason = appletHolderGetExitReason(&g_holder);
         switchu::FileLog::log("[menu_la] holder finished reason=%d",
                               (int)g_lastExitReason);
-        appletHolderJoin(&g_holder);
+        if (R_SUCCEEDED(eventWait(&g_holder.StateChangedEvent, 1'500'000'000ULL))) {
+            appletHolderJoin(&g_holder);
+        } else {
+            switchu::FileLog::log("[menu_la] holder join wait timed out; cleaning up anyway");
+        }
         const Result cleanupRc = cleanupHolder();
         if (R_FAILED(cleanupRc))
             switchu::FileLog::log("[menu_la] finished cleanup FAIL: 0x%X", cleanupRc);

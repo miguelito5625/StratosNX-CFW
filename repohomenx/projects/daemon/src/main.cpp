@@ -296,8 +296,10 @@ static uint8_t g_lastBatteryPercent = 0xFF;
 static PsmChargerType g_lastChargerType = (PsmChargerType)0xFF;
 
 static bool shouldDeferViewPolling() {
-    // HomeNX: nothing slow on this thread while HOME is being opened.
+    // HomeNX: nothing slow on this thread while HOME is being opened or while
+    // PhotoViewer (menu) is still booting before MenuReady.
     if (g_pendingHomeMenuLaunch) return true;
+    if (daemon::menu_la::isActive() && !daemon::menu_la::isReady()) return true;
     return daemon::app::isRunning() &&
            daemon::app::hasForeground() &&
            !daemon::menu_la::isActive() &&
@@ -973,7 +975,7 @@ static bool menuExitExpected() {
 // holds it up (once it was the Discord connection), it must not keep the game
 // off the screen with HOME handed to a menu that no longer listens: close it.
 static void forceMenuGone(const char* why) {
-    switchu::FileLog::logCommit("[menu] still open %lums after asking to close (%s); closing it",
+    switchu::FileLog::log("[menu] still open %lums after asking to close (%s); closing it",
         static_cast<unsigned long>(g_menuExitExpectedAt
             ? armTicksToNs(armGetSystemTick() - g_menuExitExpectedAt) / 1'000'000ULL : 0), why);
     daemon::menu_la::terminateWithin(1'000'000'000ULL);
@@ -985,7 +987,7 @@ static void forceMenuGone(const char* why) {
             svcSleepThread(40'000'000ULL);
             fgRc = daemon::app::resume();
         }
-        switchu::FileLog::logCommit("[menu] early-launched game takes the screen rc=0x%X", fgRc);
+        switchu::FileLog::log("[menu] early-launched game takes the screen rc=0x%X", fgRc);
         if (R_FAILED(fgRc))
             daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
     }
@@ -1162,13 +1164,13 @@ static void openMenuFromHome(const char* source) {
         const uint64_t startedAt = daemon::menu_la::startedAtTick();
         const uint64_t elapsedNs = startedAt != 0 ? armTicksToNs(armGetSystemTick() - startedAt) : 0;
         if (!daemon::menu_la::isReady() && elapsedNs >= kMenuHomeRecoverWaitNs) {
-            switchu::FileLog::logCommit(
+            switchu::FileLog::log(
                 "[%s] HOME recovery: menu stalled before MenuReady (%lums); terminating and relaunching",
                 source, static_cast<unsigned long>(elapsedNs / 1'000'000ULL));
             daemon::menu_la::terminateWithin(1'500'000'000ULL);
             appletRequestToGetForeground();
             Result menuRc = daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
-            switchu::FileLog::logCommit("[%s] HOME recovery relaunch rc=0x%X", source, menuRc);
+            switchu::FileLog::log("[%s] HOME recovery relaunch rc=0x%X", source, menuRc);
             if (R_SUCCEEDED(menuRc))
                 armCatalogHold(kCatalogHoldAfterMenuLaunchNs);
             return;
@@ -2347,7 +2349,7 @@ static void mainLoop() {
                 svcSleepThread(40'000'000ULL);
                 fgRc = daemon::app::resume();
             }
-            switchu::FileLog::logCommit("[main] early-launched game takes the screen rc=0x%X", fgRc);
+            switchu::FileLog::log("[main] early-launched game takes the screen rc=0x%X", fgRc);
             if (R_FAILED(fgRc))
                 daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
             g_menuFastExitCount = 0; // a launch, not a crash loop
@@ -2379,7 +2381,7 @@ static void mainLoop() {
                 switchu::FileLog::log("[wake-lock] retry foreground request rc=0x%X", rc);
             }
         } else {
-            switchu::FileLog::logCommit("[home] no ChangeIntoForeground 2 s after HOME; opening HOME anyway");
+            switchu::FileLog::log("[home] no ChangeIntoForeground 2 s after HOME; opening HOME anyway");
             launchPendingHomeMenu();
         }
         didWork = true;
@@ -2402,7 +2404,7 @@ static void mainLoop() {
         const uint64_t startedAt = daemon::menu_la::startedAtTick();
         const uint64_t watchdogNs = activeMenuStartupWatchdogNs();
         if (startedAt != 0 && armTicksToNs(armGetSystemTick() - startedAt) > watchdogNs) {
-            switchu::FileLog::logCommit(
+            switchu::FileLog::log(
                 "[watchdog] menu never reached MenuReady after %lums (sysFg=%d retries=%d); recovering",
                 static_cast<unsigned long>(armTicksToNs(armGetSystemTick() - startedAt) / 1'000'000ULL),
                 g_systemHasForeground ? 1 : 0, g_menuStartupRetryCount);
@@ -2411,13 +2413,13 @@ static void mainLoop() {
                 ++g_menuStartupRetryCount;
                 appletRequestToGetForeground();
                 const Result retryRc = daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
-                switchu::FileLog::logCommit("[watchdog] menu relaunch attempt=%d rc=0x%X",
-                                            g_menuStartupRetryCount, retryRc);
+                switchu::FileLog::log("[watchdog] menu relaunch attempt=%d rc=0x%X",
+                                      g_menuStartupRetryCount, retryRc);
             } else {
                 g_menuStartupRetryCount = 0;
                 if (daemon::app::isRunning()) {
                     const Result resRc = daemon::app::resume();
-                    switchu::FileLog::logCommit("[watchdog] retries exhausted; resumed suspended app rc=0x%X", resRc);
+                    switchu::FileLog::log("[watchdog] retries exhausted; resumed suspended app rc=0x%X", resRc);
                 } else {
                     g_menuRelaunchCooldown = 200;
                 }
@@ -2488,8 +2490,8 @@ static bool mainLoopNeedsFastTick() {
         return g_menuRelaunchCooldown > 0 || !g_actionQueue.empty();
     }
     return g_eventPollsRemaining > 0
-        || g_appCatalogRefreshPending.load()
-        || g_controlCacheRefreshPending.load()
+        || (g_appCatalogRefreshPending.load() && catalogHoldRemainingNs() == 0)
+        || (g_controlCacheRefreshPending.load() && !controlCacheHoldActive())
         || g_menuRelaunchCooldown > 0
         || !g_actionQueue.empty();
 }
@@ -2537,6 +2539,9 @@ static u64 mainLoopTimeoutNs() {
         if (startedAt != 0)
             until(startedAt + armNsToTicks(activeMenuStartupWatchdogNs()));
     }
+    // Catalogue rebuild held back after HOME / menu launch: wake right when hold ends.
+    if (g_appCatalogRefreshPending.load() && !shouldDeferViewPolling() && g_catalogHoldStartTick != 0)
+        until(g_catalogHoldStartTick + armNsToTicks(g_catalogHoldNs));
     // Control-cache refresh held back while a game is in front (no fast tick then).
     if (g_controlCacheRefreshPending.load()) {
         const uint64_t holdStart = g_controlCacheHoldStartTick.load();

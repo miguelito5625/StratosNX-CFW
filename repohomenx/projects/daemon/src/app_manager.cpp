@@ -417,8 +417,10 @@ bool ApplicationSession::checkFinished() {
     if (!appletApplicationCheckFinished(&m_application))
         return false;
 
-    appletApplicationJoin(&m_application);
-    m_lastExitReason = appletApplicationGetExitReason(&m_application);
+    if (joinWithin(&m_application, 2'000'000'000ULL))
+        m_lastExitReason = appletApplicationGetExitReason(&m_application);
+    else
+        m_lastExitReason = AppletApplicationExitReason_Unexpected;
     switchu::FileLog::log("[app] session=%lu finished reason=%d",
                           static_cast<unsigned long>(m_sessionId),
                           static_cast<int>(m_lastExitReason));

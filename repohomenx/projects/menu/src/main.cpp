@@ -189,7 +189,9 @@ extern "C" void __appInit(void) {
         rc = fsdevMountSdmc();
     }
 
-    switchu::FileLog::open("menu");
+    // Open menu.log asynchronously without rotation/directory-scan on the
+    // critical HOME-return path so __appInit never stalls on SD metadata I/O.
+    switchu::FileLog::open("menu", /*allowRotate=*/false, /*asyncOpen=*/true);
     DebugLog::openFileLog();
     DebugLog::log("[menu] __appInit complete (sd mount: 0x%X)", rc);
 
@@ -316,6 +318,7 @@ int main(int argc, char* argv[]) {
     // sdmc:/hbmenu.nro and copy the shipped Toggle. The Sphaira button re-checks
     // the Loader itself.
     if (startMode == switchu::smi::MenuStartMode::StartupBoot) {
+        switchu::FileLog::rotateIfOversized("menu");
         switchu::manager::ReleaseUpdater::applyPending();
         AppletLauncher::restoreHbmenu(); // (the Loader goes in only to start homebrew)
         AppletLauncher::installBundledApps();
