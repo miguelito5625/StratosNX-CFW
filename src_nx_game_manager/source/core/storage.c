@@ -81,6 +81,11 @@ static u32             g_hsfs_count           = 0;
 static bool            g_hsfs_changed         = false;
 
 static StorageSnapshot g_snap;
+static volatile bool   g_storage_diag_trace   = false;
+
+void storage_set_diag_trace(bool enabled) {
+    g_storage_diag_trace = enabled;
+}
 
 static void make_fs_path(char out[FS_MAX_PATH], const char *src) {
     memset(out, 0, FS_MAX_PATH);
@@ -167,10 +172,17 @@ static void refresh_sd_locked(void) {
     snprintf(query_path, sizeof(query_path), "%s/", sd.mount_root);
 
     u64 tot = 0, fr = 0;
+    u64 t0 = armGetSystemTick();
+    if (g_storage_diag_trace) LOG_DIAG("[STORAGE] refresh_sd: BEFORE statvfs(\"%s\")", query_path);
     if (query_statvfs_capacity(query_path, &tot, &fr)) {
         sd.available   = true;
         sd.total_bytes = tot;
         sd.free_bytes  = fr;
+        if (g_storage_diag_trace) {
+            u64 ms = ((armGetSystemTick() - t0) * 1000ULL) / armGetSystemTickFreq();
+            LOG_DIAG("[STORAGE] refresh_sd: AFTER statvfs OK (%llu ms, free=%llu / tot=%llu)",
+                     (unsigned long long)ms, (unsigned long long)fr, (unsigned long long)tot);
+        }
     } else if (g_raw_sd_mounted && query_statvfs_capacity("sdmc:/", &tot, &fr)) {
         sd.available   = true;
         sd.total_bytes = tot;
@@ -199,11 +211,18 @@ static void sync_stratos_usb_locked(void) {
 
     StratosUsbStateFile st;
     memset(&st, 0, sizeof(st));
+    if (g_storage_diag_trace) LOG_DIAG("[STORAGE] sync_stratos_usb: BEFORE read_stratos_state");
     if (!read_stratos_state(&st)) {
+        if (g_storage_diag_trace) LOG_DIAG("[STORAGE] sync_stratos_usb: read_stratos_state=false");
         unmount_stratos_usb_locked();
         g_snap.usb = usb;
         g_snap.usb_fat32_rejected_stratos = false;
         return;
+    }
+    if (g_storage_diag_trace) {
+        LOG_DIAG("[STORAGE] sync_stratos_usb: state gen=%u conn=%u usable=%u vols=%u",
+                 (unsigned)st.generation, (unsigned)st.device_connected,
+                 (unsigned)st.has_usable_usb, (unsigned)st.volume_count);
     }
 
     g_stratos_last_gen = st.generation;
@@ -284,10 +303,22 @@ static void sync_stratos_usb_locked(void) {
         char qpath[48];
         snprintf(qpath, sizeof(qpath), "%s/", usb.mount_root);
         u64 tot = 0, fr = 0;
+        u64 t0 = armGetSystemTick();
+        if (g_storage_diag_trace) LOG_DIAG("[STORAGE] sync_stratos_usb: BEFORE statvfs(\"%s\")", qpath);
         if (query_statvfs_capacity(qpath, &tot, &fr)) {
             usb.total_bytes = tot;
             usb.free_bytes  = fr;
+            if (g_storage_diag_trace) {
+                u64 ms = ((armGetSystemTick() - t0) * 1000ULL) / armGetSystemTickFreq();
+                LOG_DIAG("[STORAGE] sync_stratos_usb: AFTER statvfs OK (%llu ms, free=%llu / tot=%llu)",
+                         (unsigned long long)ms, (unsigned long long)fr, (unsigned long long)tot);
+            }
         } else {
+            if (g_storage_diag_trace) {
+                u64 ms = ((armGetSystemTick() - t0) * 1000ULL) / armGetSystemTickFreq();
+                LOG_DIAG("[STORAGE] sync_stratos_usb: statvfs FAILED (%llu ms), fallback fsFsGetFreeSpace",
+                         (unsigned long long)ms);
+            }
             char dev_only[16];
             snprintf(dev_only, sizeof(dev_only), "usb%d", best_vol_idx);
             FsFileSystem *ufs = fsdevGetDeviceFileSystem(dev_only);

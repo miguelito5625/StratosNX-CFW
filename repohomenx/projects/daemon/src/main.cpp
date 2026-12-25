@@ -292,6 +292,8 @@ static uint64_t g_menuExitExpectedAt = 0;
 // HomeNX: HOME timings handed to the menu (Settings > HomeNX > Return timing).
 static uint64_t g_homePressTick = 0;
 static uint64_t g_homeForegroundTick = 0;
+static uint64_t g_diagHomeWatchUntilTick = 0;
+static int      g_diagHomeTracePasses = 0;
 static uint8_t g_lastBatteryPercent = 0xFF;
 static PsmChargerType g_lastChargerType = (PsmChargerType)0xFF;
 
@@ -962,6 +964,11 @@ static Result launchPendingHomeMenu() {
         armCatalogHold(kCatalogHoldAfterHomeNs);
     g_homePressTick = g_homeForegroundTick = 0;
     logHomeState(source, "after");
+    if (R_SUCCEEDED(rc)) {
+        g_diagHomeWatchUntilTick = armGetSystemTick() + armNsToTicks(15'000'000'000ULL);
+        g_diagHomeTracePasses = 6;
+        switchu::FileLog::logCommit("[diag-home] armed 15s post-HOME watch");
+    }
     return rc;
 }
 
@@ -2245,8 +2252,16 @@ static void mainLoop() {
         revealWakeDisplay();
     for (int i = 0; i < 16 && handleGeneralChannel(); ++i) {}
     for (int i = 0; i < 16 && handleAppletMessages(); ++i) {}
+    const bool diagHome = (g_diagHomeWatchUntilTick != 0 && armGetSystemTick() < g_diagHomeWatchUntilTick &&
+                           !daemon::menu_la::isReady() && g_diagHomeTracePasses > 0);
+    if (diagHome) {
+        --g_diagHomeTracePasses;
+        switchu::FileLog::logCommit("[diag-home] pass rem=%d before takeLaunchRequests", g_diagHomeTracePasses);
+    }
     takeLaunchRequests();
+    if (diagHome) switchu::FileLog::logCommit("[diag-home] before drainMenuCommands");
     drainMenuCommands();
+    if (diagHome) switchu::FileLog::logCommit("[diag-home] after drainMenuCommands");
 
     // SPSM terminates the process asynchronously. Do not schedule catalogue,
     // cache or logging work after the power request has begun.
@@ -2585,9 +2600,19 @@ static void waitForMainWork() {
 
     s32 signalledIndex = -1;
     const u64 timeout = mainLoopTimeoutNs();
+    const bool diagWait = (g_diagHomeWatchUntilTick != 0 && armGetSystemTick() < g_diagHomeWatchUntilTick &&
+                           !daemon::menu_la::isReady());
+    if (diagWait) {
+        switchu::FileLog::logCommit("[diag-home] waitObjects ENTER waiters=%d timeout=%lums",
+                                    (int)waiterCount,
+                                    static_cast<unsigned long>(timeout / 1'000'000ULL));
+    }
     static Result s_lastWaitFailure = 0;
     static uint32_t s_waitFailureRepeatCount = 0;
     const Result rc = waitObjects(&signalledIndex, waiters, waiterCount, timeout);
+    if (diagWait) {
+        switchu::FileLog::logCommit("[diag-home] waitObjects EXIT rc=0x%X idx=%d", rc, (int)signalledIndex);
+    }
     if (R_FAILED(rc) && rc != KERNELRESULT(TimedOut)) {
         if (rc == s_lastWaitFailure) {
             ++s_waitFailureRepeatCount;

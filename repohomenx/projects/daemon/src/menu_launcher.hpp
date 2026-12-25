@@ -61,7 +61,10 @@ inline Event* commandEvent() {
     if (!g_commandEventInitialized) {
         g_commandEventInitialized = true;
         Event* event = nullptr;
+        switchu::FileLog::logCommit("[menu_la] diag: BEFORE GetPopInteractiveOutDataEvent");
         const Result rc = appletHolderGetPopInteractiveOutDataEvent(&g_holder, &event);
+        switchu::FileLog::logCommit("[menu_la] diag: AFTER GetPopInteractiveOutDataEvent rc=0x%X ev=%d",
+                                    rc, event != nullptr ? 1 : 0);
         g_commandEventAvailable = R_SUCCEEDED(rc) && event != nullptr;
         if (!g_commandEventAvailable)
             switchu::FileLog::log("[menu_la] command event unavailable rc=0x%X", rc);

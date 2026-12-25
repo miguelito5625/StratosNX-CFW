@@ -46,6 +46,9 @@ void storage_exit(void);
 /* Refreshes SD and USB capacity stats (thread-safe). */
 void storage_refresh(void);
 
+/* Enables verbose diagnostic tracing for storage_refresh() and hotplug polling. */
+void storage_set_diag_trace(bool enabled);
+
 /* Polls for USB hot-plug attach/detach events; returns true if USB state changed. */
 bool storage_poll_hotplug(void);
 

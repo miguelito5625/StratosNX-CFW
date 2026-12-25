@@ -8,6 +8,19 @@
 #include <string.h>
 #include <time.h>
 
+static volatile bool g_ui_diag_trace         = false;
+static u64           g_ui_diag_tex_created   = 0;
+static u64           g_ui_diag_tex_destroyed = 0;
+
+void ui_set_diag_trace(bool enabled) {
+    g_ui_diag_trace = enabled;
+}
+
+void ui_diag_get_tex_stats(u64 *out_created, u64 *out_destroyed) {
+    if (out_created)   *out_created   = g_ui_diag_tex_created;
+    if (out_destroyed) *out_destroyed = g_ui_diag_tex_destroyed;
+}
+
 /* ================= Palette ================= */
 static const SDL_Color COL_BG_TOP        = {  11,  17,  30, 255 }; /* #0B111E */
 static const SDL_Color COL_BG_BOT        = {  19,  28,  46, 255 }; /* #131C2E */
@@ -941,6 +954,7 @@ static UiTextCacheEntry *get_cached_text(UiContext *ui, TTF_Font *font, const ch
     if (e->tex) {
         SDL_DestroyTexture(e->tex);
         e->tex = NULL;
+        g_ui_diag_tex_destroyed++;
     }
 
     SDL_Surface *surf = TTF_RenderUTF8_Blended(font, text, c);
@@ -950,6 +964,7 @@ static UiTextCacheEntry *get_cached_text(UiContext *ui, TTF_Font *font, const ch
         SDL_FreeSurface(surf);
         return NULL;
     }
+    g_ui_diag_tex_created++;
 
     e->font       = font;
     e->color_key  = ckey;
@@ -3406,5 +3421,14 @@ void ui_render(UiContext *ui,
             break;
     }
 
+    if (g_ui_diag_trace) {
+        LOG_DIAG("[UI] BEFORE SDL_RenderPresent (frame=%u modal=%d screen=%d)",
+                 (unsigned)ui->frame_counter, (int)ui->modal, (int)ui->screen);
+    }
+    u64 t_pres = armGetSystemTick();
     SDL_RenderPresent(ui->renderer);
+    if (g_ui_diag_trace) {
+        u64 pres_ms = ((armGetSystemTick() - t_pres) * 1000ULL) / armGetSystemTickFreq();
+        LOG_DIAG("[UI] AFTER SDL_RenderPresent (%llu ms)", (unsigned long long)pres_ms);
+    }
 }

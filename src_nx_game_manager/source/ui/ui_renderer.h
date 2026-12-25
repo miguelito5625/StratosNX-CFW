@@ -203,6 +203,10 @@ void ui_render(UiContext *ui,
                const SuperXciAnalysis *analysis,
                const SuperXciJobSnapshot *batch_snap);
 
+/* Diagnostic tracing helpers (non-invasive). */
+void ui_set_diag_trace(bool enabled);
+void ui_diag_get_tex_stats(u64 *out_created, u64 *out_destroyed);
+
 #ifdef __cplusplus
 }
 #endif
