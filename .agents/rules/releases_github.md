@@ -48,10 +48,11 @@
 
 **REGLA DE EJECUCIÓN NO BLOQUEANTE:** Nunca esperar internamente a que termine la subida de `StratosNX-CFW.rar` en segundo plano. Todo el proceso de publicación y carga hacia GitHub debe abrirse en una **ventana externa visible de PowerShell** donde el usuario vea el progreso en tiempo real, permitiendo que el agente responda de inmediato.
 
-0. **Verificar que la depuración esté desactivada (OBLIGATORIO antes de empaquetar):**
-   - Revisar `SD_card_root/stratosnx.ini` y confirmar que `log_level=1` (si está en `log_level=2` o superior, cambiarlo a `log_level=1`).
-   - Revisar `SD_card_root/atmosphere/config/system_settings.ini` y confirmar que la depuración esté desactivada (`enable_am_debug_mode = u8!0x0`, `enable_log_manager = u8!0x0`, `enable_sd_card_logging = u8!0x0`).
-   - Si cualquiera de estas opciones estaba activa, desactivarla en `SD_card_root/` (y sincronizar en la microSD si está conectada), incrementar la versión si aplica, crear el commit y subirlo a GitHub (`origin`) y GitLab (`gitlab`) **antes** de comprimir `StratosNX-CFW.rar` y publicar el release.
+0. **Verificar que la depuración esté desactivada en `SD_card_root/` (OBLIGATORIO antes de empaquetar — véase [`depuracion_solo_microsd.md`](./depuracion_solo_microsd.md)):**
+   - Revisar `SD_card_root/stratosnx.ini` y confirmar que `log_level=1` y `[netlog] enabled=0` (nunca `log_level=2` ni telemetría activa en el proyecto).
+   - Revisar `SD_card_root/atmosphere/config/system_settings.ini` y confirmar que todas las banderas de depuración estén desactivadas (`enable_am_debug_mode = u8!0x0`, `enable_log_manager = u8!0x0`, `enable_dns_mitm_debug_log = u8!0x0`, `enable_sd_card_logging = u8!0x0`).
+   - Confirmar que no existan archivos `.log`, reportes de fallo ni configuraciones/binarios temporales de depuración en `SD_card_root/` (la depuración debe existir únicamente en la microSD física de pruebas).
+   - Si cualquiera de estas opciones estaba activa en `SD_card_root/`, desactivarla/limpiarla en `SD_card_root/`, incrementar la versión si aplica, crear el commit y subirlo a GitHub (`origin`) y GitLab (`gitlab`) **antes** de comprimir `StratosNX-CFW.rar` y publicar el release.
 
 1. **Verificar commits nuevos y preparar notas:**
    - Ejecutar `git log <ultimo_commit_release>..HEAD --oneline` usando el hash registrado en la sección 1.
