@@ -187,30 +187,6 @@ void logger_log(LogLevel level, const char *fmt, ...) {
     mutexUnlock(&g_log_lock);
 }
 
-void logger_diag(const char *fmt, ...) {
-    if (!fmt) return;
-    if (!g_log_lock_inited) return;
-
-    char msg[1024];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, args);
-    va_end(args);
-
-    char ts[80];
-    format_timestamp(ts, sizeof(ts));
-    u64 freq = armGetSystemTickFreq();
-    u64 tick_ms = (freq > 0) ? ((armGetSystemTick() * 1000ULL) / freq) : 0ULL;
-
-    mutexLock(&g_log_lock);
-    if (g_log_fp) {
-        fprintf(g_log_fp, "[%s] [DIAG][t=%llu] %s\n", ts, (unsigned long long)tick_ms, msg);
-        fflush(g_log_fp);
-        fsdevCommitDevice("sdmc");
-    }
-    mutexUnlock(&g_log_lock);
-}
-
 void logger_log_result(LogLevel level, const char *context, Result rc) {
     logger_log(level, "%s failed: Result=0x%08X (module=%u, desc=%u)",
                context ? context : "libnx call",

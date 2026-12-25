@@ -14,51 +14,6 @@
 
 #define CANCEL_HOLD_MS  1500ULL
 
-/* ---- Non-invasive Diagnostic Hook & Telemetry ---- */
-static AppletHookCookie g_diag_applet_cookie;
-static bool             g_diag_applet_hooked = false;
-
-static const char *diag_applet_hook_name(AppletHookType ht) {
-    switch (ht) {
-        case AppletHookType_OnFocusState:               return "OnFocusState";
-        case AppletHookType_OnOperationMode:            return "OnOperationMode";
-        case AppletHookType_OnPerformanceMode:          return "OnPerformanceMode";
-        case AppletHookType_OnExitRequest:              return "OnExitRequest";
-        case AppletHookType_OnResume:                   return "OnResume";
-        case AppletHookType_OnCaptureButtonShortPressed:return "OnCaptureButton";
-        default:                                        return "Unknown";
-    }
-}
-
-static void diag_applet_hook_cb(AppletHookType hook, void *param) {
-    (void)param;
-    LOG_DIAG("[APPLET-HOOK] event=%s(%d) focus=%d opMode=%d",
-             diag_applet_hook_name(hook), (int)hook,
-             (int)appletGetFocusState(), (int)appletGetOperationMode());
-}
-
-static void diag_log_mem_and_state(const char *tag, const UiContext *ui, const FileBrowserState *browser) {
-    u64 mem_tot = 0, mem_used = 0;
-    svcGetInfo(&mem_tot,  InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
-    svcGetInfo(&mem_used, InfoType_UsedMemorySize,  CUR_PROCESS_HANDLE, 0);
-    u64 tex_cr = 0, tex_ds = 0;
-    ui_diag_get_tex_stats(&tex_cr, &tex_ds);
-    volatile u8 stack_probe = 0;
-    LOG_DIAG("[MEM][%s] used=%llu/%llu KB focus=%d screen=%d modal=%d at_root=%d entries=%u sel=%d tex_cr=%llu tex_ds=%llu sp=%p",
-             tag ? tag : "?",
-             (unsigned long long)(mem_used / 1024ULL),
-             (unsigned long long)(mem_tot / 1024ULL),
-             (int)appletGetFocusState(),
-             ui ? (int)ui->screen : -1,
-             ui ? (int)ui->modal : -1,
-             browser ? (browser->at_root ? 1 : 0) : -1,
-             browser ? (unsigned)browser->entry_count : 0u,
-             browser ? browser->selected_row : -1,
-             (unsigned long long)tex_cr,
-             (unsigned long long)tex_ds,
-             (const void *)&stack_probe);
-}
-
 /* ---- Background Title Scanner ---- */
 typedef struct {
     Mutex       lock;
@@ -521,48 +476,10 @@ int main(int argc, char **argv) {
     int  touch_last_x  = 0, touch_last_y  = 0;
     bool touch_dragged = false;
 
-    appletHook(&g_diag_applet_cookie, diag_applet_hook_cb, NULL);
-    g_diag_applet_hooked = true;
-    diag_log_mem_and_state("startup-before-loop", ui, browser);
-
-    int  diag_trace_frames      = 0;
-    bool diag_post_conv_active  = false;
-    u64  diag_last_hb_tick      = 0;
-    u64  diag_loop_iter         = 0;
-
-    while (1) {
-        if (diag_trace_frames > 0) {
-            LOG_DIAG("[LOOP] iter=%llu BEFORE appletMainLoop (focus=%d)",
-                     (unsigned long long)diag_loop_iter, (int)appletGetFocusState());
-        }
-        bool keep_running = appletMainLoop();
-        if (diag_trace_frames > 0 || !keep_running) {
-            LOG_DIAG("[LOOP] iter=%llu AFTER appletMainLoop -> %d (focus=%d)",
-                     (unsigned long long)diag_loop_iter, keep_running ? 1 : 0, (int)appletGetFocusState());
-        }
-        if (!keep_running) break;
-        diag_loop_iter++;
-
+    while (appletMainLoop()) {
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
-
-        if (diag_trace_frames > 0) {
-            LOG_DIAG("[LOOP] iter=%llu padUpdate kDown=0x%llX kHeld=0x%llX modal=%d screen=%d",
-                     (unsigned long long)diag_loop_iter, (unsigned long long)kDown,
-                     (unsigned long long)kHeld, (int)ui->modal, (int)ui->screen);
-        } else if (diag_post_conv_active && kDown != 0) {
-            LOG_DIAG("[INPUT] post-conv kDown=0x%llX modal=%d screen=%d focus=%d",
-                     (unsigned long long)kDown, (int)ui->modal, (int)ui->screen, (int)appletGetFocusState());
-        }
-
-        if (diag_post_conv_active) {
-            u64 hb_now = armGetSystemTick();
-            if (diag_last_hb_tick == 0 || (hb_now - diag_last_hb_tick) >= (tick_freq * 2ULL)) {
-                diag_last_hb_tick = hb_now;
-                diag_log_mem_and_state("post-conv-hb", ui, browser);
-            }
-        }
 
         /* 1. Poll async title scan */
         poll_async_title_scan(scanner, ui, catalog, storage);
@@ -570,10 +487,7 @@ int main(int argc, char **argv) {
         /* 2. Poll USB hot-plug events when idle */
         if (ui->modal != MODAL_PROGRESS && ui->modal != MODAL_BATCH_PROGRESS &&
             ui->modal != MODAL_UNINSTALL && ui->modal != MODAL_ANALYZING) {
-            if (diag_trace_frames > 0) LOG_DIAG("[LOOP] BEFORE storage_poll_hotplug");
-            bool hp_changed = storage_poll_hotplug();
-            if (diag_trace_frames > 0) LOG_DIAG("[LOOP] AFTER storage_poll_hotplug -> %d", hp_changed ? 1 : 0);
-            if (hp_changed) {
+            if (storage_poll_hotplug()) {
                 storage_get_snapshot(storage);
                 if (ui->screen == SCREEN_FILE_BROWSER) {
                     file_browser_refresh(browser, storage);
@@ -718,30 +632,20 @@ int main(int argc, char **argv) {
             }
 
             if (batch_snap.state != XCI_JOB_RUNNING) {
-                diag_post_conv_active = true;
-                diag_last_hb_tick     = armGetSystemTick();
-                storage_set_diag_trace(true);
-                LOG_DIAG("[BATCH-DONE] state=%d BEFORE join_if_finished", (int)batch_snap.state);
                 super_xci_builder_join_if_finished(batch_job);
-                LOG_DIAG("[BATCH-DONE] AFTER join_if_finished; BEFORE storage_refresh");
                 cancel_b_start      = 0;
                 ui->cancel_hold_pct = 0.0f;
                 storage_refresh();
-                LOG_DIAG("[BATCH-DONE] AFTER storage_refresh; BEFORE file_browser_refresh");
                 storage_get_snapshot(storage);
                 if (ui->screen == SCREEN_FILE_BROWSER) {
                     file_browser_refresh(browser, storage);
                 }
-                LOG_DIAG("[BATCH-DONE] AFTER file_browser_refresh (entries=%u)", (unsigned)browser->entry_count);
-                diag_log_mem_and_state("after-batch-done", ui, browser);
 
                 if (batch_snap.state == XCI_JOB_DONE) {
                     file_browser_clear_selection(browser);
                     ui->batch_comp_scroll = 0;
                     ui->complete_sel      = 0;
                     ui->modal             = MODAL_BATCH_COMPLETE;
-                    diag_trace_frames     = 3;
-                    ui_set_diag_trace(true);
                 } else if (batch_snap.state == XCI_JOB_CANCELLED) {
                     ui->modal = MODAL_NONE;
                     ui_show_toast(ui, "Conversión cancelada. Archivo parcial eliminado.", false, 2800);
@@ -855,34 +759,19 @@ int main(int argc, char **argv) {
 
             if (trigger_action) {
                 if (!can_delete || ui->complete_sel == 1) {
-                    LOG_DIAG("[POST-DEL] User chose Keep/Close (can_delete=%d sel=%d)",
-                             can_delete ? 1 : 0, ui->complete_sel);
                     ui->modal = MODAL_NONE;
-                    diag_trace_frames = 8;
-                    ui_set_diag_trace(true);
                 } else {
                     u32 del_ok = 0, del_fail = 0;
                     u64 freed  = 0;
-                    storage_set_diag_trace(true);
-                    LOG_DIAG("[POST-DEL] STEP 1: BEFORE super_xci_builder_delete_converted_sources");
                     super_xci_builder_delete_converted_sources(batch_job, &del_ok, &del_fail, &freed);
-                    LOG_DIAG("[POST-DEL] STEP 2: AFTER delete (ok=%u fail=%u freed=%llu); BEFORE get_snapshot",
-                             (unsigned)del_ok, (unsigned)del_fail, (unsigned long long)freed);
                     super_xci_builder_get_snapshot(batch_job, &batch_snap);
-                    LOG_DIAG("[POST-DEL] STEP 3: BEFORE storage_refresh");
                     storage_refresh();
-                    LOG_DIAG("[POST-DEL] STEP 4: AFTER storage_refresh; BEFORE storage_get_snapshot");
                     storage_get_snapshot(storage);
-                    LOG_DIAG("[POST-DEL] STEP 5: BEFORE file_browser_refresh (screen=%d at_root=%d rel=\"%s\" entries=%u)",
-                             (int)ui->screen, browser->at_root ? 1 : 0, browser->rel_path, (unsigned)browser->entry_count);
                     if (ui->screen == SCREEN_FILE_BROWSER) {
                         file_browser_refresh(browser, storage);
-                        LOG_DIAG("[POST-DEL] STEP 6: AFTER file_browser_refresh (entries=%u sel=%d); BEFORE clamp",
-                                 (unsigned)browser->entry_count, browser->selected_row);
                         clamp_browser_selection(browser);
                     }
                     ui->modal = MODAL_NONE;
-                    LOG_DIAG("[POST-DEL] STEP 7: modal=NONE; BEFORE ui_show_toast");
 
                     char sz_s[32], msg[220];
                     storage_format_size_1dp(freed, sz_s, sizeof(sz_s));
@@ -897,10 +786,6 @@ int main(int argc, char **argv) {
                     } else {
                         ui_show_toast(ui, "No se pudieron eliminar los archivos origen (¿solo lectura?).", false, 3400);
                     }
-                    diag_log_mem_and_state("after-post-delete", ui, browser);
-                    diag_trace_frames = 10;
-                    ui_set_diag_trace(true);
-                    LOG_DIAG("[POST-DEL] STEP 8: DONE handler, tracing next %d frames", diag_trace_frames);
                 }
             }
         } else if (ui->modal == MODAL_UNINSTALL) {
@@ -1195,26 +1080,7 @@ int main(int argc, char **argv) {
         }
 
         /* 5. Render frame at VSync 60 FPS */
-        if (diag_trace_frames > 0) {
-            LOG_DIAG("[LOOP] iter=%llu BEFORE ui_render (rem_trace=%d)",
-                     (unsigned long long)diag_loop_iter, diag_trace_frames);
-        }
-        u64 t_ren = armGetSystemTick();
         ui_render(ui, storage, catalog, &job_snap, browser, analysis, &batch_snap);
-        if (diag_trace_frames > 0) {
-            u64 ren_ms = ((armGetSystemTick() - t_ren) * 1000ULL) / tick_freq;
-            LOG_DIAG("[LOOP] iter=%llu AFTER ui_render (%llu ms)",
-                     (unsigned long long)diag_loop_iter, (unsigned long long)ren_ms);
-            diag_trace_frames--;
-            if (diag_trace_frames == 0) {
-                ui_set_diag_trace(false);
-            }
-        }
-    }
-
-    if (g_diag_applet_hooked) {
-        appletUnhook(&g_diag_applet_cookie);
-        g_diag_applet_hooked = false;
     }
 
     /* Clean shutdown */
