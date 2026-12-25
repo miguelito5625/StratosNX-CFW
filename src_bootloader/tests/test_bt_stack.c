@@ -103,6 +103,10 @@ typedef struct _sim_bcm_t
 	bool     powered;
 	uint32_t power_on_calls;
 	uint32_t power_off_calls;
+	uint32_t power_step_stage;
+	uint32_t power_step_ts;
+	uint32_t send_nb_calls;
+	uint32_t sleep_calls;
 	uint32_t baud;
 	uint32_t now_ms;
 
@@ -868,7 +872,59 @@ static uint32_t sim_get_ms(void *ctx)
 
 static void sim_sleep_ms(void *ctx, uint32_t ms)
 {
-	((sim_bcm_t *)ctx)->now_ms += ms;
+	sim_bcm_t *sim = (sim_bcm_t *)ctx;
+	sim->sleep_calls++;
+	sim->now_ms += ms;
+}
+
+static bt_power_step_t sim_power_on_step(void *ctx)
+{
+	sim_bcm_t *sim = (sim_bcm_t *)ctx;
+	if (sim->powered)
+		return BT_POWER_STEP_DONE;
+
+	if (sim->power_step_stage == 0u)
+	{
+		sim->power_step_ts    = sim->now_ms;
+		sim->power_step_stage = 1u;
+		return BT_POWER_STEP_BUSY;
+	}
+	if (sim->power_step_stage == 1u)
+	{
+		if ((int32_t)(sim->now_ms - sim->power_step_ts) < 30)
+			return BT_POWER_STEP_BUSY;
+		sim->power_step_ts    = sim->now_ms;
+		sim->power_step_stage = 2u;
+		return BT_POWER_STEP_BUSY;
+	}
+	if ((int32_t)(sim->now_ms - sim->power_step_ts) < 20)
+		return BT_POWER_STEP_BUSY;
+
+	sim->power_step_stage = 0u;
+	sim_power_on(ctx);
+	return BT_POWER_STEP_DONE;
+}
+
+static size_t sim_send_nb(void *ctx, const uint8_t *data, size_t len)
+{
+	sim_bcm_t *sim = (sim_bcm_t *)ctx;
+	if (!sim->powered || !data || len == 0)
+		return 0;
+	sim->send_nb_calls++;
+	/* Simulate 4-byte partial HW TX FIFO chunks to exercise multi-tick streaming! */
+	size_t chunk = (len > 4u) ? 4u : len;
+	if (sim->tx_len + chunk > sizeof(sim->tx_buf))
+		return 0;
+	memcpy(sim->tx_buf + sim->tx_len, data, chunk);
+	sim->tx_len += chunk;
+	sim_process_tx(sim);
+	return chunk;
+}
+
+static bool sim_tx_idle(void *ctx)
+{
+	(void)ctx;
+	return true;
 }
 
 /* Simulate real Switch FAT32 bt_boot_log_line() ~5ms latency to catch clock-ordering bugs! */
@@ -889,6 +945,22 @@ static const bt_transport_ops_t s_sim_ops = {
 	.get_ms       = sim_get_ms,
 	.sleep_ms     = sim_sleep_ms,
 	.log          = sim_log_advance_ms,
+};
+
+static const bt_transport_ops_t s_sim_async_ops = {
+	.power_on      = sim_power_on,
+	.power_off     = sim_power_off,
+	.set_baud      = sim_set_baud,
+	.send          = sim_send,
+	.recv          = sim_recv,
+	.rx_available  = sim_rx_avail,
+	.rx_flush      = sim_rx_flush,
+	.get_ms        = sim_get_ms,
+	.sleep_ms      = sim_sleep_ms,
+	.log           = sim_log_advance_ms,
+	.power_on_step = sim_power_on_step,
+	.send_nb       = sim_send_nb,
+	.tx_idle       = sim_tx_idle,
 };
 
 /* Helpers to inject synthetic Switch 0x30 Full Input Report and 0x3F Basic Report */
@@ -1761,6 +1833,125 @@ static bool test_third_party_sdp_and_cfg_rsp_recovery(void)
 	return true;
 }
 
+/* =========================================================================
+ * TEST 12: Zero-Blocking Async Init (power_on_step + send_nb) + Full Connect
+ * ========================================================================= */
+static bool test_async_nonblocking_init_and_connect(void)
+{
+	sim_bcm_t sim;
+	memset(&sim, 0, sizeof(sim));
+	sim_configure_default_devs(&sim);
+
+	uint8_t db_raw[4096], hi_raw[64], hcd[128];
+	uint8_t host_bd[6] = { 0xD8, 0x6B, 0xF7, 0x10, 0x20, 0x30 };
+	size_t db_len  = build_test_ams_db(db_raw, sizeof(db_raw));
+	size_t hi_len  = build_test_host_info(hi_raw, sizeof(hi_raw), host_bd);
+	size_t hcd_len = build_test_hcd(hcd, sizeof(hcd));
+
+	bt_manager_t mgr;
+	CHECK(bt_manager_begin_from_buffers(&mgr, &s_sim_async_ops, &sim,
+	                                    db_raw, db_len, hi_raw, hi_len, NULL,
+	                                    hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
+	      "bt_manager_begin_from_buffers failed");
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_INITIALIZING, "expected BT_MGR_INITIALIZING");
+	CHECK(bt_manager_is_initializing(&mgr), "bt_manager_is_initializing should be true");
+	CHECK(sim.sleep_calls == 0u, "begin_from_buffers must never call sleep_ms!");
+
+	char hud[32];
+	bt_manager_get_hud_label(&mgr, hud, sizeof(hud));
+	CHECK(strcmp(hud, "BT: INIT...") == 0, "expected 'BT: INIT...', got '%s'", hud);
+	CHECK(bt_manager_consume_status_changed(&mgr), "initial status_changed not set");
+
+	/* Advance cooperatively with zero blocking sleep_ms() calls inside bt_manager_poll! */
+	uint32_t ticks = 0;
+	while (bt_manager_is_initializing(&mgr) && ticks < 2000u)
+	{
+		CHECK(bt_manager_poll(&mgr) == 0u, "nav mask must be 0 during async init");
+		sim.now_ms += 2u;
+		ticks++;
+	}
+
+	CHECK(!bt_manager_is_initializing(&mgr), "async init did not finish within 2000 ticks");
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_READY, "expected BT_MGR_READY (got %d)",
+	      (int)bt_manager_get_state(&mgr));
+	CHECK(sim.sleep_calls == 0u, "async poll must NEVER call sleep_ms (called %u times!)",
+	      sim.sleep_calls);
+	CHECK(sim.send_nb_calls > 10u, "send_nb partial FIFO streaming was not exercised (%u)",
+	      sim.send_nb_calls);
+	CHECK(sim.patchram_launched && sim.baud == BT_BCM_OPERATIONAL_BAUD && sim.scan_enable == 0x02u,
+	      "async PatchRAM/baud/PageScan incomplete (launch=%u baud=%u scan=0x%02X)",
+	      sim.patchram_launched, sim.baud, sim.scan_enable);
+	CHECK(bt_manager_consume_status_changed(&mgr), "status_changed not set on READY transition");
+
+	/* Confirm a waking Pro Controller connects normally after async bring-up */
+	uint8_t req[10];
+	bt_addr_to_hci(sim.devs[2].canon_addr, req);
+	req[6] = 0x08u; req[7] = 0x25u; req[8] = 0x00u; req[9] = 0x01u;
+	sim_emit_evt(&sim, HCI_EVT_CONN_REQUEST, req, 10);
+	sim_pump(&mgr, &sim, 6, 10);
+	sim_ctrl_open_l2cap_ctrl(&sim, &sim.devs[2], 0);
+	sim_pump(&mgr, &sim, 16, 20);
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_CONNECTED, "Pro Controller connect failed after async init");
+
+	sim_send_nx_report_30(&sim, &sim.devs[2], NX_BTN_A, 2048, 2048, 2048, 2048, 0);
+	CHECK(bt_manager_poll(&mgr) == BT_NAV_CONFIRM, "Pro Controller CONFIRM failed after async init");
+
+	bt_manager_shutdown(&mgr);
+	return true;
+}
+
+/* =========================================================================
+ * TEST 13: Instant Abort & Clean Cold-Reset Mid-Initialization (HOS Safety)
+ * ========================================================================= */
+static bool test_abort_shutdown_mid_async_init(void)
+{
+	sim_bcm_t sim;
+	memset(&sim, 0, sizeof(sim));
+	sim_configure_default_devs(&sim);
+
+	uint8_t db_raw[4096], hi_raw[64], hcd[128];
+	uint8_t host_bd[6] = { 0xD8, 0x6B, 0xF7, 0x10, 0x20, 0x30 };
+	size_t db_len  = build_test_ams_db(db_raw, sizeof(db_raw));
+	size_t hi_len  = build_test_host_info(hi_raw, sizeof(hi_raw), host_bd);
+	size_t hcd_len = build_test_hcd(hcd, sizeof(hcd));
+
+	/* Case A: User launches Atmosphere 10 ms after boot (mid power_on_step!) */
+	bt_manager_t mgr;
+	CHECK(bt_manager_begin_from_buffers(&mgr, &s_sim_async_ops, &sim,
+	                                    db_raw, db_len, hi_raw, hi_len, NULL,
+	                                    hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
+	      "begin A failed");
+	bt_manager_poll(&mgr);
+	sim.now_ms += 10u;
+	CHECK(bt_manager_is_initializing(&mgr) && !sim.powered, "should be mid power-on");
+
+	bt_manager_shutdown(&mgr);
+	CHECK(sim.power_off_calls == 1u, "power_off not called on mid-power-on abort!");
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_DISABLED, "state not DISABLED after abort A");
+	CHECK(!bt_manager_is_initializing(&mgr), "still initializing after abort A");
+
+	/* Case B: User launches Hekate mid-PatchRAM Write_RAM streaming */
+	memset(&sim, 0, sizeof(sim));
+	sim_configure_default_devs(&sim);
+	CHECK(bt_manager_begin_from_buffers(&mgr, &s_sim_async_ops, &sim,
+	                                    db_raw, db_len, hi_raw, hi_len, NULL,
+	                                    hcd, hcd_len, BT_BCM_OPERATIONAL_BAUD, false),
+	      "begin B failed");
+	for (int i = 0; i < 60 && !sim.minidrv_started; i++)
+	{
+		bt_manager_poll(&mgr);
+		sim.now_ms += 2u;
+	}
+	CHECK(sim.minidrv_started && bt_manager_is_initializing(&mgr), "did not reach mid-PatchRAM");
+
+	bt_manager_shutdown(&mgr);
+	CHECK(!sim.powered && sim.power_off_calls == 1u, "power_off not called on mid-PatchRAM abort!");
+	CHECK(bt_manager_get_state(&mgr) == BT_MGR_DISABLED, "state not DISABLED after abort B");
+	CHECK(bt_manager_poll(&mgr) == 0u, "poll after abort B must return 0");
+
+	return true;
+}
+
 int main(void)
 {
 	printf("=== StratosNX Stage 2 Bluetooth Stack - Automated Host Simulation Suite ===\n");
@@ -1777,6 +1968,8 @@ int main(void)
 	RUN_TEST(test_disconnect_and_reconnect_recovery);
 	RUN_TEST(test_clean_shutdown_for_hos_handoff);
 	RUN_TEST(test_third_party_sdp_and_cfg_rsp_recovery);
+	RUN_TEST(test_async_nonblocking_init_and_connect);
+	RUN_TEST(test_abort_shutdown_mid_async_init);
 
 	printf("\n=== SUMMARY: %d/%d tests passed (%d assertions verified) ===\n",
 	       s_tests_run - s_tests_failed, s_tests_run, s_checks_passed);

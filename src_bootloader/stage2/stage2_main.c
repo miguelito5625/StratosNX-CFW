@@ -225,20 +225,20 @@ static void __attribute__((noinline)) _stage2_run(void)
 	bool charging = false;
 	_read_battery(&batt_pct, &charging);
 
-	/* Present first frame immediately so boot UI appears with zero Bluetooth delay! */
-	ui_show_initial(&emummc, batt_pct, charging);
-	display_backlight_brightness(100, 1000);
-
-	/* Initialize USB-C PD Alt-Mode driver for Switch Dock HDMI output. */
-	bool dock_pd_ok = dock_pd_init();
-
 	/*
-	 * Initialize Bluetooth Classic (BR/EDR) non-fatally AFTER UI is already visible.
-	 * If bluetooth_devices.db / host_info.bin are missing or BCM4356 fails to respond,
-	 * the boot menu continues seamlessly with Touch + VOL+/VOL-/POWER + Dock HDMI.
+	 * Arm non-blocking Bluetooth Classic (BR/EDR) bring-up (0 ms: defers SD reads,
+	 * BCM4356 power-on, PatchRAM upload, and HCI setup to the interactive loop).
+	 * Done BEFORE ui_show_initial() so frame 0 already renders the "BT: INIT..." badge.
 	 */
-	bool bt_ok = stratos_bt_init(sd_ok);
-	dock_log_printf("STAGE2: touch=%u vic=%u dock_pd=%u bt=%u (state=%u)",
+	bool bt_ok = stratos_bt_init_async(sd_ok);
+
+	/* Present first frame immediately with zero Bluetooth or Dock PD delay! */
+	ui_show_initial(&emummc, batt_pct, charging);
+	display_backlight_brightness(100, 200);
+
+	/* Start non-blocking USB-C PD Alt-Mode probe (~1 ms, settle runs in dock_pd_poll()). */
+	bool dock_pd_ok = dock_pd_init();
+	dock_log_printf("STAGE2: touch=%u vic=%u dock_pd=%u bt_async=%u (state=%u)",
 	                touch_ok ? 1u : 0u, vic_ok ? 1u : 0u,
 	                dock_pd_ok ? 1u : 0u, bt_ok ? 1u : 0u, (u32)stratos_bt_get_state());
 
@@ -247,12 +247,13 @@ static void __attribute__((noinline)) _stage2_run(void)
 	u32  dp_retry_count = 0;
 
 	/* Interactive state */
-	ui_item_t          focused      = UI_ITEM_NONE;
-	ui_item_t          touch_down   = UI_ITEM_NONE;
-	bool               touch_active = false;
-	u8                 prev_btn     = btn_read();
-	u32                pwr_hold_t0  = 0;
-	bool               pwr_holding  = false;
+	ui_item_t          focused       = UI_ITEM_NONE;
+	ui_item_t          touch_down    = UI_ITEM_NONE;
+	bool               touch_active  = false;
+	u8                 prev_btn      = btn_read();
+	u32                pwr_hold_t0   = 0;
+	bool               pwr_holding   = false;
+	bt_mgr_state_t     prev_bt_state = stratos_bt_get_state();
 	boot_input_state_t bt_in;
 	boot_input_reset(&bt_in, 0, get_tmr_ms());
 
@@ -266,23 +267,28 @@ static void __attribute__((noinline)) _stage2_run(void)
 		strcpy(toast, "microSD not mounted! Check SD card.");
 		toast_col   = 0xFFFF3B30;
 		toast_until = get_tmr_ms() + 60000u;
+		ui_render(&emummc, batt_pct, charging, focused, UI_ITEM_NONE, toast, toast_col);
 	}
 
-	/* Refresh HUD immediately to display BT status badge */
-	ui_render(&emummc, batt_pct, charging, focused, UI_ITEM_NONE,
-	          toast[0] ? toast : NULL, toast_col);
-
-	u32 last_batt_ms   = get_tmr_ms();
-	u32 last_active_ms = get_tmr_ms();
-	bool dimmed        = false;
+	u32  last_batt_ms   = get_tmr_ms();
+	u32  last_active_ms = get_tmr_ms();
+	u32  last_input_ms  = get_tmr_ms();
+	bool first_tick     = true;
+	bool dimmed         = false;
 	touch_event_t tev;
 	memset(&tev, 0, sizeof(tev));
 
-	/* Main 60 Hz interactive loop */
+	/* Main interactive loop (60 Hz input/UI; sub-ms cooperative BT background pump while init) */
 	while (true)
 	{
-		u32 now = get_tmr_ms();
-		bool dirty = false;
+		u32  now           = get_tmr_ms();
+		bool dirty         = false;
+		bool do_input_tick = first_tick || ((now - last_input_ms) >= 16u);
+		if (do_input_tick)
+		{
+			last_input_ms = now;
+			first_tick    = false;
+		}
 
 		/* Expire temporary status toast */
 		if (toast[0] && toast_until && (s32)(now - toast_until) >= 0)
@@ -292,88 +298,8 @@ static void __attribute__((noinline)) _stage2_run(void)
 			dirty = true;
 		}
 
-		/* 1. Poll Bluetooth Classic controllers (non-blocking) */
-		if (bt_ok)
-		{
-			uint32_t bt_mask = stratos_bt_poll();
-			boot_input_events_t btev;
-			boot_input_update(&bt_in, bt_mask, now, &btev);
-
-			if (stratos_bt_consume_status_changed())
-			{
-				bt_mgr_state_t st = stratos_bt_get_state();
-				if (st == BT_MGR_CONNECTED)
-				{
-					char label[32];
-					stratos_bt_get_hud_label(label, sizeof(label));
-					strcpy(toast, label);
-					toast_col   = 0xFF34FF6B;
-					toast_until = now + 2200u;
-					if (focused == UI_ITEM_NONE)
-						focused = UI_ITEM_ATMOSPHERE;
-				}
-				else if (st == BT_MGR_READY)
-				{
-					strcpy(toast, "Bluetooth controller disconnected");
-					toast_col   = 0xFFFFAA33;
-					toast_until = now + 2000u;
-				}
-				dirty = true;
-			}
-
-			if (btev.any_active)
-			{
-				last_active_ms = now;
-				if (dimmed)
-				{
-					display_backlight_brightness(100, 500);
-					dimmed = false;
-				}
-			}
-
-			if (btev.nav_pulse)
-			{
-				int nf = boot_nav_move_main((int)focused, btev.nav_pulse);
-				if (nf != (int)focused)
-				{
-					focused = (ui_item_t)nf;
-					dirty = true;
-				}
-			}
-
-			if (btev.confirm_pressed)
-			{
-				ui_item_t target = (focused == UI_ITEM_NONE) ? UI_ITEM_ATMOSPHERE : focused;
-				if (_activate_item(target, &emummc, touch_ok, &batt_pct, &charging,
-				                   toast, sizeof(toast), &toast_col, &toast_until))
-				{
-					prev_btn     = btn_read();
-					touch_active = false;
-					touch_down   = UI_ITEM_NONE;
-					pwr_holding  = false;
-					boot_input_reset(&bt_in, stratos_bt_poll(), get_tmr_ms());
-					last_active_ms = get_tmr_ms();
-				}
-				dirty = true;
-			}
-			else if (btev.back_pressed)
-			{
-				if (toast[0])
-				{
-					toast[0]    = '\0';
-					toast_until = 0;
-					dirty       = true;
-				}
-				else if (focused != UI_ITEM_NONE)
-				{
-					focused = UI_ITEM_NONE;
-					dirty   = true;
-				}
-			}
-		}
-
-		/* 2. Poll touchscreen events */
-		if (touch_ok)
+		/* 1. Poll touchscreen & hardware buttons FIRST (instant 0 ms reaction on frame 0!) */
+		if (do_input_tick && touch_ok)
 		{
 			if (touch_poll(&tev) == 0)
 			{
@@ -416,7 +342,10 @@ static void __attribute__((noinline)) _stage2_run(void)
 							prev_btn = btn_read();
 							pwr_holding = false;
 							if (bt_ok)
+							{
 								boot_input_reset(&bt_in, stratos_bt_poll(), get_tmr_ms());
+								prev_bt_state = stratos_bt_get_state();
+							}
 							last_active_ms = get_tmr_ms();
 						}
 						dirty = true;
@@ -425,72 +354,164 @@ static void __attribute__((noinline)) _stage2_run(void)
 			}
 		}
 
-		/* 3. Poll hardware buttons (VOL+ / VOL- / POWER) */
-		u8 cur_btn       = btn_read();
-		u8 pressed_edge  = cur_btn & ~prev_btn;
-		u8 released_edge = ~cur_btn & prev_btn;
-		prev_btn = cur_btn;
+		/* 2. Poll hardware buttons (VOL+ / VOL- / POWER) at 60 Hz */
+		if (do_input_tick)
+		{
+			u8 cur_btn       = btn_read();
+			u8 pressed_edge  = cur_btn & ~prev_btn;
+			u8 released_edge = ~cur_btn & prev_btn;
+			prev_btn = cur_btn;
 
-		if (cur_btn)
-		{
-			last_active_ms = now;
-			if (dimmed)
+			if (cur_btn)
 			{
-				display_backlight_brightness(100, 500);
-				dimmed = false;
-			}
-		}
-
-		if (pressed_edge & BTN_VOL_UP)
-		{
-			if (focused == UI_ITEM_NONE)
-				focused = UI_ITEM_ATMOSPHERE;
-			else
-				focused = (ui_item_t)((focused + UI_ITEM_COUNT - 1) % UI_ITEM_COUNT);
-			dirty = true;
-		}
-		else if (pressed_edge & BTN_VOL_DOWN)
-		{
-			if (focused == UI_ITEM_NONE)
-				focused = UI_ITEM_ATMOSPHERE;
-			else
-				focused = (ui_item_t)((focused + 1) % UI_ITEM_COUNT);
-			dirty = true;
-		}
-
-		if (pressed_edge & BTN_POWER)
-		{
-			pwr_holding = true;
-			pwr_hold_t0 = now;
-		}
-		if (pwr_holding && (cur_btn & BTN_POWER))
-		{
-			if (now - pwr_hold_t0 >= 1800u)
-			{
-				ui_render(&emummc, batt_pct, charging, focused, UI_ITEM_NONE,
-				          "Powering off...", 0xFFFF3B30);
-				msleep(160);
-				boot_action_poweroff();
-			}
-		}
-		if (released_edge & BTN_POWER)
-		{
-			if (pwr_holding && (now - pwr_hold_t0 < 1200u))
-			{
-				ui_item_t target = (focused == UI_ITEM_NONE) ? UI_ITEM_ATMOSPHERE : focused;
-				if (_activate_item(target, &emummc, touch_ok, &batt_pct, &charging,
-				                   toast, sizeof(toast), &toast_col, &toast_until))
+				last_active_ms = now;
+				if (dimmed)
 				{
-					prev_btn     = btn_read();
-					touch_active = false;
-					touch_down   = UI_ITEM_NONE;
-					if (bt_ok)
-						boot_input_reset(&bt_in, stratos_bt_poll(), get_tmr_ms());
-					last_active_ms = get_tmr_ms();
+					display_backlight_brightness(100, 500);
+					dimmed = false;
 				}
+			}
+
+			if (pressed_edge & BTN_VOL_UP)
+			{
+				if (focused == UI_ITEM_NONE)
+					focused = UI_ITEM_ATMOSPHERE;
+				else
+					focused = (ui_item_t)((focused + UI_ITEM_COUNT - 1) % UI_ITEM_COUNT);
 				dirty = true;
 			}
-			pwr_holding = false;
+			else if (pressed_edge & BTN_VOL_DOWN)
+			{
+				if (focused == UI_ITEM_NONE)
+					focused = UI_ITEM_ATMOSPHERE;
+				else
+					focused = (ui_item_t)((focused + 1) % UI_ITEM_COUNT);
+				dirty = true;
+			}
+
+			if (pressed_edge & BTN_POWER)
+			{
+				pwr_holding = true;
+				pwr_hold_t0 = now;
+			}
+			if (pwr_holding && (cur_btn & BTN_POWER))
+			{
+				if (now - pwr_hold_t0 >= 1800u)
+				{
+					ui_render(&emummc, batt_pct, charging, focused, UI_ITEM_NONE,
+					          "Powering off...", 0xFFFF3B30);
+					msleep(160);
+					boot_action_poweroff();
+				}
+			}
+			if (released_edge & BTN_POWER)
+			{
+				if (pwr_holding && (now - pwr_hold_t0 < 1200u))
+				{
+					ui_item_t target = (focused == UI_ITEM_NONE) ? UI_ITEM_ATMOSPHERE : focused;
+					if (_activate_item(target, &emummc, touch_ok, &batt_pct, &charging,
+					                   toast, sizeof(toast), &toast_col, &toast_until))
+					{
+						prev_btn     = btn_read();
+						touch_active = false;
+						touch_down   = UI_ITEM_NONE;
+						if (bt_ok)
+						{
+							boot_input_reset(&bt_in, stratos_bt_poll(), get_tmr_ms());
+							prev_bt_state = stratos_bt_get_state();
+						}
+						last_active_ms = get_tmr_ms();
+					}
+					dirty = true;
+				}
+				pwr_holding = false;
+			}
+		}
+
+		/* 3. Advance non-blocking Bluetooth init / poll connected BT controllers */
+		if (bt_ok)
+		{
+			uint32_t bt_mask = stratos_bt_poll();
+
+			if (stratos_bt_consume_status_changed())
+			{
+				bt_mgr_state_t st = stratos_bt_get_state();
+				if (st == BT_MGR_CONNECTED)
+				{
+					char label[32];
+					stratos_bt_get_hud_label(label, sizeof(label));
+					strcpy(toast, label);
+					toast_col   = 0xFF34FF6B;
+					toast_until = now + 2200u;
+					if (focused == UI_ITEM_NONE)
+						focused = UI_ITEM_ATMOSPHERE;
+				}
+				else if (st == BT_MGR_READY && prev_bt_state == BT_MGR_CONNECTED)
+				{
+					strcpy(toast, "Bluetooth controller disconnected");
+					toast_col   = 0xFFFFAA33;
+					toast_until = now + 2000u;
+				}
+				prev_bt_state = st;
+				dirty = true;
+			}
+
+			if (!stratos_bt_is_initializing())
+			{
+				boot_input_events_t btev;
+				boot_input_update(&bt_in, bt_mask, now, &btev);
+
+				if (btev.any_active)
+				{
+					last_active_ms = now;
+					if (dimmed)
+					{
+						display_backlight_brightness(100, 500);
+						dimmed = false;
+					}
+				}
+
+				if (btev.nav_pulse)
+				{
+					int nf = boot_nav_move_main((int)focused, btev.nav_pulse);
+					if (nf != (int)focused)
+					{
+						focused = (ui_item_t)nf;
+						dirty = true;
+					}
+				}
+
+				if (btev.confirm_pressed)
+				{
+					ui_item_t target = (focused == UI_ITEM_NONE) ? UI_ITEM_ATMOSPHERE : focused;
+					if (_activate_item(target, &emummc, touch_ok, &batt_pct, &charging,
+					                   toast, sizeof(toast), &toast_col, &toast_until))
+					{
+						prev_btn     = btn_read();
+						touch_active = false;
+						touch_down   = UI_ITEM_NONE;
+						pwr_holding  = false;
+						boot_input_reset(&bt_in, stratos_bt_poll(), get_tmr_ms());
+						prev_bt_state = stratos_bt_get_state();
+						last_active_ms = get_tmr_ms();
+					}
+					dirty = true;
+				}
+				else if (btev.back_pressed)
+				{
+					if (toast[0])
+					{
+						toast[0]    = '\0';
+						toast_until = 0;
+						dirty       = true;
+					}
+					else if (focused != UI_ITEM_NONE)
+					{
+						focused = UI_ITEM_NONE;
+						dirty   = true;
+					}
+				}
+			}
 		}
 
 		/* 4. Poll USB-C PD & manage Dock HDMI output */
@@ -569,7 +590,15 @@ static void __attribute__((noinline)) _stage2_run(void)
 			          toast[0] ? toast : NULL, toast_col);
 		}
 
-		msleep(16);
+		/*
+		 * While BCM4356 PatchRAM streams in the background, wake every 200 us so the
+		 * 16-byte UART_D TX FIFO stays saturated (~99% line rate) while touch/buttons
+		 * continue running cleanly at 60 Hz with 0 ms freeze.
+		 */
+		if (bt_ok && stratos_bt_is_initializing())
+			usleep(200);
+		else
+			msleep(16);
 	}
 }
 

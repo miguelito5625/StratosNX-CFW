@@ -828,40 +828,86 @@ static void _poll_active_paging(bt_hci_t *hci)
 	hci->next_page_ms = now + HCI_PAGE_INTERVAL_MS;
 }
 
-static bool _hci_cmd_sync(bt_hci_t *hci, uint16_t opcode, const uint8_t *params, uint8_t plen,
-                          uint32_t timeout_ms, uint8_t *out_status)
+static bool _hci_start_send_step_cmd(bt_hci_t *hci, uint8_t step, uint16_t *out_op)
 {
-	uint32_t seq_before = hci->last_cc_seq;
-	if (!bt_hci_send_cmd(hci, opcode, params, plen))
-		return false;
-
-	uint32_t t0 = hci->ops->get_ms(hci->ops_ctx);
-	while ((hci->ops->get_ms(hci->ops_ctx) - t0) < timeout_ms)
+	switch (step)
 	{
-		uint8_t chunk[128];
-		size_t n = hci->ops->recv(hci->ops_ctx, chunk, sizeof(chunk));
-		if (n > 0)
-		{
-			for (size_t i = 0; i < n; i++)
-				_feed_rx_byte(hci, chunk[i]);
-			if (hci->last_cc_seq != seq_before && hci->last_cc_op == opcode)
-			{
-				if (out_status)
-					*out_status = hci->last_cc_status;
-				return (hci->last_cc_status == 0x00u);
-			}
-		}
-		else
-		{
-			hci->ops->sleep_ms(hci->ops_ctx, 1);
-		}
+	case 0u:
+	{
+		/* 1. Event Mask: enable all standard BR/EDR + Security + SSP events */
+		static const uint8_t evt_mask[8] = { 0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D };
+		*out_op = HCI_OP_SET_EVENT_MASK;
+		return bt_hci_send_cmd(hci, HCI_OP_SET_EVENT_MASK, evt_mask, 8);
 	}
-	return false;
+	case 1u:
+	{
+		/* 2. Local Name: "Nintendo Switch" (expected by Nintendo controllers on reconnect) */
+		uint8_t local_name[248];
+		memset(local_name, 0, sizeof(local_name));
+		memcpy(local_name, "Nintendo Switch", 15);
+		*out_op = HCI_OP_WRITE_LOCAL_NAME;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_LOCAL_NAME, local_name, 248);
+	}
+	case 2u:
+	{
+		/* 3. Class of Device: Switch Host (0x6C0100 little-endian: 00 01 6C) */
+		static const uint8_t cod[3] = { 0x00u, 0x01u, 0x6Cu };
+		*out_op = HCI_OP_WRITE_CLASS_OF_DEV;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_CLASS_OF_DEV, cod, 3);
+	}
+	case 3u:
+	{
+		/* 4a. SSP enabled (for Link Key compatibility) */
+		uint8_t ssp_en = 0x01u;
+		*out_op = HCI_OP_WRITE_SSP_MODE;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_SSP_MODE, &ssp_en, 1);
+	}
+	case 4u:
+	{
+		/* 4b. Auth triggered per-link */
+		uint8_t auth_en = 0x00u;
+		*out_op = HCI_OP_WRITE_AUTH_ENABLE;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_AUTH_ENABLE, &auth_en, 1);
+	}
+	case 5u:
+	{
+		/* 4c. Default Link Policy = 0x0001 (Enable Role Switch ONLY; Sniff Mode DISABLED).
+		 * CRITICAL: HCI_Reset resets this to 0x0000 (Role Switch DISABLED). Disabling Sniff
+		 * keeps active ACL latency low (~10ms instead of 173ms sniff stalls on 3rd-party pads).
+		 */
+		static const uint8_t link_policy[2] = { 0x01u, 0x00u };
+		*out_op = HCI_OP_WRITE_DEF_LINK_POLICY;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_DEF_LINK_POLICY, link_policy, 2);
+	}
+	case 6u:
+	{
+		/* 5a. Fast Interlaced Page Scan (interval=0x0080 / 80ms, window=0x0024 / 22.5ms) */
+		static const uint8_t scan_act[4] = { 0x80u, 0x00u, 0x24u, 0x00u };
+		*out_op = HCI_OP_WRITE_PAGE_SCAN_ACT;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_PAGE_SCAN_ACT, scan_act, 4);
+	}
+	case 7u:
+	{
+		/* 5b. Interlaced Page Scan Type */
+		uint8_t scan_type = 0x01u;
+		*out_op = HCI_OP_WRITE_PAGE_SCAN_TYPE;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_PAGE_SCAN_TYPE, &scan_type, 1);
+	}
+	case 8u:
+	{
+		/* 6. Scan Enable = 0x02 (PAGE SCAN ONLY - NOT discoverable, only accepts paired devices!) */
+		uint8_t scan_en = 0x02u;
+		*out_op = HCI_OP_WRITE_SCAN_ENABLE;
+		return bt_hci_send_cmd(hci, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1);
+	}
+	default:
+		return false;
+	}
 }
 
-bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
-                  bt_db_t *db, const bt_hci_callbacks_t *cb, void *cb_user,
-                  bool enable_active_paging)
+bool bt_hci_start_begin(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
+                        bt_db_t *db, const bt_hci_callbacks_t *cb, void *cb_user,
+                        bool enable_active_paging)
 {
 	if (!hci || !ops || !db)
 		return false;
@@ -878,57 +924,121 @@ bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
 	for (uint32_t i = 0; i < BT_HCI_MAX_CONNS; i++)
 		hci->conns[i].handle = BT_HCI_HANDLE_INVALID;
 
-	/*
-	 * Send every BR/EDR setup command synchronously (1 command in flight at a time,
-	 * respecting BCM4356 Num_HCI_Command_Packets == 1 so Write_Scan_Enable is NEVER dropped!).
-	 */
-	uint8_t st = 0xFFu;
-	uint16_t ok_mask = 0;
+	hci->start_step      = 0u;
+	hci->start_in_flight = false;
+	hci->start_ok_mask   = 0u;
+	hci->start_scan_st   = 0xFFu;
+	return true;
+}
 
-	/* 1. Event Mask: enable all standard BR/EDR + Security + SSP events */
-	static const uint8_t evt_mask[8] = { 0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D };
-	if (_hci_cmd_sync(hci, HCI_OP_SET_EVENT_MASK, evt_mask, 8, 250, &st)) ok_mask |= (1u << 0);
+bt_hci_start_res_t bt_hci_start_step(bt_hci_t *hci)
+{
+	if (!hci || !hci->ops)
+		return BT_HCI_START_FAIL;
+	if (hci->ready)
+		return BT_HCI_START_OK;
 
-	/* 2. Local Name: "Nintendo Switch" (expected by Nintendo controllers on reconnect) */
-	uint8_t local_name[248];
-	memset(local_name, 0, sizeof(local_name));
-	memcpy(local_name, "Nintendo Switch", 15);
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_LOCAL_NAME, local_name, 248, 250, &st)) ok_mask |= (1u << 1);
+	static const uint8_t s_step_bit[9] = { 0u, 1u, 2u, 3u, 4u, 8u, 5u, 6u, 7u };
 
-	/* 3. Class of Device: Switch Host (0x6C0100 little-endian: 00 01 6C) */
-	static const uint8_t cod[3] = { 0x00u, 0x01u, 0x6Cu };
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_CLASS_OF_DEV, cod, 3, 250, &st)) ok_mask |= (1u << 2);
+	/* Send one HCI setup command at a time (respecting BCM4356 Num_HCI_Command_Packets == 1) */
+	for (int hops = 0; hops < 9; hops++)
+	{
+		if (hci->start_step >= 9u)
+		{
+			bool scan_ok = ((hci->start_ok_mask & (1u << 7)) != 0u);
+			_hci_log_hex_evt(hci, "HCI_START_DONE", NULL, hci->start_ok_mask, hci->start_scan_st);
+			hci->ready        = true;
+			hci->next_page_ms = hci->ops->get_ms(hci->ops_ctx) + 600u;
+			return scan_ok ? BT_HCI_START_OK : BT_HCI_START_FAIL;
+		}
 
-	/* 4. SSP enabled (for Link Key compatibility), Auth triggered per-link */
-	uint8_t ssp_en = 0x01u;
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_SSP_MODE, &ssp_en, 1, 250, &st)) ok_mask |= (1u << 3);
-	uint8_t auth_en = 0x00u;
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_AUTH_ENABLE, &auth_en, 1, 250, &st)) ok_mask |= (1u << 4);
+		if (!hci->start_in_flight)
+		{
+			uint16_t op = 0;
+			hci->start_seq_before = hci->last_cc_seq;
+			hci->start_cmd_ts_ms  = hci->ops->get_ms(hci->ops_ctx);
+			if (!_hci_start_send_step_cmd(hci, hci->start_step, &op))
+			{
+				if (hci->start_step == 8u)
+					hci->start_scan_st = 0xFFu;
+				hci->start_step++;
+				continue;
+			}
+			hci->start_cmd_op    = op;
+			hci->start_in_flight = true;
+		}
 
-	/* 4b. Default Link Policy = 0x0001 (Enable Role Switch ONLY; Sniff Mode DISABLED).
-	 * CRITICAL: HCI_Reset resets this to 0x0000 (Role Switch DISABLED). Disabling Sniff
-	 * keeps active ACL latency low (~10ms instead of 173ms sniff stalls on 3rd-party pads).
-	 */
-	static const uint8_t link_policy[2] = { 0x01u, 0x00u };
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_DEF_LINK_POLICY, link_policy, 2, 250, &st)) ok_mask |= (1u << 8);
+		/* Non-blocking RX drain for Command_Complete */
+		uint8_t chunk[128];
+		bool matched = false;
+		for (int rounds = 0; rounds < 8; rounds++)
+		{
+			size_t n = hci->ops->recv(hci->ops_ctx, chunk, sizeof(chunk));
+			if (n == 0)
+				break;
+			for (size_t i = 0; i < n; i++)
+			{
+				_feed_rx_byte(hci, chunk[i]);
+				if (hci->last_cc_seq != hci->start_seq_before &&
+				    hci->last_cc_op == hci->start_cmd_op)
+				{
+					matched = true;
+				}
+			}
+			if (matched)
+				break;
+		}
 
-	/* 5. Fast Interlaced Page Scan (interval=0x0080 / 80ms, window=0x0024 / 22.5ms) */
-	static const uint8_t scan_act[4] = { 0x80u, 0x00u, 0x24u, 0x00u };
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_PAGE_SCAN_ACT, scan_act, 4, 250, &st)) ok_mask |= (1u << 5);
-	uint8_t scan_type = 0x01u; /* Interlaced */
-	if (_hci_cmd_sync(hci, HCI_OP_WRITE_PAGE_SCAN_TYPE, &scan_type, 1, 250, &st)) ok_mask |= (1u << 6);
+		if (matched)
+		{
+			if (hci->start_step == 8u)
+				hci->start_scan_st = hci->last_cc_status;
+			if (hci->last_cc_status == 0x00u)
+				hci->start_ok_mask |= (uint16_t)(1u << s_step_bit[hci->start_step]);
+			hci->start_in_flight = false;
+			hci->start_step++;
+			continue;
+		}
 
-	/* 6. Scan Enable = 0x02 (PAGE SCAN ONLY - NOT discoverable, only accepts paired devices!) */
-	uint8_t scan_en = 0x02u;
-	uint8_t scan_st = 0xFFu;
-	bool scan_ok = _hci_cmd_sync(hci, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1, 250, &scan_st);
-	if (scan_ok) ok_mask |= (1u << 7);
+		uint32_t now = hci->ops->get_ms(hci->ops_ctx);
+		if ((int32_t)(now - hci->start_cmd_ts_ms) >= 250)
+		{
+			if (hci->start_step == 8u)
+				hci->start_scan_st = 0xFFu;
+			hci->start_in_flight = false;
+			hci->start_step++;
+			continue;
+		}
 
-	_hci_log_hex_evt(hci, "HCI_START_DONE", NULL, ok_mask, scan_st);
+		return BT_HCI_START_BUSY;
+	}
 
-	hci->ready        = true;
-	hci->next_page_ms = ops->get_ms(ops_ctx) + 600u;
-	return scan_ok;
+	if (hci->start_step >= 9u)
+	{
+		bool scan_ok = ((hci->start_ok_mask & (1u << 7)) != 0u);
+		_hci_log_hex_evt(hci, "HCI_START_DONE", NULL, hci->start_ok_mask, hci->start_scan_st);
+		hci->ready        = true;
+		hci->next_page_ms = hci->ops->get_ms(hci->ops_ctx) + 600u;
+		return scan_ok ? BT_HCI_START_OK : BT_HCI_START_FAIL;
+	}
+
+	return BT_HCI_START_BUSY;
+}
+
+bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
+                  bt_db_t *db, const bt_hci_callbacks_t *cb, void *cb_user,
+                  bool enable_active_paging)
+{
+	if (!bt_hci_start_begin(hci, ops, ops_ctx, db, cb, cb_user, enable_active_paging))
+		return false;
+
+	bt_hci_start_res_t res;
+	while ((res = bt_hci_start_step(hci)) == BT_HCI_START_BUSY)
+	{
+		if (ops->sleep_ms)
+			ops->sleep_ms(ops_ctx, 1);
+	}
+	return (res == BT_HCI_START_OK);
 }
 
 void bt_hci_poll(bt_hci_t *hci)

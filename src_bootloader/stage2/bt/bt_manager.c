@@ -6,27 +6,33 @@
 
 #include "bt_manager.h"
 
-bool bt_manager_init_from_buffers(bt_manager_t *mgr,
-                                  const bt_transport_ops_t *ops, void *ops_ctx,
-                                  const uint8_t *db_buf, size_t db_len,
-                                  const uint8_t *host_info_buf, size_t host_info_len,
-                                  const uint8_t *fallback_bd_addr,
-                                  const uint8_t *hcd_buf, size_t hcd_len,
-                                  uint32_t target_baud,
-                                  bool enable_active_paging)
+#define BT_MGR_INIT_NONE  0u
+#define BT_MGR_INIT_BCM   1u
+#define BT_MGR_INIT_HCI   2u
+
+bool bt_manager_begin_from_buffers(bt_manager_t *mgr,
+                                   const bt_transport_ops_t *ops, void *ops_ctx,
+                                   const uint8_t *db_buf, size_t db_len,
+                                   const uint8_t *host_info_buf, size_t host_info_len,
+                                   const uint8_t *fallback_bd_addr,
+                                   const uint8_t *hcd_buf, size_t hcd_len,
+                                   uint32_t target_baud,
+                                   bool enable_active_paging)
 {
 	if (!mgr || !ops)
 		return false;
 
 	memset(mgr, 0, sizeof(*mgr));
-	mgr->ops     = ops;
-	mgr->ops_ctx = ops_ctx;
-	mgr->state   = BT_MGR_DISABLED;
+	mgr->ops                  = ops;
+	mgr->ops_ctx              = ops_ctx;
+	mgr->enable_active_paging = enable_active_paging;
+	mgr->state                = BT_MGR_DISABLED;
 
 	/* 1. Parse Atmosphere bluetooth_devices.db */
 	if (!db_buf || db_len < 8u || !bt_db_parse_memory(&mgr->db, db_buf, db_len) || mgr->db.count == 0)
 	{
-		mgr->state = BT_MGR_NO_DB;
+		mgr->state          = BT_MGR_NO_DB;
+		mgr->status_changed = true;
 		if (ops->log)
 			ops->log(ops_ctx, "BT_MGR: No valid paired devices in bluetooth_devices.db");
 		return false;
@@ -46,46 +52,121 @@ bool bt_manager_init_from_buffers(bt_manager_t *mgr,
 
 	if (!mgr->db.host_bd_valid)
 	{
-		mgr->state = BT_MGR_NO_HOST_ADDR;
+		mgr->state          = BT_MGR_NO_HOST_ADDR;
+		mgr->status_changed = true;
 		if (ops->log)
 			ops->log(ops_ctx, "BT_MGR: Console BD_ADDR unavailable (run StratosBTPrep.nro)");
 		return false;
 	}
 
-	/* 3. Power on BCM4356, upload PatchRAM (.hcd) if available, program BD_ADDR */
-	if (!bt_bcm4356_init(ops, ops_ctx, mgr->db.host_bd_addr,
-	                     hcd_buf, hcd_len, target_baud, &mgr->bcm))
+	/* 3. Arm non-blocking BCM4356 hardware init + PatchRAM upload state machine */
+	if (!bt_bcm4356_async_begin(&mgr->bcm_async, ops, ops_ctx, mgr->db.host_bd_addr,
+	                            hcd_buf, hcd_len, target_baud))
 	{
-		mgr->state = BT_MGR_HW_FAILED;
-		if (ops->log)
-			ops->log(ops_ctx, "BT_MGR: BCM4356 hardware init failed -> continuing without BT");
+		mgr->state          = BT_MGR_HW_FAILED;
+		mgr->status_changed = true;
 		return false;
 	}
 
-	/* 4. Bind HID -> L2CAP -> HCI layers */
-	bt_nx_hid_init(&mgr->hid, &mgr->l2cap);
-	bt_l2cap_hid_cb_t hid_cb;
-	bt_nx_hid_get_l2cap_callbacks(&hid_cb);
-	bt_l2cap_init(&mgr->l2cap, &mgr->hci, &hid_cb, &mgr->hid);
-
-	bt_hci_callbacks_t hci_cb;
-	bt_l2cap_get_hci_callbacks(&hci_cb);
-
-	if (!bt_hci_start(&mgr->hci, ops, ops_ctx, &mgr->db, &hci_cb, &mgr->l2cap, enable_active_paging))
-	{
-		bt_bcm4356_shutdown(ops, ops_ctx, &mgr->bcm);
-		mgr->state = BT_MGR_HW_FAILED;
-		return false;
-	}
-
-	mgr->state          = BT_MGR_READY;
+	mgr->init_phase     = BT_MGR_INIT_BCM;
+	mgr->state          = BT_MGR_INITIALIZING;
 	mgr->status_changed = true;
 	return true;
 }
 
+bool bt_manager_init_from_buffers(bt_manager_t *mgr,
+                                  const bt_transport_ops_t *ops, void *ops_ctx,
+                                  const uint8_t *db_buf, size_t db_len,
+                                  const uint8_t *host_info_buf, size_t host_info_len,
+                                  const uint8_t *fallback_bd_addr,
+                                  const uint8_t *hcd_buf, size_t hcd_len,
+                                  uint32_t target_baud,
+                                  bool enable_active_paging)
+{
+	if (!bt_manager_begin_from_buffers(mgr, ops, ops_ctx,
+	                                   db_buf, db_len, host_info_buf, host_info_len,
+	                                   fallback_bd_addr, hcd_buf, hcd_len,
+	                                   target_baud, enable_active_paging))
+		return false;
+
+	while (mgr->state == BT_MGR_INITIALIZING)
+	{
+		bt_manager_poll(mgr);
+		if (mgr->state == BT_MGR_INITIALIZING && ops->sleep_ms)
+			ops->sleep_ms(ops_ctx, 1);
+	}
+
+	return (mgr->state == BT_MGR_READY || mgr->state == BT_MGR_CONNECTED);
+}
+
 uint32_t bt_manager_poll(bt_manager_t *mgr)
 {
-	if (!mgr || (mgr->state != BT_MGR_READY && mgr->state != BT_MGR_CONNECTED))
+	if (!mgr)
+		return 0;
+
+	if (mgr->state == BT_MGR_INITIALIZING)
+	{
+		if (mgr->init_phase == BT_MGR_INIT_BCM)
+		{
+			bt_bcm_step_res_t r = bt_bcm4356_async_step(&mgr->bcm_async);
+			if (r == BT_BCM_STEP_BUSY)
+				return 0;
+			if (r == BT_BCM_STEP_FAILED)
+			{
+				mgr->init_phase     = BT_MGR_INIT_NONE;
+				mgr->state          = BT_MGR_HW_FAILED;
+				mgr->status_changed = true;
+				if (mgr->ops && mgr->ops->log)
+					mgr->ops->log(mgr->ops_ctx, "BT_MGR: BCM4356 hardware init failed -> continuing without BT");
+				return 0;
+			}
+
+			mgr->bcm = mgr->bcm_async.info;
+
+			/* 4. Bind HID -> L2CAP -> HCI layers and start non-blocking BR/EDR HCI setup */
+			bt_nx_hid_init(&mgr->hid, &mgr->l2cap);
+			bt_l2cap_hid_cb_t hid_cb;
+			bt_nx_hid_get_l2cap_callbacks(&hid_cb);
+			bt_l2cap_init(&mgr->l2cap, &mgr->hci, &hid_cb, &mgr->hid);
+
+			bt_hci_callbacks_t hci_cb;
+			bt_l2cap_get_hci_callbacks(&hci_cb);
+
+			if (!bt_hci_start_begin(&mgr->hci, mgr->ops, mgr->ops_ctx, &mgr->db,
+			                        &hci_cb, &mgr->l2cap, mgr->enable_active_paging))
+			{
+				bt_bcm4356_shutdown(mgr->ops, mgr->ops_ctx, &mgr->bcm);
+				mgr->init_phase     = BT_MGR_INIT_NONE;
+				mgr->state          = BT_MGR_HW_FAILED;
+				mgr->status_changed = true;
+				return 0;
+			}
+			mgr->init_phase = BT_MGR_INIT_HCI;
+		}
+
+		if (mgr->init_phase == BT_MGR_INIT_HCI)
+		{
+			bt_hci_start_res_t hr = bt_hci_start_step(&mgr->hci);
+			if (hr == BT_HCI_START_BUSY)
+				return 0;
+			if (hr == BT_HCI_START_FAIL)
+			{
+				bt_bcm4356_shutdown(mgr->ops, mgr->ops_ctx, &mgr->bcm);
+				mgr->init_phase     = BT_MGR_INIT_NONE;
+				mgr->state          = BT_MGR_HW_FAILED;
+				mgr->status_changed = true;
+				return 0;
+			}
+
+			mgr->init_phase     = BT_MGR_INIT_NONE;
+			mgr->state          = BT_MGR_READY;
+			mgr->status_changed = true;
+			return 0;
+		}
+		return 0;
+	}
+
+	if (mgr->state != BT_MGR_READY && mgr->state != BT_MGR_CONNECTED)
 		return 0;
 
 	bt_hci_poll(&mgr->hci);
@@ -113,7 +194,13 @@ void bt_manager_shutdown(bt_manager_t *mgr)
 {
 	if (!mgr)
 		return;
-	if (mgr->state == BT_MGR_READY || mgr->state == BT_MGR_CONNECTED)
+	if (mgr->state == BT_MGR_INITIALIZING)
+	{
+		/* Cleanly abort in-progress BCM4356 / HCI bring-up & restore hardware for HOS */
+		bt_bcm4356_shutdown(mgr->ops, mgr->ops_ctx, &mgr->bcm);
+		mgr->init_phase = BT_MGR_INIT_NONE;
+	}
+	else if (mgr->state == BT_MGR_READY || mgr->state == BT_MGR_CONNECTED)
 	{
 		/* 1. Politely tell active Joy-Cons/Pro Controllers to enter sleep (subcmd 0x06 0x00) */
 		bt_nx_hid_sleep_all(&mgr->hid);
@@ -127,6 +214,7 @@ void bt_manager_shutdown(bt_manager_t *mgr)
 		bt_bcm4356_shutdown(mgr->ops, mgr->ops_ctx, &mgr->bcm);
 	}
 	mgr->state           = BT_MGR_DISABLED;
+	mgr->init_phase      = BT_MGR_INIT_NONE;
 	mgr->last_conn_count = 0;
 	mgr->status_changed  = false;
 }
@@ -134,6 +222,11 @@ void bt_manager_shutdown(bt_manager_t *mgr)
 bt_mgr_state_t bt_manager_get_state(const bt_manager_t *mgr)
 {
 	return mgr ? mgr->state : BT_MGR_DISABLED;
+}
+
+bool bt_manager_is_initializing(const bt_manager_t *mgr)
+{
+	return mgr ? (mgr->state == BT_MGR_INITIALIZING) : false;
 }
 
 bool bt_manager_consume_status_changed(bt_manager_t *mgr)
@@ -161,6 +254,9 @@ void bt_manager_get_hud_label(const bt_manager_t *mgr, char *out, size_t out_sz)
 	case BT_MGR_CONNECTED:
 		bt_nx_hid_format_status(&mgr->hid, out, out_sz);
 		return;
+	case BT_MGR_INITIALIZING:
+		txt = "BT: INIT...";
+		break;
 	case BT_MGR_READY:
 		txt = "BT: READY";
 		break;
@@ -199,8 +295,11 @@ void bt_manager_get_hud_label(const bt_manager_t *mgr, char *out, size_t out_sz)
 #define BT_BOOT_LOG_MAX_LINES 160u
 
 static bt_manager_t s_bt_mgr;
-static bool s_bt_log_enabled = false;
-static u32  s_bt_log_lines   = 0;
+static bool s_bt_log_enabled     = false;
+static u32  s_bt_log_lines       = 0;
+static bool s_bt_pending_sd_load = false;
+static u8  *s_bt_hcd_buf         = NULL;
+static u32  s_bt_init_t0_ms      = 0;
 
 /*
  * 100% bounds-checked mini formatter (BDK's s_printf does NOT support %u and
@@ -387,44 +486,12 @@ void bt_boot_log_printf(const char *fmt, ...)
 	bt_boot_log_line(buf);
 }
 
-bool stratos_bt_init(bool sd_ok)
+static void _stratos_bt_log_summary(bool ok)
 {
-	if (!sd_ok)
-	{
-		s_bt_mgr.state = BT_MGR_DISABLED;
-		return false;
-	}
-
-	_bt_boot_log_init(sd_ok);
-
-	u32 db_sz = 0, hi_sz = 0, hcd_sz = 0;
-	u8 *db_buf  = (u8 *)sd_file_read(BT_SD_DB_PATH, &db_sz);
-	u8 *hi_buf  = (u8 *)sd_file_read(BT_SD_HOST_INFO_PATH, &hi_sz);
-	u8 *hcd_buf = (u8 *)sd_file_read(BT_SD_HCD_PATH, &hcd_sz);
-
-	bt_boot_log_printf("BT_INIT: db=%u B host_info=%u B hcd=%u B", db_sz, hi_sz, hcd_sz);
-
-	/*
-	 * Use continuous Page Scan (enable_active_paging=false) so the single-radio
-	 * BCM4356 dedicates 100% of air time to listening for waking Joy-Con,
-	 * Pro Controller, and third-party Switch controllers (e.g. GameSir Nova Lite).
-	 */
-	bool ok = bt_manager_init_from_buffers(&s_bt_mgr,
-	                                       bt_uart_d_get_ops(), bt_uart_d_get_ctx(),
-	                                       db_buf, (size_t)db_sz,
-	                                       hi_buf, (size_t)hi_sz,
-	                                       NULL,
-	                                       hcd_buf, (size_t)hcd_sz,
-	                                       BT_BCM_OPERATIONAL_BAUD,
-	                                       false);
-
-	if (db_buf)  free(db_buf);
-	if (hi_buf)  free(hi_buf);
-	if (hcd_buf) free(hcd_buf);
-
+	u32 elapsed = get_tmr_ms() - s_bt_init_t0_ms;
 	bt_boot_log_printf(
-	         "BT_INIT: ok=%u state=%u paired=%u switch=%u patchram=%u baud=%u mfg=0x%04X bd_set=%u bd=%02X:%02X:%02X:%02X:%02X:%02X",
-	         ok ? 1u : 0u, (u32)s_bt_mgr.state,
+	         "BT_INIT: ok=%u state=%u elapsed=%ums paired=%u switch=%u patchram=%u baud=%u mfg=0x%04X bd_set=%u bd=%02X:%02X:%02X:%02X:%02X:%02X",
+	         ok ? 1u : 0u, (u32)s_bt_mgr.state, elapsed,
 	         (u32)s_bt_mgr.db.count, (u32)s_bt_mgr.db.switch_count,
 	         s_bt_mgr.bcm.patchram_loaded ? 1u : 0u,
 	         (u32)s_bt_mgr.bcm.active_baud,
@@ -433,23 +500,140 @@ bool stratos_bt_init(bool sd_ok)
 	         (u32)s_bt_mgr.bcm.active_bd_addr[0], (u32)s_bt_mgr.bcm.active_bd_addr[1],
 	         (u32)s_bt_mgr.bcm.active_bd_addr[2], (u32)s_bt_mgr.bcm.active_bd_addr[3],
 	         (u32)s_bt_mgr.bcm.active_bd_addr[4], (u32)s_bt_mgr.bcm.active_bd_addr[5]);
-	return ok;
+}
+
+static void _stratos_bt_free_hcd(void)
+{
+	if (s_bt_hcd_buf)
+	{
+		free(s_bt_hcd_buf);
+		s_bt_hcd_buf = NULL;
+	}
+}
+
+static void _stratos_bt_begin_sd_load(void)
+{
+	s_bt_pending_sd_load = false;
+	s_bt_init_t0_ms      = get_tmr_ms();
+
+	_bt_boot_log_init(true);
+	_stratos_bt_free_hcd();
+
+	u32 db_sz = 0, hi_sz = 0, hcd_sz = 0;
+	u8 *db_buf = (u8 *)sd_file_read(BT_SD_DB_PATH, &db_sz);
+	u8 *hi_buf = (u8 *)sd_file_read(BT_SD_HOST_INFO_PATH, &hi_sz);
+	s_bt_hcd_buf = (u8 *)sd_file_read(BT_SD_HCD_PATH, &hcd_sz);
+
+	bt_boot_log_printf("BT_INIT: db=%u B host_info=%u B hcd=%u B (async)", db_sz, hi_sz, hcd_sz);
+
+	/*
+	 * Use continuous Page Scan (enable_active_paging=false) so the single-radio
+	 * BCM4356 dedicates 100% of air time to listening for waking Joy-Con,
+	 * Pro Controller, and third-party Switch controllers (e.g. GameSir Nova Lite).
+	 */
+	bool ok = bt_manager_begin_from_buffers(&s_bt_mgr,
+	                                        bt_uart_d_get_ops(), bt_uart_d_get_ctx(),
+	                                        db_buf, (size_t)db_sz,
+	                                        hi_buf, (size_t)hi_sz,
+	                                        NULL,
+	                                        s_bt_hcd_buf, (size_t)hcd_sz,
+	                                        BT_BCM_OPERATIONAL_BAUD,
+	                                        false);
+
+	if (db_buf) free(db_buf);
+	if (hi_buf) free(hi_buf);
+
+	if (!ok)
+	{
+		_stratos_bt_free_hcd();
+		_stratos_bt_log_summary(false);
+		return;
+	}
+
+	/* Frame 0 already rendered "BT: INIT..."; suppress redundant initial HUD repaint */
+	s_bt_mgr.status_changed = false;
+
+	/* Kick off the very first non-blocking hardware power-on step immediately */
+	bt_manager_poll(&s_bt_mgr);
+	if (!bt_manager_is_initializing(&s_bt_mgr))
+	{
+		_stratos_bt_free_hcd();
+		_stratos_bt_log_summary(s_bt_mgr.state == BT_MGR_READY || s_bt_mgr.state == BT_MGR_CONNECTED);
+	}
+}
+
+bool stratos_bt_init_async(bool sd_ok)
+{
+	memset(&s_bt_mgr, 0, sizeof(s_bt_mgr));
+	_stratos_bt_free_hcd();
+	s_bt_pending_sd_load = false;
+
+	if (!sd_ok)
+	{
+		s_bt_mgr.state = BT_MGR_DISABLED;
+		return false;
+	}
+
+	/*
+	 * Defer even the microSD reads & BCM4356 power-on until the UI loop has already
+	 * rendered frame 0 and polled touch/buttons -> guaranteed 0 ms UI boot latency!
+	 */
+	s_bt_pending_sd_load    = true;
+	s_bt_mgr.state          = BT_MGR_INITIALIZING;
+	s_bt_mgr.status_changed = false; /* Frame 0 already renders "BT: INIT..." */
+	return true;
+}
+
+bool stratos_bt_init(bool sd_ok)
+{
+	if (!stratos_bt_init_async(sd_ok))
+		return false;
+
+	while (stratos_bt_is_initializing())
+	{
+		stratos_bt_poll();
+		if (stratos_bt_is_initializing())
+			msleep(1);
+	}
+
+	return (s_bt_mgr.state == BT_MGR_READY || s_bt_mgr.state == BT_MGR_CONNECTED);
 }
 
 uint32_t stratos_bt_poll(void)
 {
-	return bt_manager_poll(&s_bt_mgr);
+	if (s_bt_pending_sd_load)
+	{
+		_stratos_bt_begin_sd_load();
+		return 0;
+	}
+
+	bool was_init = bt_manager_is_initializing(&s_bt_mgr);
+	uint32_t mask = bt_manager_poll(&s_bt_mgr);
+
+	if (was_init && !bt_manager_is_initializing(&s_bt_mgr))
+	{
+		_stratos_bt_free_hcd();
+		_stratos_bt_log_summary(s_bt_mgr.state == BT_MGR_READY || s_bt_mgr.state == BT_MGR_CONNECTED);
+	}
+	return mask;
 }
 
 void stratos_bt_shutdown(void)
 {
+	s_bt_pending_sd_load = false;
 	bt_manager_shutdown(&s_bt_mgr);
+	_stratos_bt_free_hcd();
 	bt_boot_log_end();
 }
 
 bt_mgr_state_t stratos_bt_get_state(void)
 {
 	return bt_manager_get_state(&s_bt_mgr);
+}
+
+bool stratos_bt_is_initializing(void)
+{
+	return s_bt_pending_sd_load || bt_manager_is_initializing(&s_bt_mgr);
 }
 
 bool stratos_bt_consume_status_changed(void)

@@ -36,11 +36,69 @@ typedef struct _bt_bcm_info_t
 	uint8_t  active_bd_addr[6]; /* Verified via Read_BD_ADDR (canonical MSB-first) */
 } bt_bcm_info_t;
 
+/* Non-blocking BCM4356 async bring-up result */
+typedef enum _bt_bcm_step_res_t
+{
+	BT_BCM_STEP_BUSY = 0, /* Still initializing (call again next tick) */
+	BT_BCM_STEP_DONE,     /* Controller ready (info populated) */
+	BT_BCM_STEP_FAILED,   /* Unrecoverable error (hardware already powered off) */
+} bt_bcm_step_res_t;
+
+/* Non-blocking BCM4356 async initialization state machine context */
+typedef struct _bt_bcm4356_async_t
+{
+	const bt_transport_ops_t *ops;
+	void                     *ctx;
+	const uint8_t            *hcd;
+	size_t                    hcd_len;
+	size_t                    hcd_pos;
+	uint32_t                  hcd_cmds_sent;
+	uint16_t                  hcd_cur_op;
+	uint8_t                   hcd_cur_plen;
+	uint32_t                  target_baud;
+	bool                      host_bd_valid;
+	uint8_t                   host_bd_addr[6];
+
+	uint8_t                   stage;
+	uint8_t                   reset_attempt;
+	uint32_t                  wait_until_ms;
+
+	/* In-flight non-blocking HCI command transaction */
+	uint8_t                   tx_pkt[4 + 255];
+	uint16_t                  tx_len;
+	uint16_t                  tx_pos;
+	uint32_t                  tx_last_progress_ms;
+	uint16_t                  cmd_opcode;
+	uint32_t                  cmd_start_ms;
+	uint32_t                  cmd_timeout_ms;
+	uint8_t                   rx_st;
+	uint8_t                   rx_evt_code;
+	uint8_t                   rx_evt_len;
+	uint8_t                   rx_pos;
+	uint8_t                   rx_buf[256];
+	uint8_t                   ret_buf[16];
+	size_t                    ret_len;
+
+	bt_bcm_info_t             info;
+} bt_bcm4356_async_t;
+
 /* Validate a Broadcom .hcd buffer before attempting upload. */
 bool bt_bcm4356_validate_hcd(const uint8_t *hcd, size_t hcd_len, uint32_t *out_cmds);
 
 /*
- * Power on and initialize BCM4356/CYW4356 over the given transport.
+ * Non-blocking BCM4356 bring-up API (zero msleep; runs cooperatively inside UI loop).
+ * Note: `hcd` buffer (if non-NULL) must remain valid until step returns DONE/FAILED
+ * or bt_bcm4356_shutdown() is called.
+ */
+bool              bt_bcm4356_async_begin(bt_bcm4356_async_t *st,
+                                         const bt_transport_ops_t *ops, void *ctx,
+                                         const uint8_t *host_bd_addr,
+                                         const uint8_t *hcd, size_t hcd_len,
+                                         uint32_t target_baud);
+bt_bcm_step_res_t bt_bcm4356_async_step(bt_bcm4356_async_t *st);
+
+/*
+ * Synchronous wrapper: power on and initialize BCM4356/CYW4356 over the given transport.
  *  - host_bd_addr : 6-byte console BD_ADDR in canonical MSB-first order (optional if NULL)
  *  - hcd          : PatchRAM .hcd firmware bytes (optional if NULL; ROM-only fallback attempted)
  *  - hcd_len      : size of hcd buffer in bytes

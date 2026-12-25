@@ -734,9 +734,10 @@ void ui_render(const stratos_emummc_state_t *emummc,
 		{
 			bt_mgr_state_t bst = stratos_bt_get_state();
 			u32 accent = 0xFF38EEFF;
-			if (bst == BT_MGR_CONNECTED)       accent = 0xFF34FF6B;
+			if (bst == BT_MGR_CONNECTED)         accent = 0xFF34FF6B;
+			else if (bst == BT_MGR_INITIALIZING) accent = 0xFF38A4E8;
 			else if (bst == BT_MGR_NO_DB || bst == BT_MGR_NO_HOST_ADDR) accent = 0xFFFFBE3B;
-			else if (bst == BT_MGR_HW_FAILED)  accent = 0xFFFF4D58;
+			else if (bst == BT_MGR_HW_FAILED)    accent = 0xFFFF4D58;
 
 			_blend_rect(1042, 10, 1188, 38, 0xFF060E1A, 210u);
 			_draw_rect_outline(1042, 10, 1188, 38, 1, accent, 220u);

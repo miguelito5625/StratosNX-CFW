@@ -246,7 +246,7 @@ void ipl_main(void)
 
 	/* Render first frame off-screen, switch window A to VIC, and fade backlight in smoothly. */
 	ui_show_initial(&emummc, batt_pct, charging);
-	display_backlight_brightness(100, 1000);
+	display_backlight_brightness(100, 200);
 
 	/* Initialize USB-C PD Alt-Mode driver for Switch Dock HDMI output (no-op on Switch Lite). */
 	bool dock_pd_ok      = dock_pd_init();

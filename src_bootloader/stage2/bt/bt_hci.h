@@ -147,6 +147,15 @@ typedef struct _bt_hci_t
 	bool                      last_role_is_master;
 	uint8_t                   last_role_addr[6];
 
+	/* Non-blocking BR/EDR startup sequence state */
+	uint8_t                   start_step;
+	bool                      start_in_flight;
+	uint16_t                  start_cmd_op;
+	uint32_t                  start_seq_before;
+	uint32_t                  start_cmd_ts_ms;
+	uint16_t                  start_ok_mask;
+	uint8_t                   start_scan_st;
+
 	/* Diagnostics & sync command tracking */
 	uint16_t                  last_cc_op;
 	uint8_t                   last_cc_status;
@@ -158,6 +167,19 @@ typedef struct _bt_hci_t
 	uint32_t                  auth_fail_count;
 	uint32_t                  repair_blocked_count;
 } bt_hci_t;
+
+typedef enum _bt_hci_start_res_t
+{
+	BT_HCI_START_BUSY = 0, /* Non-blocking BR/EDR HCI setup still in progress */
+	BT_HCI_START_OK,       /* Page Scan enabled and HCI stack ready */
+	BT_HCI_START_FAIL,     /* Write_Scan_Enable failed */
+} bt_hci_start_res_t;
+
+/* Non-blocking BR/EDR host setup (zero msleep; runs cooperatively inside UI loop). */
+bool               bt_hci_start_begin(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,
+                                      bt_db_t *db, const bt_hci_callbacks_t *cb, void *cb_user,
+                                      bool enable_active_paging);
+bt_hci_start_res_t bt_hci_start_step(bt_hci_t *hci);
 
 /* Configure BR/EDR host parameters & enable Page Scan (must be called after bt_bcm4356_init). */
 bool bt_hci_start(bt_hci_t *hci, const bt_transport_ops_t *ops, void *ops_ctx,

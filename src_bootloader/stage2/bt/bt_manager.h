@@ -29,6 +29,7 @@
 typedef enum _bt_mgr_state_t
 {
 	BT_MGR_DISABLED = 0,
+	BT_MGR_INITIALIZING,  /* Non-blocking BCM4356 PatchRAM + HCI bring-up in background */
 	BT_MGR_NO_DB,         /* bluetooth_devices.db missing or 0 paired devices */
 	BT_MGR_NO_HOST_ADDR,  /* Console BD_ADDR unavailable (run StratosBTPrep.nro) */
 	BT_MGR_HW_FAILED,     /* BCM4356 did not respond on UART_D */
@@ -39,10 +40,13 @@ typedef enum _bt_mgr_state_t
 typedef struct _bt_manager_t
 {
 	bt_mgr_state_t            state;
+	uint8_t                   init_phase;
+	bool                      enable_active_paging;
 	const bt_transport_ops_t *ops;
 	void                     *ops_ctx;
 	bt_db_t                   db;
 	bt_bcm_info_t             bcm;
+	bt_bcm4356_async_t        bcm_async;
 	bt_hci_t                  hci;
 	bt_l2cap_t                l2cap;
 	bt_nx_hid_t               hid;
@@ -51,8 +55,23 @@ typedef struct _bt_manager_t
 } bt_manager_t;
 
 /*
- * Initialize manager from already-loaded memory buffers (portable: used by both
- * Stage 2 SD loader and automated PC HCI simulation suite).
+ * Start non-blocking initialization from memory buffers (returns immediately in
+ * BT_MGR_INITIALIZING; advance cooperatively via bt_manager_poll()).
+ * Note: `hcd_buf` (if non-NULL) must remain valid until bt_manager_is_initializing()
+ * becomes false or bt_manager_shutdown() is called.
+ */
+bool bt_manager_begin_from_buffers(bt_manager_t *mgr,
+                                   const bt_transport_ops_t *ops, void *ops_ctx,
+                                   const uint8_t *db_buf, size_t db_len,
+                                   const uint8_t *host_info_buf, size_t host_info_len,
+                                   const uint8_t *fallback_bd_addr,
+                                   const uint8_t *hcd_buf, size_t hcd_len,
+                                   uint32_t target_baud,
+                                   bool enable_active_paging);
+
+/*
+ * Initialize manager synchronously from already-loaded memory buffers (portable: used by
+ * automated PC HCI simulation suite).
  */
 bool bt_manager_init_from_buffers(bt_manager_t *mgr,
                                   const bt_transport_ops_t *ops, void *ops_ctx,
@@ -63,23 +82,26 @@ bool bt_manager_init_from_buffers(bt_manager_t *mgr,
                                   uint32_t target_baud,
                                   bool enable_active_paging);
 
-/* Non-blocking poll (call every 16ms frame in UI loop). Returns current BT_NAV_* mask. */
+/* Non-blocking poll (advances async init if INITIALIZING, else polls HCI/L2CAP/HID). */
 uint32_t bt_manager_poll(bt_manager_t *mgr);
 
-/* Cleanly sleep controllers, disconnect ACLs, and cold-reset BCM4356 for HOS handoff. */
+/* Cleanly abort in-progress init or sleep/disconnect controllers and cold-reset BCM4356. */
 void bt_manager_shutdown(bt_manager_t *mgr);
 
 /* Query state & HUD status badge text. */
 bt_mgr_state_t bt_manager_get_state(const bt_manager_t *mgr);
+bool           bt_manager_is_initializing(const bt_manager_t *mgr);
 bool           bt_manager_consume_status_changed(bt_manager_t *mgr);
 void           bt_manager_get_hud_label(const bt_manager_t *mgr, char *out, size_t out_sz);
 
 /* Stage 2 convenience global API (loads files from microSD & drives Tegra UART_D). */
 #ifndef STRATOS_HOST_TEST
+bool           stratos_bt_init_async(bool sd_ok);
 bool           stratos_bt_init(bool sd_ok);
 uint32_t       stratos_bt_poll(void);
 void           stratos_bt_shutdown(void);
 bt_mgr_state_t stratos_bt_get_state(void);
+bool           stratos_bt_is_initializing(void);
 bool           stratos_bt_consume_status_changed(void);
 void           stratos_bt_get_hud_label(char *out, size_t out_sz);
 #endif

@@ -189,7 +189,10 @@ typedef struct __attribute__((packed)) _vd_object_t
 
 typedef enum _bm92t_state_t
 {
-	ST_INIT = 0,
+	ST_BOOT_WAIT_VCONN = 0,
+	ST_BOOT_WAIT_RESET,
+	ST_BOOT_WAIT_SETTLE,
+	ST_INIT,
 	ST_NEW_PDO,
 	ST_PS_RDY_SENT,
 	ST_DR_SWAP_SENT,
@@ -260,6 +263,9 @@ static struct
 
 #if DOCK_DEBUG_LOG_ENABLE
 static const char * const s_state_names[] = {
+	"ST_BOOT_WAIT_VCONN",
+	"ST_BOOT_WAIT_RESET",
+	"ST_BOOT_WAIT_SETTLE",
 	"ST_INIT",
 	"ST_NEW_PDO",
 	"ST_PS_RDY_SENT",
@@ -802,6 +808,26 @@ static bool _bm92t_handle_dp_config_and_hpd(void)
 	return true;
 }
 
+static void _bm92t_finish_boot_cfg(void)
+{
+	/* Enable OCP, re-enable SPDSRC12, keep DP alerts muted to avoid polling noise. */
+	_bm92t_enable_ocp();
+	_bm92t_set_source_mode(SPDSRC12_ON);
+	_bm92t_set_dp_alerts(false);
+
+	/* Read initial plug presence. */
+	u16 s1 = 0, s2 = 0, dp_st = 0;
+	if (!_bm92t_read_u16(REG_STATUS1, &s1))
+		s_pd.plugged = _is_plugged(s1);
+	(void)_bm92t_read_u16(REG_STATUS2, &s2);
+	(void)_bm92t_read_u16(REG_DP_STATUS, &dp_st);
+	dock_log_printf("PD: init OK s1=0x%04X s2=0x%04X dp_st=0x%04X plugged=%u",
+	                s1, s2, dp_st, s_pd.plugged ? 1u : 0u);
+
+	s_pd.init_ts_ms = get_tmr_ms();
+	_bm92t_set_state(ST_BOOT_WAIT_SETTLE);
+}
+
 bool dock_pd_init(void)
 {
 	memset(&s_pd, 0, sizeof(s_pd));
@@ -844,35 +870,15 @@ bool dock_pd_init(void)
 	/* Disable source mode briefly during boot configuration. */
 	_bm92t_set_source_mode(SPDSRC12_OFF);
 
-	/* Enable 5V boost supply (v_vdd5v3) + VCONN GPIO (needed for active cables/docks). */
+	/* Enable 5V boost supply (v_vdd5v3) + VCONN GPIO; settle waits run non-blockingly in dock_pd_poll(). */
 	regulator_5v_enable(REGULATOR_5V_DOCK_VCONN);
 	s_pd.vconn_5v_on = true;
 	gpio_write(GPIO_PORT_K, GPIO_PIN_5, GPIO_HIGH);
-	msleep(40);
 
-	/* Reset BM92T36 cleanly if left in DFP/DP/error state from a previous OS/reboot. */
-	_bm92t_system_reset_auto(false);
-
-	/* Enable OCP, re-enable SPDSRC12, keep DP alerts muted to avoid polling noise. */
-	_bm92t_enable_ocp();
-	_bm92t_set_source_mode(SPDSRC12_ON);
-	_bm92t_set_dp_alerts(false);
-
-	s_pd.inited = true;
+	s_pd.inited     = true;
 	s_pd.first_init = true;
 	s_pd.init_ts_ms = get_tmr_ms();
-	_bm92t_set_state(ST_INIT);
-
-	/* Read initial plug presence. */
-	u16 s1 = 0, s2 = 0, dp_st = 0;
-	if (!_bm92t_read_u16(REG_STATUS1, &s1))
-		s_pd.plugged = _is_plugged(s1);
-	(void)_bm92t_read_u16(REG_STATUS2, &s2);
-	(void)_bm92t_read_u16(REG_DP_STATUS, &dp_st);
-	dock_log_printf("PD: init OK s1=0x%04X s2=0x%04X dp_st=0x%04X plugged=%u",
-	                s1, s2, dp_st, s_pd.plugged ? 1u : 0u);
-
-	msleep(60);
+	_bm92t_set_state(ST_BOOT_WAIT_VCONN);
 	return true;
 }
 
@@ -880,6 +886,50 @@ void dock_pd_poll(void)
 {
 	if (!s_pd.inited)
 		return;
+
+	/* Non-blocking post-init settle sequence (replaces 100-200 ms boot msleep stalls) */
+	if (s_pd.state == ST_BOOT_WAIT_VCONN)
+	{
+		if ((s32)(get_tmr_ms() - s_pd.state_ts_ms) < 40)
+			return;
+
+		u16 s1 = 0, dp_st = 0;
+		if (!_bm92t_read_u16(REG_STATUS1, &s1) &&
+		    !_bm92t_read_u16(REG_DP_STATUS, &dp_st))
+		{
+			dock_log_printf("PD: pre-reset s1=0x%04X dp_st=0x%04X plugged=%u dfp=%u cmd_ok=%u",
+			                s1, dp_st, _is_plugged(s1) ? 1u : 0u,
+			                _is_dfp(s1) ? 1u : 0u, _is_lastcmd_ok(s1) ? 1u : 0u);
+			if (_is_plugged(s1) &&
+			    (_is_dfp(s1) || (dp_st & DP_STATUS_DP_EN) || !_is_lastcmd_ok(s1)))
+			{
+				dock_log_printf("PD: triggering auto SYS_RESET (async)");
+				_bm92t_send_cmd(CMD_SYS_RESET);
+				_bm92t_set_state(ST_BOOT_WAIT_RESET);
+				return;
+			}
+		}
+
+		_bm92t_finish_boot_cfg();
+		return;
+	}
+	else if (s_pd.state == ST_BOOT_WAIT_RESET)
+	{
+		if ((s32)(get_tmr_ms() - s_pd.state_ts_ms) < 100)
+			return;
+		u16 alert = 0;
+		_bm92t_read_u16(REG_ALERT_STATUS, &alert);
+		dock_log_printf("PD: post auto SYS_RESET alert=0x%04X", alert);
+		_bm92t_finish_boot_cfg();
+		return;
+	}
+	else if (s_pd.state == ST_BOOT_WAIT_SETTLE)
+	{
+		if ((s32)(get_tmr_ms() - s_pd.state_ts_ms) < 60)
+			return;
+		s_pd.init_ts_ms = get_tmr_ms();
+		_bm92t_set_state(ST_INIT);
+	}
 
 	u16 alert = 0, s1 = 0, s2 = 0, dp_st = 0;
 	if (_bm92t_read_u16(REG_ALERT_STATUS, &alert) ||

@@ -13,6 +13,13 @@
 
 #include "bt_types.h"
 
+typedef enum _bt_power_step_t
+{
+	BT_POWER_STEP_BUSY = 0, /* Non-blocking power-on still in progress */
+	BT_POWER_STEP_DONE,     /* Hardware powered on, UART_D + IRQ ready */
+	BT_POWER_STEP_FAILED,   /* Unrecoverable hardware error */
+} bt_power_step_t;
+
 typedef struct _bt_transport_ops_t
 {
 	/* Power on BCM4356 (32kHz clk, BT_RST high, AP_WAKE_BT high, UART_D @ 115200 + IRQ). */
@@ -42,6 +49,15 @@ typedef struct _bt_transport_ops_t
 
 	/* Optional diagnostic log callback. */
 	void     (*log)(void *ctx, const char *msg);
+
+	/* Optional non-blocking power-on step (if NULL, async bring-up calls power_on()). */
+	bt_power_step_t (*power_on_step)(void *ctx);
+
+	/* Optional non-blocking partial TX into HW FIFO (returns 0..len bytes queued). */
+	size_t   (*send_nb)(void *ctx, const uint8_t *data, size_t len);
+
+	/* Optional check returning true when TX FIFO + shift register are completely empty. */
+	bool     (*tx_idle)(void *ctx);
 } bt_transport_ops_t;
 
 #endif /* _STRATOS_BT_TRANSPORT_H_ */

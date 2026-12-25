@@ -174,12 +174,14 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 		}
 	}
 
-	int  pressed      = -1;
-	bool touch_active = false;
-	u8   prev_btn     = btn_read();
-	bool pwr_holding  = false;
-	u32  pwr_t0       = 0;
-	u32  last_batt_ms = get_tmr_ms();
+	int  pressed       = -1;
+	bool touch_active  = false;
+	u8   prev_btn      = btn_read();
+	bool pwr_holding   = false;
+	u32  pwr_t0        = 0;
+	u32  last_batt_ms  = get_tmr_ms();
+	u32  last_input_ms = get_tmr_ms();
+	bool first_tick    = true;
 	touch_event_t tev;
 	memset(&tev, 0, sizeof(tev));
 #ifdef STRATOS_STAGE2
@@ -191,40 +193,49 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 
 	while (true)
 	{
-		u32  now   = get_tmr_ms();
-		bool dirty = false;
+		u32  now           = get_tmr_ms();
+		bool dirty         = false;
+		bool do_input_tick = first_tick || ((now - last_input_ms) >= 16u);
+		if (do_input_tick)
+		{
+			last_input_ms = now;
+			first_tick    = false;
+		}
 
 #ifdef STRATOS_STAGE2
 		{
 			uint32_t bt_mask = stratos_bt_poll();
-			boot_input_events_t btev;
-			boot_input_update(&bt_in, bt_mask, now, &btev);
 			if (stratos_bt_consume_status_changed())
 				dirty = true;
-			if (btev.nav_pulse && count > 0)
+			if (!stratos_bt_is_initializing())
 			{
-				int nf = boot_nav_move_modal(focused, enabled, count, btev.nav_pulse);
-				if (nf != focused)
+				boot_input_events_t btev;
+				boot_input_update(&bt_in, bt_mask, now, &btev);
+				if (btev.nav_pulse && count > 0)
 				{
-					focused = nf;
-					dirty = true;
+					int nf = boot_nav_move_modal(focused, enabled, count, btev.nav_pulse);
+					if (nf != focused)
+					{
+						focused = nf;
+						dirty = true;
+					}
 				}
-			}
-			if (btev.confirm_pressed && focused >= 0 && enabled[focused])
-				return focused;
-			if (btev.back_pressed && count > 0)
-			{
-				/* Last enabled control in every wizard screen is Cancel / Back / OK */
-				for (int i = count - 1; i >= 0; i--)
+				if (btev.confirm_pressed && focused >= 0 && enabled[focused])
+					return focused;
+				if (btev.back_pressed && count > 0)
 				{
-					if (enabled[i])
-						return i;
+					/* Last enabled control in every wizard screen is Cancel / Back / OK */
+					for (int i = count - 1; i >= 0; i--)
+					{
+						if (enabled[i])
+							return i;
+					}
 				}
 			}
 		}
 #endif
 
-		if (touch_ok && touch_poll(&tev) == 0)
+		if (do_input_tick && touch_ok && touch_poll(&tev) == 0)
 		{
 			if (tev.touch)
 			{
@@ -265,48 +276,51 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 			}
 		}
 
-		u8 cur_btn = btn_read();
-		u8 pe = cur_btn & ~prev_btn;
-		u8 re = ~cur_btn & prev_btn;
-		prev_btn = cur_btn;
-
-		if ((pe & BTN_VOL_UP) && count > 0)
+		if (do_input_tick)
 		{
-			for (int step = 1; step <= count; step++)
+			u8 cur_btn = btn_read();
+			u8 pe = cur_btn & ~prev_btn;
+			u8 re = ~cur_btn & prev_btn;
+			prev_btn = cur_btn;
+
+			if ((pe & BTN_VOL_UP) && count > 0)
 			{
-				int cand = (focused < 0) ? (count - step) : ((focused + count - step) % count);
-				if (enabled[cand])
+				for (int step = 1; step <= count; step++)
 				{
-					focused = cand;
-					dirty = true;
-					break;
+					int cand = (focused < 0) ? (count - step) : ((focused + count - step) % count);
+					if (enabled[cand])
+					{
+						focused = cand;
+						dirty = true;
+						break;
+					}
 				}
 			}
-		}
-		else if ((pe & BTN_VOL_DOWN) && count > 0)
-		{
-			for (int step = 1; step <= count; step++)
+			else if ((pe & BTN_VOL_DOWN) && count > 0)
 			{
-				int cand = (focused < 0) ? (step - 1) : ((focused + step) % count);
-				if (enabled[cand])
+				for (int step = 1; step <= count; step++)
 				{
-					focused = cand;
-					dirty = true;
-					break;
+					int cand = (focused < 0) ? (step - 1) : ((focused + step) % count);
+					if (enabled[cand])
+					{
+						focused = cand;
+						dirty = true;
+						break;
+					}
 				}
 			}
-		}
 
-		if (pe & BTN_POWER)
-		{
-			pwr_holding = true;
-			pwr_t0 = now;
-		}
-		if (re & BTN_POWER)
-		{
-			if (pwr_holding && (now - pwr_t0 < 1500u) && focused >= 0 && enabled[focused])
-				return focused;
-			pwr_holding = false;
+			if (pe & BTN_POWER)
+			{
+				pwr_holding = true;
+				pwr_t0 = now;
+			}
+			if (re & BTN_POWER)
+			{
+				if (pwr_holding && (now - pwr_t0 < 1500u) && focused >= 0 && enabled[focused])
+					return focused;
+				pwr_holding = false;
+			}
 		}
 
 		if (now - last_batt_ms >= 3000u)
@@ -326,7 +340,14 @@ static int _run_modal_loop(const ui_rect_t *rects, const bool *enabled, int coun
 		if (dirty)
 			render_fn(focused, pressed, *batt_pct, *charging, ctx);
 
+#ifdef STRATOS_STAGE2
+		if (stratos_bt_is_initializing())
+			usleep(200);
+		else
+			msleep(16);
+#else
 		msleep(16);
+#endif
 	}
 }
 
