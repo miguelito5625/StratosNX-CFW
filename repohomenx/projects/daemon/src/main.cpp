@@ -914,12 +914,66 @@ static void stopControlCacheWorker();
 static Result startEventManager();
 static void stopEventManager();
 
-static constexpr std::uint64_t kHomeForwarderGracefulExitNs = 2'500'000'000ULL;
+static constexpr std::uint64_t kHomeStratosAppGracefulExitNs = 2'500'000'000ULL;
+static constexpr std::uint64_t kXciLoaderV2ForwarderTitleId = 0x055843494C440000ULL;
+static constexpr const char* kStratosCloseOnHomeMarkerPath =
+    "sdmc:/config/SwitchU/stratos_close_on_home.pid";
+static constexpr const char* kKeepStratosAppsOnHomeFlag =
+    "sdmc:/config/SwitchU/keep_stratos_apps_on_home";
 
-static bool isInstalledHomebrewForwarder(std::uint64_t titleId) {
-    return titleId != 0 && ((titleId >> 56) == 0x05ULL);
+static void clearStratosHomeMarker() {
+    std::remove(kStratosCloseOnHomeMarkerPath);
 }
 
+static bool shouldCloseStratosAppOnHome(std::uint64_t runningTid,
+                                        char* outAppName,
+                                        std::size_t outAppNameSize) {
+    if (outAppName && outAppNameSize > 0)
+        outAppName[0] = '\0';
+    if (runningTid == 0)
+        return false;
+
+    // Fast path: dedicated XCI Loader NX V2 Home Screen forwarder (0 SD I/O).
+    if (runningTid == kXciLoaderV2ForwarderTitleId) {
+        if (outAppName && outAppNameSize > 0)
+            std::snprintf(outAppName, outAppNameSize, "%s", "XCI_Loader_NX_V2_Forwarder");
+        return true;
+    }
+
+    // Runtime marker written by our 3 StratosNX apps (XCI Loader NX V2, XCI Loader NX V1,
+    // and NX XCI Converter) while running in Application mode (Sphaira/HBMenu forwarder,
+    // borrowed game, or hold-R title override). Removed on clean exit and on every daemon
+    // app launch/exit so all other forwarders and commercial games minimize normally.
+    std::FILE* f = std::fopen(kStratosCloseOnHomeMarkerPath, "r");
+    if (!f)
+        return false;
+
+    std::uint64_t markerTid = 0;
+    char appName[64] = {};
+    char line[128] = {};
+    while (std::fgets(line, sizeof(line), f)) {
+        std::size_t len = std::strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n'))
+            line[--len] = '\0';
+        if (std::strncmp(line, "tid=", 4) == 0) {
+            markerTid = std::strtoull(line + 4, nullptr, 16);
+        } else if (std::strncmp(line, "app=", 4) == 0) {
+            std::snprintf(appName, sizeof(appName), "%s", line + 4);
+        }
+    }
+    std::fclose(f);
+
+    if (markerTid == 0 || markerTid != runningTid)
+        return false;
+
+    if (outAppName && outAppNameSize > 0) {
+        std::snprintf(outAppName, outAppNameSize, "%s",
+                      appName[0] ? appName : "StratosApp");
+    }
+    return true;
+}
+
+static void releaseHomebrewHost();
 static bool closeHomebrewApp(const char* why);
 
 static Result launchPendingHomeMenu() {
@@ -937,27 +991,28 @@ static Result launchPendingHomeMenu() {
     if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
         closeHomebrewApp("home");
 
-    // Installed NRO forwarders (05... TIDs, e.g. XCI Loader NX V2, Tinfoil/Sphaira/NXXCIConverter)
-    // hold open sdmc: (exFAT) / @Usb0:/ sessions as Application processes. Leaving a 05... process
-    // suspended in background while PhotoViewer (010000000000100D) initializes fsp-srv can freeze
-    // Horizon OS's real fs service (0100000000000000) system-wide on exFAT/HOS 23.x. Close them
-    // cleanly via bounded RequestExit before launching PhotoViewer (commercial 01... games stay
-    // suspended as usual; opt-out via sdmc:/config/SwitchU/keep_forwarder_on_home).
+    // Selective clean close on HOME for our 3 StratosNX apps ONLY (XCI Loader NX V2,
+    // XCI Loader NX V1, and NX XCI Converter). All other installed 05... forwarders,
+    // borrowed homebrew, and commercial 01... games stay minimized normally.
+    // Sleep/Wake (WakeUp) keeps our apps open as well.
     if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
         const std::uint64_t runningTid = daemon::app::suspendedTitleId();
-        if (isInstalledHomebrewForwarder(runningTid)) {
-            std::error_code fwdEc;
-            const bool keepForwarder =
-                std::filesystem::exists("sdmc:/config/SwitchU/keep_forwarder_on_home", fwdEc);
-            if (!keepForwarder) {
+        char stratosApp[64] = {};
+        if (shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp))) {
+            std::error_code optOutEc;
+            const bool keepStratos =
+                std::filesystem::exists(kKeepStratosAppsOnHomeFlag, optOutEc);
+            if (!keepStratos) {
                 switchu::FileLog::log(
-                    "[home] closing 05-forwarder 0x%016lX cleanly before PhotoViewer",
-                    runningTid);
+                    "[home] closing Stratos app '%s' (tid=0x%016lX) cleanly before PhotoViewer",
+                    stratosApp, runningTid);
                 const Result stopRc =
-                    daemon::app::terminateWithin(kHomeForwarderGracefulExitNs, "home-forwarder");
+                    daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "home-stratos-app");
+                releaseHomebrewHost();
+                clearStratosHomeMarker();
                 switchu::FileLog::log(
-                    "[home] 05-forwarder 0x%016lX closed rc=0x%X",
-                    runningTid, stopRc);
+                    "[home] Stratos app '%s' (tid=0x%016lX) closed rc=0x%X",
+                    stratosApp, runningTid, stopRc);
             }
         }
     }
@@ -1569,9 +1624,10 @@ static void releaseHomebrewHost() {
 static bool closeHomebrewApp(const char* why) {
     if (g_homebrewHostTitleId == 0 || !daemon::app::isRunning())
         return false;
-    const Result rc = daemon::app::terminateWithin(kHomeForwarderGracefulExitNs, why);
+    const Result rc = daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, why);
     switchu::FileLog::log("[homebrew] closed on %s rc=0x%X", why, rc);
     releaseHomebrewHost();
+    clearStratosHomeMarker();
     return true;
 }
 
@@ -1824,6 +1880,7 @@ static bool handleMenuCommand() {
             && !daemon::app::isRunning()) {
             AccountUid uid{};
             std::memcpy(&uid, args.user_uid, sizeof(uid));
+            clearStratosHomeMarker();
             result = daemon::app::launch(args.title_id, uid, false);
             if (R_SUCCEEDED(result)) {
                 g_launchForegroundPending = true;
@@ -1861,7 +1918,10 @@ static bool handleMenuCommand() {
         {
         const uint64_t terminatingTitleId = daemon::app::suspendedTitleId();
         result = daemon::app::terminate();
-        if (R_SUCCEEDED(result)) releaseHomebrewHost();
+        if (R_SUCCEEDED(result)) {
+            releaseHomebrewHost();
+            clearStratosHomeMarker();
+        }
         recordOperationResult(requestId, msg, result, terminatingTitleId);
         if (R_SUCCEEDED(result)) {
             pushNotification(smi::MenuMessage::ApplicationExited);
@@ -2096,6 +2156,7 @@ static bool handleAction(daemon::SystemAction& action) {
                 if (R_SUCCEEDED(rc)) {
                     g_homebrewHostTitleId = host;
                     g_homebrewLaunchedAt = armGetSystemTick();
+                    clearStratosHomeMarker();
                     rc = daemon::app::launch(host, action.uid);
                 }
                 if (R_SUCCEEDED(rc)) {
@@ -2116,6 +2177,7 @@ static bool handleAction(daemon::SystemAction& action) {
         }
 
         case daemon::SystemActionType::LaunchApplication: {
+            clearStratosHomeMarker();
             Result rc = daemon::app::launch(action.titleId, action.uid);
             recordOperationResult(action.requestId, smi::SystemMessage::LaunchApplication,
                                   rc, action.titleId);
@@ -2469,6 +2531,7 @@ static void mainLoop() {
         const bool homebrewDiedEarly = g_homebrewHostTitleId != 0 &&
             armTicksToNs(armGetSystemTick() - g_homebrewLaunchedAt) < 2'500'000'000ULL;
         releaseHomebrewHost();
+        clearStratosHomeMarker();
         const bool wakeLockPending = g_pendingHomeMenuLaunch && g_pendingHomeMenuMode == smi::MenuStartMode::WakeUp;
         if (g_pendingHomeMenuLaunch && !wakeLockPending) {
             switchu::FileLog::log("[main] clearing pending HOME foreground handoff: app exited");
@@ -2923,6 +2986,7 @@ int main(int argc, char* argv[]) {
 
     appletLoadAndApplyIdlePolicySettings();
     clearAutoAppletFlag();
+    clearStratosHomeMarker();
 
     rebuildAppCatalog("boot");
 

@@ -11,6 +11,7 @@
 #include <switch.h>
 
 #include "../common/vgc_debug.h"
+#include "../common/vgc_home_marker.h"
 #include "vgc_v2_data.h"
 #include "vgc_v2_audio.h"
 #include "vgc_v2_render.h"
@@ -487,6 +488,7 @@ int main(int argc, char *argv[]) {
 
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[XCI-APP-V2] StratosNX XCI Loader NX iniciado (set_rc=0x%X).", set_rc);
+    vgcHomeMarkerAcquire("XCI_Loader_NX_V2");
 
     /* Inicializar motor ligero de efectos de sonido (no bloqueante, fallo silencioso) */
     vgcV2AudioInit();
@@ -1705,5 +1707,6 @@ int main(int argc, char *argv[]) {
     if (R_SUCCEEDED(set_rc)) {
         setExit();
     }
+    vgcHomeMarkerRelease();
     return 0;
 }

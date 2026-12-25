@@ -8,6 +8,7 @@
 
 #include "../common/vgc_core.h"
 #include "../common/vgc_debug.h"
+#include "../common/vgc_home_marker.h"
 #include "../common/vgc_usb_state.h"
 #include "nanojpeg.h"
 #include "gui_render.h"
@@ -1660,6 +1661,7 @@ int main(int argc, char* argv[]) {
 
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[XCI-APP] StratosNX XCI Loader v3.1 (Galeria microSD + USB NTFS/exFAT Hot-Plug) iniciado (set_rc=0x%X).", set_rc);
+    vgcHomeMarkerAcquire("XCI_Loader_NX_V1");
 
     setStatusBanner("Escaneando microSD y USB (NTFS/exFAT) y cargando caratulas XCI...", false);
     renderGUI();
@@ -1934,5 +1936,6 @@ int main(int argc, char* argv[]) {
     if (R_SUCCEEDED(set_rc)) {
         setExit();
     }
+    vgcHomeMarkerRelease();
     return 0;
 }

@@ -10,9 +10,43 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <switch.h>
 
-#define CANCEL_HOLD_MS  1500ULL
+#define CANCEL_HOLD_MS            1500ULL
+#define STRATOS_HOME_MARKER_PATH  "sdmc:/config/SwitchU/stratos_close_on_home.pid"
+
+static bool g_home_marker_owned = false;
+
+static void nxconv_home_marker_acquire(void) {
+    AppletType at = appletGetAppletType();
+    if (at != AppletType_Application && at != AppletType_SystemApplication) {
+        return;
+    }
+
+    u64 tid = 0;
+    if (R_FAILED(svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) || tid == 0) {
+        return;
+    }
+
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/SwitchU", 0777);
+
+    FILE *f = fopen(STRATOS_HOME_MARKER_PATH, "wb");
+    if (f) {
+        fprintf(f, "tid=%016llX\napp=NXXCIConverter\n", (unsigned long long)tid);
+        fclose(f);
+        g_home_marker_owned = true;
+    }
+}
+
+static void nxconv_home_marker_release(void) {
+    if (!g_home_marker_owned) {
+        return;
+    }
+    remove(STRATOS_HOME_MARKER_PATH);
+    g_home_marker_owned = false;
+}
 
 /* ---- Background Title Scanner ---- */
 typedef struct {
@@ -388,6 +422,7 @@ int main(int argc, char **argv) {
 
     bool titles_ok = titles_init();
     storage_init();
+    nxconv_home_marker_acquire();
 
     /* Automatically clean any orphaned temp files left behind by an abrupt crash/shutdown */
     u64 startup_freed = 0;
@@ -414,6 +449,7 @@ int main(int argc, char **argv) {
         LOG_ERROR("[MAIN] Out of memory allocating core application contexts");
         free(ui); free(catalog); free(storage); free(xci_job); free(batch_job);
         free(scanner); free(uninst); free(analyzer); free(browser); free(analysis);
+        nxconv_home_marker_release();
         storage_exit();
         if (titles_ok) titles_exit();
         plExit();
@@ -435,6 +471,7 @@ int main(int argc, char **argv) {
         file_browser_free(browser);
         free(ui); free(catalog); free(storage); free(xci_job); free(batch_job);
         free(scanner); free(uninst); free(analyzer); free(browser); free(analysis);
+        nxconv_home_marker_release();
         storage_exit();
         if (titles_ok) titles_exit();
         plExit();
@@ -1108,6 +1145,7 @@ int main(int argc, char **argv) {
     remove("sdmc:/atmosphere/vgc_cache/_nxconv_probe.nca");
 
     ui_exit(ui);
+    nxconv_home_marker_release();
     storage_exit();
     if (titles_ok) titles_exit();
     plExit();
