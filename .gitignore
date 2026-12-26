@@ -26,6 +26,7 @@ src_switchsweep/build/*
 src_bootloader/build_s2/
 src_bootloader/build_test/
 src_bt_prep/build/
+src_xci_overlay/build/
 *.hcd
 
 # Artefactos de compilacion de repoatmosphere (el codigo fuente si se versiona)
