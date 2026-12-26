@@ -12,7 +12,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE   := XCI Loader
 APP_AUTHOR  := StratosNX CFW Team
-APP_VERSION := 1.0.0
+APP_VERSION := 1.1.0
 
 TARGET      := XCI-Loader-Overlay
 BUILD       := build

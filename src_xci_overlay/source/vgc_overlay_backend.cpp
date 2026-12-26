@@ -36,7 +36,7 @@ constexpr std::uint32_t kCommandMagic     = 0x56474343u; // 'VGCC'
 constexpr std::uint32_t kStatusMagic      = 0x56474353u; // 'VGCS'
 constexpr std::uint32_t kCoverCacheMagic  = 0x56474342u; // 'VGCB'
 constexpr std::uint32_t kIndexMagic       = 0x494F4756u; // 'VGOI'
-constexpr std::uint32_t kIndexVersion     = 2u;
+constexpr std::uint32_t kIndexVersion     = 3u;
 
 #pragma pack(push, 1)
 struct VgcMountedState {
@@ -160,6 +160,29 @@ private:
 
 std::mutex ScopedSdmcMount::s_mutex;
 int ScopedSdmcMount::s_refCount = 0;
+
+// libtesla's __appInit() closes sm after bootstrapping core services, so any transient
+// service (pminfo, ncm, ns) acquired later MUST briefly open an sm session.
+class ScopedSmSession {
+public:
+    ScopedSmSession() {
+#ifdef __SWITCH__
+        m_ok = R_SUCCEEDED(smInitialize());
+#else
+        m_ok = true;
+#endif
+    }
+    ~ScopedSmSession() {
+#ifdef __SWITCH__
+        if (m_ok) smExit();
+#endif
+    }
+    ScopedSmSession(const ScopedSmSession&) = delete;
+    ScopedSmSession& operator=(const ScopedSmSession&) = delete;
+    bool ok() const { return m_ok; }
+private:
+    bool m_ok = false;
+};
 
 bool isValidAppTitleId(std::uint64_t tid) {
     return tid >= 0x0100000000010000ULL && tid <= 0x01FFFFFFFFFFF000ULL;
@@ -604,7 +627,8 @@ bool querySysmoduleAlive() {
 bool checkGameCardHasAppTid(std::uint64_t baseTid) {
 #ifdef __SWITCH__
     if (!isValidAppTitleId(baseTid)) return false;
-    if (R_FAILED(ncmInitialize())) return false;
+    ScopedSmSession sm;
+    if (!sm.ok() || R_FAILED(ncmInitialize())) return false;
     bool found = false;
     NcmContentMetaDatabase gcDb{};
     if (R_SUCCEEDED(ncmOpenContentMetaDatabase(&gcDb, NcmStorageId_GameCard))) {
@@ -645,9 +669,12 @@ void queryRunningApp(const MountedInfo& mounted, RuntimeStatus& outStatus) {
     outStatus.app_running = true;
 
     u64 tid = 0;
-    if (R_SUCCEEDED(pminfoInitialize())) {
-        pminfoGetProgramId(&tid, pid);
-        pminfoExit();
+    {
+        ScopedSmSession sm;
+        if (sm.ok() && R_SUCCEEDED(pminfoInitialize())) {
+            pminfoGetProgramId(&tid, pid);
+            pminfoExit();
+        }
     }
 
     const std::uint64_t baseTid = isValidAppTitleId(tid) ? (tid & ~0xFFFULL) : tid;
@@ -669,17 +696,32 @@ void queryRunningApp(const MountedInfo& mounted, RuntimeStatus& outStatus) {
 
 bool waitForHorizonMountComplete(const char* expectedPath, std::uint32_t expectedHandle, std::uint64_t expectedTid) {
 #ifdef __SWITCH__
-    const Result ncmRc = ncmInitialize();
+    Result ncmRc = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    Result nsRc  = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    {
+        ScopedSmSession sm;
+        if (sm.ok()) {
+            ncmRc = ncmInitialize();
+            nsRc  = nsInitialize();
+        }
+    }
+
     FsDeviceOperator devop{};
     const Result devopRc = fsOpenDeviceOperator(&devop);
 
-    auto gcKeys = std::make_unique<NcmApplicationContentMetaKey[]>(16);
+    auto gcKeys   = std::make_unique<NcmApplicationContentMetaKey[]>(32);
+    auto nsStatus = std::make_unique<NsApplicationContentMetaStatus[]>(64);
+    auto nsRecs   = std::make_unique<NsApplicationRecord[]>(256);
+
     std::uint64_t targetTid = isValidAppTitleId(expectedTid) ? (expectedTid & ~0xFFFULL) : 0ULL;
     bool fsDevopOk = R_FAILED(devopRc);
     bool ncmGcOk   = R_FAILED(ncmRc);
+    bool nsGcOk    = R_FAILED(nsRc);
+    int  ncmReadyIter = -1;
+    std::uint32_t waitedMs = 0;
 
-    // Wait up to 12.0 s (300 x 40 ms) so HOS finishes GameCard activation cleanly.
-    for (int i = 0; i < 300; ++i) {
+    // Wait up to 16.0 s (400 x 40 ms) so fs.mitm + ncm + ns complete GameCard activation cleanly.
+    for (int i = 0; i < 400; ++i) {
         if ((i % 10) == 0) {
             VgcMountedState cur{};
             if (!readMountedFile(cur) ||
@@ -707,14 +749,18 @@ bool waitForHorizonMountComplete(const char* expectedPath, std::uint32_t expecte
             if (R_SUCCEEDED(ncmOpenContentMetaDatabase(&gcDb, NcmStorageId_GameCard))) {
                 s32 total = 0, written = 0;
                 if (R_SUCCEEDED(ncmContentMetaDatabaseListApplication(&gcDb, &total, &written,
-                                                                      gcKeys.get(), 16,
+                                                                      gcKeys.get(), 32,
                                                                       NcmContentMetaType_Application)) &&
                     written > 0) {
                     bool matched = false;
                     for (s32 k = 0; k < written; ++k) {
                         std::uint64_t appId = gcKeys[k].application_id & ~0xFFFULL;
                         if (appId == 0) appId = gcKeys[k].key.id & ~0xFFFULL;
-                        if (targetTid == 0 || appId == targetTid) {
+                        if (targetTid == 0) {
+                            if (isValidAppTitleId(appId)) targetTid = appId;
+                            matched = true;
+                            break;
+                        } else if (appId == targetTid) {
                             matched = true;
                             break;
                         }
@@ -727,25 +773,66 @@ bool waitForHorizonMountComplete(const char* expectedPath, std::uint32_t expecte
             } else {
                 ncmGcOk = false;
             }
+            if (ncmGcOk && ncmReadyIter < 0) {
+                ncmReadyIter = i;
+            }
         }
 
-        if (fsDevopOk && ncmGcOk) {
+        if (fsDevopOk && ncmGcOk && R_SUCCEEDED(nsRc)) {
+            if (targetTid == 0) {
+                nsGcOk = true;
+            } else {
+                s32 outCnt = 0;
+                nsGcOk = false;
+                if (R_SUCCEEDED(nsListApplicationContentMetaStatus(targetTid, 0, nsStatus.get(), 64, &outCnt)) &&
+                    outCnt > 0) {
+                    for (s32 s = 0; s < outCnt; ++s) {
+                        if (nsStatus[s].storageID == NcmStorageId_GameCard) {
+                            nsGcOk = true;
+                            break;
+                        }
+                    }
+                }
+                if (!nsGcOk && ncmReadyIter >= 0 && (i - ncmReadyIter) >= 6) {
+                    s32 recCnt = 0;
+                    if (R_SUCCEEDED(nsListApplicationRecord(nsRecs.get(), 256, 0, &recCnt)) && recCnt > 0) {
+                        for (s32 r = 0; r < recCnt; ++r) {
+                            if (nsRecs[r].application_id == targetTid) {
+                                nsGcOk = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!nsGcOk && ncmReadyIter >= 0 && (i - ncmReadyIter) >= 50) {
+                    nsGcOk = true;
+                }
+            }
+        }
+
+        if (fsDevopOk && ncmGcOk && nsGcOk) {
             break;
         }
         svcSleepThread(40000000ULL);
+        waitedMs += 40;
     }
 
     if (R_SUCCEEDED(devopRc)) fsDeviceOperatorClose(&devop);
+    if (R_SUCCEEDED(nsRc))    nsExit();
     if (R_SUCCEEDED(ncmRc))   ncmExit();
 
     if (fsDevopOk && ncmGcOk) {
-        vgcLog("[XCI-OVL][MOUNT-VERIFY] OK h=0x%08X tid=0x%016llX",
+        vgcLog("[XCI-OVL][MOUNT-VERIFY] OK waited=%ums ncm_rc=0x%X ns_rc=0x%X ns_ok=%d h=0x%08X tid=0x%016llX",
+               static_cast<unsigned>(waitedMs), static_cast<unsigned>(ncmRc),
+               static_cast<unsigned>(nsRc), nsGcOk ? 1 : 0,
                static_cast<unsigned>(expectedHandle), static_cast<unsigned long long>(targetTid));
-        svcSleepThread(150000000ULL); // brief settle for HOME icon / ns registration
+        svcSleepThread(120000000ULL); // brief settle for HOME icon update
         return true;
     }
-    vgcLog("[XCI-OVL][MOUNT-VERIFY][WARN] Incompleto fs_devop=%d ncm_gc=%d h=0x%08X tid=0x%016llX",
-           fsDevopOk ? 1 : 0, ncmGcOk ? 1 : 0,
+    vgcLog("[XCI-OVL][MOUNT-VERIFY][WARN] Incompleto waited=%ums fs_devop=%d ncm_gc=%d(rc=0x%X) ns_gc=%d(rc=0x%X) h=0x%08X tid=0x%016llX",
+           static_cast<unsigned>(waitedMs), fsDevopOk ? 1 : 0,
+           ncmGcOk ? 1 : 0, static_cast<unsigned>(ncmRc),
+           nsGcOk ? 1 : 0, static_cast<unsigned>(nsRc),
            static_cast<unsigned>(expectedHandle), static_cast<unsigned long long>(targetTid));
     return false;
 #else
@@ -1122,6 +1209,29 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
         }
         vgcCtx.reset();
 
+        // Disambiguate games sharing identical NACP title (e.g. MK8D v4.0.1 vs MK8D v3.0.3 CTGPDX)
+        for (std::size_t i = 0; i < snap.games.size(); ++i) {
+            bool dup = false;
+            for (std::size_t j = 0; j < snap.games.size(); ++j) {
+                if (i != j && strcasecmp(snap.games[i].title, snap.games[j].title) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) continue;
+            auto& g = snap.games[i];
+            std::string suffix;
+            if (containsAsciiCI(g.path, "ctgpdx") || containsAsciiCI(g.path, "v1245184")) {
+                suffix = g.version[0] ? (std::string(" (CTGPDX ") + g.version + ")") : " (CTGPDX)";
+            } else if (g.version[0]) {
+                suffix = std::string(" (") + g.version + ")";
+            }
+            if (!suffix.empty() && std::strstr(g.title, suffix.c_str()) == nullptr) {
+                std::string combined = std::string(g.title) + suffix;
+                std::snprintf(g.title, sizeof(g.title), "%s", combined.c_str());
+            }
+        }
+
         std::sort(snap.games.begin(), snap.games.end(), [](const GameEntry& a, const GameEntry& b) {
             return strcasecmp(a.title, b.title) < 0;
         });
@@ -1187,11 +1297,41 @@ ActionResult Backend::mountGame(const GameEntry& game, const ProgressCallback& p
     if (progress) progress("Validando cabecera XCI...");
 
     auto ctx = std::make_unique<VgcContext>();
-    const VgcResult openRes = vgcOpen(ctx.get(), game.path);
+    VgcResult openRes = vgcOpen(ctx.get(), game.path);
+
+#ifdef __SWITCH__
+    // If a USB drive momentarily reset/re-enumerated (e.g. RTL9210 idle reset), wait up to 4.5s and retry once.
+    if (openRes != VGC_OK && game.is_usb) {
+        vgcLog("[XCI-OVL][WARN] vgcOpen USB fallo (%d) para '%s'; esperando posible reconexion USB...",
+               static_cast<int>(openRes), game.path);
+        if (progress) progress("Esperando reconexi\xC3\xB3""n USB...");
+        for (int waitIter = 0; waitIter < 45; ++waitIter) {
+            svcSleepThread(100000000ULL); // 100 ms
+            std::unique_ptr<VgcUsbStateFile> uSt;
+            if (readUsbStateHeap(uSt) && uSt->has_usable_usb) {
+                svcSleepThread(150000000ULL); // 150 ms settle
+                openRes = vgcOpen(ctx.get(), game.path);
+                if (openRes == VGC_OK) {
+                    vgcLog("[XCI-OVL][OK] Reintento vgcOpen USB exitoso tras %d ms.", (waitIter + 1) * 100);
+                    break;
+                }
+            }
+        }
+    }
+#endif
+
     if (openRes != VGC_OK) {
         vgcLog("[XCI-OVL][ERROR] vgcOpen('%s') fallo (%d)", game.path, static_cast<int>(openRes));
         res.ok = false;
-        res.message = game.is_usb ? "Error al leer XCI en USB" : "Error al abrir archivo XCI";
+        if (game.is_usb) {
+            std::unique_ptr<VgcUsbStateFile> uSt;
+            const bool usbGone = (!readUsbStateHeap(uSt) || !uSt->has_usable_usb);
+            res.message = usbGone
+                ? "USB desconectado: reconecta y pulsa [X]"
+                : "Error al leer XCI en USB";
+        } else {
+            res.message = "Error al abrir archivo XCI";
+        }
         return res;
     }
 

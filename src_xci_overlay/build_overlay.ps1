@@ -72,7 +72,7 @@ Write-Host "[SIZE]"
 & aarch64-none-elf-size "$BuildDir/XCI-Loader-Overlay.elf"
 
 Write-Host "[NACP] $BuildDir/XCI-Loader-Overlay.nacp"
-& nacptool --create "XCI Loader" "StratosNX CFW Team" "1.0.0" "$BuildDir/XCI-Loader-Overlay.nacp"
+& nacptool --create "XCI Loader" "StratosNX CFW Team" "1.1.0" "$BuildDir/XCI-Loader-Overlay.nacp"
 if ($LASTEXITCODE -ne 0) { throw "nacptool failed" }
 
 Write-Host "[OVL] $BuildDir/XCI-Loader-Overlay.ovl"

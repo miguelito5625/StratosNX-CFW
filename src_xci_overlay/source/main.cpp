@@ -46,23 +46,127 @@ std::string fitText(tsl::gfx::Renderer* r, const std::string& text, float fontSi
     return r->limitStringLength(text, false, fontSize, maxWidth);
 }
 
-// Custom frame based on libtesla's HeaderOverlayFrame with StratosNX Spanish footer hints.
+// Compact high-readability list row (52px tall, 18px title + 14px badge) for 576px wide overlay.
+// Fits ~45-48 characters cleanly without truncation, and scrolls smoothly if even longer.
+class CompactListItem : public tsl::elm::ListItem {
+public:
+    CompactListItem(const std::string& text, const std::string& value = "", u16 rowHeight = 52)
+        : tsl::elm::ListItem(text, value), m_rowHeight(rowHeight) {}
+
+    void layout(u16 parentX, u16 parentY, u16 parentWidth, u16 parentHeight) override {
+        (void)parentX;
+        (void)parentY;
+        (void)parentWidth;
+        (void)parentHeight;
+        this->setBoundaries(this->getX(), this->getY(), this->getWidth(), m_rowHeight);
+    }
+
+    void draw(tsl::gfx::Renderer* renderer) override {
+        if (this->m_touched && Element::getInputMode() == tsl::InputMode::Touch) {
+            renderer->drawRect(ELEMENT_BOUNDS(this), a(tsl::style::color::ColorClickAnimation));
+        }
+
+        constexpr float kTitleFont = 18.0F;
+        constexpr float kValueFont = 14.0F;
+
+        if (this->m_maxWidth == 0) {
+            u32 valW = 0;
+            if (!this->m_value.empty()) {
+                auto [vw, vh] = renderer->drawString(this->m_value.c_str(), false, 0, 0, kValueFont,
+                                                     tsl::style::color::ColorTransparent);
+                (void)vh;
+                valW = vw;
+                m_valWidth = vw;
+                this->m_maxWidth = (this->getWidth() > static_cast<s32>(valW + 34))
+                    ? static_cast<u32>(this->getWidth() - static_cast<s32>(valW) - 34)
+                    : 80u;
+            } else {
+                m_valWidth = 0;
+                this->m_maxWidth = (this->getWidth() > 24) ? static_cast<u32>(this->getWidth() - 24) : 80u;
+            }
+
+            auto [tw, th] = renderer->drawString(this->m_text.c_str(), false, 0, 0, kTitleFont,
+                                                 tsl::style::color::ColorTransparent);
+            (void)th;
+            this->m_trunctuated = (tw > this->m_maxWidth);
+
+            if (this->m_trunctuated) {
+                this->m_scrollText = this->m_text + "      ";
+                auto [sw, sh] = renderer->drawString(this->m_scrollText.c_str(), false, 0, 0, kTitleFont,
+                                                     tsl::style::color::ColorTransparent);
+                (void)sh;
+                this->m_scrollText += this->m_text;
+                this->m_textWidth = sw;
+                this->m_ellipsisText = renderer->limitStringLength(this->m_text, false, kTitleFont,
+                                                                   static_cast<s32>(this->m_maxWidth));
+            } else {
+                this->m_textWidth = tw;
+            }
+        }
+
+        renderer->drawRect(this->getX(), this->getY(), this->getWidth(), 1, a(tsl::style::color::ColorFrame));
+        renderer->drawRect(this->getX(), this->getBottomBound() - 1, this->getWidth(), 1, a(tsl::style::color::ColorFrame));
+
+        const s32 textBaselineY = this->getY() + static_cast<s32>(m_rowHeight / 2) + 7;
+        const s32 valBaselineY  = this->getY() + static_cast<s32>(m_rowHeight / 2) + 5;
+
+        if (this->m_trunctuated) {
+            if (this->m_focused) {
+                renderer->enableScissoring(this->getX() + 10, this->getY(),
+                                           static_cast<s32>(this->m_maxWidth) + 4, this->getHeight());
+                renderer->drawString(this->m_scrollText.c_str(), false,
+                                     this->getX() + 12 - this->m_scrollOffset, textBaselineY,
+                                     kTitleFont, a(tsl::style::color::ColorText));
+                renderer->disableScissoring();
+                if (this->m_scrollAnimationCounter >= 45) {
+                    if (this->m_scrollOffset >= this->m_textWidth) {
+                        this->m_scrollOffset = 0;
+                        this->m_scrollAnimationCounter = 0;
+                    } else {
+                        this->m_scrollOffset++;
+                    }
+                } else {
+                    this->m_scrollAnimationCounter++;
+                }
+            } else {
+                renderer->drawString(this->m_ellipsisText.c_str(), false,
+                                     this->getX() + 12, textBaselineY,
+                                     kTitleFont, a(tsl::style::color::ColorText));
+            }
+        } else {
+            renderer->drawString(this->m_text.c_str(), false,
+                                 this->getX() + 12, textBaselineY,
+                                 kTitleFont, a(tsl::style::color::ColorText));
+        }
+
+        if (!this->m_value.empty()) {
+            const s32 valX = this->getRightBound() - static_cast<s32>(m_valWidth) - 10;
+            renderer->drawString(this->m_value.c_str(), false, valX, valBaselineY, kValueFont,
+                                 this->m_faint ? a(tsl::style::color::ColorDescription)
+                                               : a(tsl::style::color::ColorHighlight));
+        }
+    }
+
+private:
+    u16 m_rowHeight = 52;
+    u32 m_valWidth  = 0;
+};
+
+// Wider custom frame (576 x 720) with compact header & single-line Spanish footer hints.
 class XciOverlayFrame : public tsl::elm::HeaderOverlayFrame {
 public:
-    explicit XciOverlayFrame(u16 headerHeight = 160)
+    explicit XciOverlayFrame(u16 headerHeight = 152)
         : tsl::elm::HeaderOverlayFrame(headerHeight) {}
 
     void draw(tsl::gfx::Renderer* renderer) override {
         renderer->fillScreen(a(tsl::style::color::ColorFrameBackground));
         renderer->drawRect(tsl::cfg::FramebufferWidth - 1, 0, 1, tsl::cfg::FramebufferHeight, a(0xF222));
 
-        // Footer separator and crisp Spanish control hints
-        renderer->drawRect(15, tsl::cfg::FramebufferHeight - 73, tsl::cfg::FramebufferWidth - 30, 1,
+        // Footer separator and single-line crisp control hints across 576px width
+        renderer->drawRect(14, tsl::cfg::FramebufferHeight - 54, tsl::cfg::FramebufferWidth - 28, 1,
                            a(tsl::style::color::ColorFrame));
-        renderer->drawString("\uE0E1 Salir    \uE0E0 Montar/Expuls.    \uE0E2 Refresc.",
-                             false, 22, 678, 17, a(tsl::style::color::ColorText));
-        renderer->drawString("\uE0E3 Expulsar    \uE0E4/\uE0E5 Filtro SD/USB",
-                             false, 22, 704, 15, a(tsl::style::color::ColorDescription));
+        renderer->drawString("\uE0E1 Salir   \uE0E0 Montar/Expulsar   \uE0E3 Expulsar   \uE0E2 Refresc.   \uE0E4/\uE0E5 Filtro",
+                             false, 18, 696, 15, a(tsl::style::color::ColorText));
 
         if (this->m_header != nullptr)
             this->m_header->frame(renderer);
@@ -76,10 +180,10 @@ public:
 
         if (this->m_contentElement != nullptr) {
             this->m_contentElement->setBoundaries(
-                parentX + 26,
+                parentX + 20,
                 parentY + this->m_headerHeight,
-                parentWidth - 62,
-                parentHeight - 73 - this->m_headerHeight);
+                parentWidth - 48,
+                parentHeight - 56 - this->m_headerHeight);
             this->m_contentElement->invalidate();
         }
 
@@ -238,7 +342,7 @@ public:
     explicit MainGui(OverlayController* ctrl) : m_ctrl(ctrl) {}
 
     tsl::elm::Element* createUI() override {
-        auto* frame = new XciOverlayFrame(160);
+        auto* frame = new XciOverlayFrame(152);
         m_list = new tsl::elm::List();
 
         auto* header = new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer* r, s32 x, s32 y, s32 w, s32 h) {
@@ -255,6 +359,7 @@ public:
     void onOverlayShown() {
         if (!m_ctrl) return;
         m_feedbackTicks = 0;
+        m_usbPollTicks  = 0;
 
         if (m_ctrl->busy.load(std::memory_order_acquire)) {
             return;
@@ -342,6 +447,27 @@ public:
             }
 
             m_needsRebuild = true;
+        }
+
+        // Live USB hot-plug polling (~every 1.5 s while overlay is visible and idle):
+        // keeps the list fresh if a USB drive disconnects or reconnects while browsing.
+        if (m_ctrl && m_ctrl->hasScanned && !m_ctrl->busy.load(std::memory_order_acquire)) {
+            if (++m_usbPollTicks >= 90u) {
+                m_usbPollTicks = 0;
+                bool prevUsbValid = false;
+                std::uint32_t prevUsbGen = 0;
+                {
+                    std::lock_guard<std::mutex> lk(m_ctrl->mutex);
+                    prevUsbValid = m_ctrl->catalog.status.usb_state_valid;
+                    prevUsbGen   = m_ctrl->catalog.status.usb_generation;
+                }
+                bool curUsbValid = false;
+                std::uint32_t curUsbGen = 0;
+                if (Backend::peekUsbGeneration(curUsbValid, curUsbGen) &&
+                    (curUsbValid != prevUsbValid || (curUsbValid && curUsbGen != prevUsbGen))) {
+                    m_ctrl->startJob(JobKind::Scan, false);
+                }
+            }
         }
 
         if (m_needsRebuild) {
@@ -485,12 +611,12 @@ private:
             scanned = m_ctrl->hasScanned;
         }
 
-        // Quick actions at top
+        // Quick actions at top (compact 48px rows)
         if (snap.mounted.active) {
             const bool blocked = snap.status.running_is_mounted_gc || !snap.status.sysmodule_running;
-            auto* ejectItem = new tsl::elm::ListItem(
+            auto* ejectItem = new CompactListItem(
                 "Expulsar cartucho virtual",
-                blocked ? "Bloqueado" : "[Y]");
+                blocked ? "Bloqueado" : "[Y]", 48);
             ejectItem->setValue(blocked ? "Bloqueado" : "[Y]", blocked);
             ejectItem->setClickListener([this](u64 keys) {
                 if (keys & HidNpadButton_A) {
@@ -502,7 +628,7 @@ private:
             m_list->addItem(ejectItem);
         }
 
-        auto* refreshItem = new tsl::elm::ListItem("Refrescar lista (SD y USB)", "[X]");
+        auto* refreshItem = new CompactListItem("Refrescar lista (SD y USB)", "[X]", 48);
         refreshItem->setValue("[X]", true);
         refreshItem->setClickListener([this](u64 keys) {
             if (keys & HidNpadButton_A) {
@@ -532,7 +658,7 @@ private:
                 rightVal = std::string(tag) + Backend::formatSizeCompact(g.size_bytes);
             }
 
-            auto* item = new tsl::elm::ListItem(g.title, rightVal);
+            auto* item = new CompactListItem(g.title, rightVal, 52);
             item->setValue(rightVal, !isMounted);
 
             GameEntry captured = g;
@@ -616,7 +742,7 @@ private:
         }
 
         // Row 1: Title + Filter badge
-        r->drawString("XCI Loader", false, x + 20, y + 36, 26, a(tsl::style::color::ColorText));
+        r->drawString("XCI Loader", false, x + 20, y + 34, 24, a(tsl::style::color::ColorText));
 
         char filterTag[32];
         std::snprintf(filterTag, sizeof(filterTag), "L/R: %s", filterLabel(m_filter));
@@ -624,14 +750,14 @@ private:
         (void)fh;
         const s32 pillW = static_cast<s32>(fw) + 18;
         const s32 pillX = x + w - pillW - 18;
-        r->drawRect(pillX, y + 16, pillW, 24, a(tsl::Color{0x0, 0x3, 0x4, 0xD}));
-        r->drawString(filterTag, false, pillX + 9, y + 33, 14, a(tsl::style::color::ColorHighlight));
+        r->drawRect(pillX, y + 14, pillW, 24, a(tsl::Color{0x0, 0x3, 0x4, 0xD}));
+        r->drawString(filterTag, false, pillX + 9, y + 31, 14, a(tsl::style::color::ColorHighlight));
 
         // Row 2: Active virtual cartridge card
         const s32 cardX = x + 18;
-        const s32 cardY = y + 48;
+        const s32 cardY = y + 45;
         const s32 cardW = w - 36;
-        const s32 cardH = 44;
+        const s32 cardH = 42;
 
         const tsl::Color cardBg     = mounted.active ? tsl::Color{0x0, 0x2, 0x2, 0xD} : tsl::Color{0x1, 0x1, 0x1, 0xC};
         const tsl::Color cardAccent = mounted.active ? tsl::Color{0x2, 0xE, 0x8, 0xF} : tsl::Color{0x6, 0x6, 0x6, 0xF};
@@ -642,22 +768,22 @@ private:
             const std::string titleText = fitText(
                 r,
                 std::string("\u25CF ") + (mounted.display_name[0] ? mounted.display_name : "Cartucho activo"),
-                16.0F, cardW - 24);
-            r->drawString(titleText.c_str(), false, cardX + 12, cardY + 20, 16, a(tsl::style::color::ColorText));
+                15.0F, cardW - 22);
+            r->drawString(titleText.c_str(), false, cardX + 12, cardY + 19, 15, a(tsl::style::color::ColorText));
 
             char sub[96];
             const char* src = mounted.is_usb ? "USB" : (mounted.is_split ? "microSD (Split .xc0)" : "microSD");
             std::snprintf(sub, sizeof(sub), "Cartucho montado  \xE2\x80\xA2  %s", src);
-            r->drawString(sub, false, cardX + 12, cardY + 38, 13, a(tsl::style::color::ColorHighlight));
+            r->drawString(sub, false, cardX + 12, cardY + 36, 13, a(tsl::style::color::ColorHighlight));
         } else {
-            r->drawString("\u25CB Ranura virtual vac\xC3\xAD""a", false, cardX + 12, cardY + 20, 16,
+            r->drawString("\u25CB Ranura virtual vac\xC3\xAD""a", false, cardX + 12, cardY + 19, 15,
                           a(tsl::style::color::ColorDescription));
-            r->drawString("Pulsa [A] sobre un juego para montarlo", false, cardX + 12, cardY + 38, 13,
+            r->drawString("Pulsa [A] sobre un juego para montarlo directamente", false, cardX + 12, cardY + 36, 13,
                           a(tsl::Color{0x8, 0x8, 0x8, 0xF}));
         }
 
         // Row 3: Contextual status / alert / progress banner
-        const s32 barY = y + 100;
+        const s32 barY = y + 94;
         const s32 barH = 44;
 
         tsl::Color barBg     = {0x1, 0x1, 0x1, 0xB};
@@ -673,7 +799,7 @@ private:
             line1Col  = tsl::style::color::ColorHighlight;
             static const char* kDots[4] = {"", ".", "..", "..."};
             line1 = prog + kDots[(m_frameTick / 15u) & 3u];
-            line2 = "Espera un momento sin retirar la SD/USB";
+            line2 = "Espera un momento sin retirar la microSD ni el USB";
         } else if (!status.sysmodule_running) {
             barBg     = {0x4, 0x0, 0x0, 0xE};
             barAccent = {0xF, 0x3, 0x3, 0xF};
@@ -705,8 +831,8 @@ private:
             barAccent = {0xF, 0xC, 0x2, 0xF};
             line1Col  = {0xF, 0xD, 0x5, 0xF};
             line1     = "App abierta (externa al cartucho)";
-            char s2[80];
-            std::snprintf(s2, sizeof(s2), "Cambio permitido \xE2\x80\xA2 SD: %d \xE2\x80\xA2 USB: %d", sdCount, usbCount);
+            char s2[96];
+            std::snprintf(s2, sizeof(s2), "Cambio permitido  \xE2\x80\xA2  SD: %d  \xE2\x80\xA2  USB: %d", sdCount, usbCount);
             line2 = s2;
         } else if (status.usb_fat32_only) {
             barBg     = {0x3, 0x1, 0x0, 0xD};
@@ -715,7 +841,7 @@ private:
             line1     = "USB FAT32 no compatible";
             line2     = "Formatea el USB en exFAT o NTFS";
         } else {
-            char s1[96];
+            char s1[112];
             if (status.usb_usable && status.usb_fs_label[0]) {
                 std::snprintf(s1, sizeof(s1), "Sysm\xC3\xB3""dulo OK  \xE2\x80\xA2  SD: %d  \xE2\x80\xA2  USB %s: %d",
                               sdCount, status.usb_fs_label, usbCount);
@@ -724,19 +850,19 @@ private:
                               sdCount, usbCount);
             }
             line1 = s1;
-            line2 = "StratosNX VGC v1.0.0  \xE2\x80\xA2  HOME o dentro de juego";
+            line2 = "StratosNX VGC v1.1.0  \xE2\x80\xA2  HOME o dentro de juego";
         }
 
         r->drawRect(cardX, barY, cardW, barH, a(barBg));
         r->drawRect(cardX, barY, 4, barH, a(barAccent));
 
-        const std::string l1Fit = fitText(r, line1, 15.0F, cardW - 22);
+        const std::string l1Fit = fitText(r, line1, 14.0F, cardW - 22);
         const std::string l2Fit = fitText(r, line2, 13.0F, cardW - 22);
-        r->drawString(l1Fit.c_str(), false, cardX + 12, barY + 19, 15, a(line1Col));
-        r->drawString(l2Fit.c_str(), false, cardX + 12, barY + 37, 13, a(line2Col));
+        r->drawString(l1Fit.c_str(), false, cardX + 12, barY + 18, 14, a(line1Col));
+        r->drawString(l2Fit.c_str(), false, cardX + 12, barY + 36, 13, a(line2Col));
 
         // Bottom divider of header
-        r->drawRect(15, y + 154, w - 30, 1, a(tsl::style::color::ColorFrame));
+        r->drawRect(14, y + 146, w - 28, 1, a(tsl::style::color::ColorFrame));
     }
 
     OverlayController* m_ctrl = nullptr;
@@ -744,6 +870,7 @@ private:
     SourceFilter       m_filter = SourceFilter::All;
     bool               m_needsRebuild = false;
     std::uint32_t      m_frameTick = 0;
+    std::uint32_t      m_usbPollTicks = 0;
 
     std::string        m_feedbackText;
     bool               m_feedbackIsErr = false;
@@ -754,7 +881,7 @@ class XciLoaderOverlay : public tsl::Overlay {
 public:
     void initServices() override {
         // Deliberately NO persistent fsdevMountSdmc() or extra services here:
-        // sdmc: and transient services (pminfo/ncm/devop) are opened only during active operations.
+        // sdmc: and transient services (sm/pminfo/ncm/ns/devop) are opened only during active operations.
     }
 
     void exitServices() override {
