@@ -36,7 +36,7 @@ constexpr std::uint32_t kCommandMagic     = 0x56474343u; // 'VGCC'
 constexpr std::uint32_t kStatusMagic      = 0x56474353u; // 'VGCS'
 constexpr std::uint32_t kCoverCacheMagic  = 0x56474342u; // 'VGCB'
 constexpr std::uint32_t kIndexMagic       = 0x494F4756u; // 'VGOI'
-constexpr std::uint32_t kIndexVersion     = 1u;
+constexpr std::uint32_t kIndexVersion     = 2u;
 
 #pragma pack(push, 1)
 struct VgcMountedState {
@@ -349,9 +349,9 @@ bool readCoverCacheHeader(std::uint64_t cacheKey, GameEntry& g) {
         cleanUtf8Title(cleanName, sizeof(cleanName), hdr.title_name);
     }
 
-    if (cleanName[0] != '\0' && !isLikelyGarbledCachedTitle(cleanName)) {
+    if (hdr.has_real_nacp != 0 && cleanName[0] != '\0' && !isLikelyGarbledCachedTitle(cleanName)) {
         std::snprintf(g.title, sizeof(g.title), "%s", cleanName);
-        g.has_real_nacp = (hdr.has_real_nacp != 0) ? 1 : 0;
+        g.has_real_nacp = 1;
     }
 
     if (hdr.version[0] != '\0') {
@@ -739,9 +739,14 @@ bool waitForHorizonMountComplete(const char* expectedPath, std::uint32_t expecte
     if (R_SUCCEEDED(ncmRc))   ncmExit();
 
     if (fsDevopOk && ncmGcOk) {
-        svcSleepThread(80000000ULL); // brief settle for HOME icon update
+        vgcLog("[XCI-OVL][MOUNT-VERIFY] OK h=0x%08X tid=0x%016llX",
+               static_cast<unsigned>(expectedHandle), static_cast<unsigned long long>(targetTid));
+        svcSleepThread(150000000ULL); // brief settle for HOME icon / ns registration
         return true;
     }
+    vgcLog("[XCI-OVL][MOUNT-VERIFY][WARN] Incompleto fs_devop=%d ncm_gc=%d h=0x%08X tid=0x%016llX",
+           fsDevopOk ? 1 : 0, ncmGcOk ? 1 : 0,
+           static_cast<unsigned>(expectedHandle), static_cast<unsigned long long>(targetTid));
     return false;
 #else
     (void)expectedPath;
@@ -1007,10 +1012,19 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
         // 3. Resolve metadata using index.bin + 440B .vgcc header (and lightweight vgcOpen only on cache miss)
         snap.games.reserve(discovered.size());
         bool indexDirty = (discovered.size() != prevIndex.size()) || forceRefresh;
+        bool usbDroppedDuringScan = false;
         std::unique_ptr<VgcContext> vgcCtx;
+
+        vgcInitLogging(VGC_UNIFIED_LOG_PATH);
+        vgcLog("[XCI-OVL][SCAN] Inicio scanCatalog(force=%d): discovered=%zu (usb_usable=%d gen=%u)",
+               forceRefresh ? 1 : 0, discovered.size(),
+               snap.status.usb_usable ? 1 : 0, static_cast<unsigned>(snap.status.usb_generation));
 
         for (std::size_t i = 0; i < discovered.size(); ++i) {
             const auto& df = discovered[i];
+            if (df.is_usb && usbDroppedDuringScan) {
+                continue;
+            }
             GameEntry g{};
             std::snprintf(g.path, sizeof(g.path), "%s", df.path);
             g.size_bytes  = df.size_bytes;
@@ -1062,7 +1076,8 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
                 if (!vgcCtx) {
                     vgcCtx = std::make_unique<VgcContext>();
                 }
-                if (vgcOpen(vgcCtx.get(), df.path) == VGC_OK) {
+                const VgcResult openRc = vgcOpen(vgcCtx.get(), df.path);
+                if (openRc == VGC_OK) {
                     g.size_bytes = vgcCtx->total_xci_size;
                     g.package_id = vgcCtx->header.package_id;
                     if (!isValidAppTitleId(g.title_id)) {
@@ -1080,8 +1095,24 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
                     if (g.cache_key != 0) {
                         readCoverCacheHeader(g.cache_key, g);
                     }
+#ifdef __SWITCH__
+                    if (df.is_usb) {
+                        svcSleepThread(5000000ULL); // 5 ms breathing room between consecutive USB header opens
+                    }
+#endif
                 } else {
                     g.valid_xci = 0;
+                    if (df.is_usb) {
+                        // Verify if the USB device dropped during scan so we stop hammering dead USB paths
+                        std::unique_ptr<VgcUsbStateFile> curUsb;
+                        if (!readUsbStateHeap(curUsb) || !curUsb->has_usable_usb) {
+                            usbDroppedDuringScan = true;
+                            fillUsbRuntimeStatus(curUsb.get(), snap.status);
+                            vgcLog("[XCI-OVL][SCAN][WARN] USB desconectado durante escaneo en '%s' (rc=%d); abortando resto USB.",
+                                   df.path, static_cast<int>(openRc));
+                            continue;
+                        }
+                    }
                 }
             }
 
@@ -1095,9 +1126,11 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
             return strcasecmp(a.title, b.title) < 0;
         });
 
-        if (indexDirty) {
+        if (indexDirty && !usbDroppedDuringScan) {
             saveIndexFile(snap.games);
         }
+        vgcLog("[XCI-OVL][SCAN] Fin scanCatalog: sd=%d usb=%d usb_dropped=%d",
+               snap.sd_count, snap.usb_count, usbDroppedDuringScan ? 1 : 0);
 
         // 4. Read mounted state
         VgcMountedState mst{};
@@ -1239,9 +1272,23 @@ ActionResult Backend::mountGame(const GameEntry& game, const ProgressCallback& p
     if (progress) progress("Sincronizando con Horizon OS...");
 
     const std::uint64_t expectedTid = isValidAppTitleId(pkt.title_id) ? (pkt.title_id & ~0xFFFULL) : 0ULL;
-    waitForHorizonMountComplete(game.path, activeHandle, expectedTid);
+    const bool hosReady = waitForHorizonMountComplete(game.path, activeHandle, expectedTid);
 
-    vgcLog("[XCI-OVL][OK] Montado '%s' (h=0x%08X)", game.title, static_cast<unsigned>(activeHandle));
+    VgcMountedState finalSt{};
+    if (!readMountedFile(finalSt) || strcasecmp(finalSt.xci_path, game.path) != 0) {
+        vgcLog("[XCI-OVL][ERROR] El montaje desaparecio antes de terminar (posible desconexion USB): '%s'", game.path);
+        res.ok      = false;
+        res.message = game.is_usb ? "USB desconectado durante el montaje" : "Cartucho expulsado durante el montaje";
+        return res;
+    }
+
+    if (!hosReady) {
+        vgcLog("[XCI-OVL][WARN] HOS no confirmo NCM GameCard dentro del timeout para '%s' (h=0x%08X)",
+               game.title, static_cast<unsigned>(activeHandle));
+    }
+
+    vgcLog("[XCI-OVL][OK] Montado '%s' (h=0x%08X, hos_ready=%d)",
+           game.title, static_cast<unsigned>(activeHandle), hosReady ? 1 : 0);
     res.ok      = true;
     res.message = std::string("Montado: ") + game.title;
     return res;
