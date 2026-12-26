@@ -3444,6 +3444,16 @@ namespace tsl {
             }
             if (decodedKeys)
                 tsl::cfg::launchCombo = decodedKeys;
+
+            // StratosNX: read this overlay's direct Ultrahand launch combo (if configured)
+            // so the direct shortcut toggles XCI Loader even after auto-hiding, while the
+            // main Ultrahand combo switches straight back to ovlmenu.ovl.
+            hlp::ini::IniData overlays = hlp::ini::readOverlaySettings("/config/ultrahand/overlays.ini");
+            u64 directKeys = hlp::comboStringToKeys(overlays["XCI-Loader-Overlay.ovl"]["key_combo"]);
+            if (directKeys && directKeys != tsl::cfg::launchCombo) {
+                tsl::cfg::extraLaunchCombo = directKeys;
+                tsl::cfg::launchComboCloses = true;
+            }
         }
 
         /**
