@@ -8,9 +8,9 @@
 
 > Mantener esta sección siempre actualizada.
 
-- **Versión actual del proyecto:** `2.16.3`
-- **Último release publicado en GitHub:** `2.16.0` (2026-12-25)
-- **Último commit incluido en el último release:** `b7080037ceb5fc5f3ed5c4e065e7234719e6bbb3` (`b708003`)
+- **Versión actual del proyecto:** `2.17.0`
+- **Último release publicado en GitHub:** `2.17.0` (2026-12-25)
+- **Último commit incluido en el último release:** `1ab922161e983375ebca4caaf9dd741a65defdf9` (`1ab9221`)
 - **Repositorio destino:** `miguelito5625/StratosNX-CFW` (rama `master`)
 
 ### Historial de Releases
@@ -34,6 +34,7 @@
 | `2.15.0` | `v2.15.0` | `2026-12-24` | `28ad1ca` | `StratosNX-CFW.rar` |
 | `2.16.0` | `v2.16.0` | `2026-12-25` | `b708003` | `StratosNX-CFW.rar` |
 
+| `2.17.0` | `v2.17.0` | `2026-12-25` | `1ab9221` | `StratosNX-CFW.rar` |
 ---
 
 ## 2. Regla de Incremento de Versión en Cada Cambio del Proyecto
