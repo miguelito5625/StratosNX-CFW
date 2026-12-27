@@ -405,6 +405,20 @@ namespace ams::fs {
                 Result Initialize(CodeVerificationData *out_verification_data, const char *path, fs::ContentAttributes attr, ncm::ProgramId program_id, ncm::StorageId storage_id, bool is_hbl, bool is_specific) {
                     AMS_ABORT_UNLESS(!m_initialized);
 
+                    /* Fast-path cero-SD: cuando hay ExternalCode registrado (ej. HomeNX PhotoViewer en RAM),
+                     * DoOpenFile prioriza siempre ExternalCode por encima de m_hbl_fs y m_code_fs, por lo que
+                     * evitar abrir hbl.nsp, SD exefs.nsp, stratosphere.romfs y OpenSdCardFileSystem elimina
+                     * por completo la contencion microSD en loader al pulsar HOME. */
+                    if (fssystem::GetExternalCodeFileSystem(program_id) != nullptr) {
+                        if (out_verification_data != nullptr) {
+                            std::memset(out_verification_data, 0, sizeof(*out_verification_data));
+                        }
+                        m_program_id  = program_id;
+                        m_storage_id  = storage_id;
+                        m_initialized = true;
+                        R_SUCCEED();
+                    }
+
                     /* If we're hbl, we need to open a hbl fs. */
                     if (is_hbl) {
                         std::unique_ptr<fsa::IFileSystem> fsa;
@@ -445,6 +459,7 @@ namespace ams::fs {
                     }
 
                     /* If we're not hbl, fall back to our code filesystem. */
+                    R_UNLESS(m_code_fs.has_value(), fs::ResultPathNotFound());
                     R_RETURN(m_code_fs->OpenFile(out_file, path, mode));
                 }
         };

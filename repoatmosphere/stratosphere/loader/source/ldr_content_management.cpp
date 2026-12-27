@@ -56,13 +56,20 @@ namespace ams::ldr {
         /* Get the content attributes. */
         const auto content_attributes = attrs.content_attributes;
 
+        /* Fast-path cero-SD cuando ExternalCode esta registrado (ej. HomeNX PhotoViewer en RAM). */
+        const bool has_ecs = (fssystem::GetExternalCodeFileSystem(loc.program_id) != nullptr);
+
         /* Mount the atmosphere code file system. */
         R_TRY(fs::MountCodeForAtmosphereWithRedirection(std::addressof(m_ams_code_verification_data), m_ams_path, content_path, content_attributes, loc.program_id, static_cast<ncm::StorageId>(loc.storage_id), m_override_status.IsHbl(), m_override_status.IsProgramSpecific()));
         m_mounted_ams = true;
 
-        /* Mount the sd or base code file system. */
-        R_TRY(fs::MountCodeForAtmosphere(std::addressof(m_sd_or_base_code_verification_data), m_sd_or_base_path, content_path, content_attributes, loc.program_id, static_cast<ncm::StorageId>(loc.storage_id)));
-        m_mounted_sd_or_code = true;
+        /* Mount the sd or base code file system (omitido cuando hay ExternalCode: LoadMeta usa base_path en NAND). */
+        if (!has_ecs) {
+            R_TRY(fs::MountCodeForAtmosphere(std::addressof(m_sd_or_base_code_verification_data), m_sd_or_base_path, content_path, content_attributes, loc.program_id, static_cast<ncm::StorageId>(loc.storage_id)));
+            m_mounted_sd_or_code = true;
+        } else {
+            std::memset(std::addressof(m_sd_or_base_code_verification_data), 0, sizeof(m_sd_or_base_code_verification_data));
+        }
 
         /* Mount the base code file system. */
         if (R_SUCCEEDED(fs::MountCode(std::addressof(m_base_code_verification_data), m_base_path, content_path, content_attributes, loc.program_id, static_cast<ncm::StorageId>(loc.storage_id)))) {
@@ -74,6 +81,17 @@ namespace ams::ldr {
 
     void ScopedCodeMount::EnsureOverrideStatus(const ncm::ProgramLocation &loc) {
         if (m_has_status) {
+            return;
+        }
+        /* Fast-path cero-SD para PhotoViewer bajo ExternalCode (HomeNX menu): conserva el mismo
+         * OverrideStatus HBL 64Bit39 sin montar la microSD para leer override_config.ini ni config.ini. */
+        if (loc.program_id == ncm::SystemAppletId::PhotoViewer &&
+            fssystem::GetExternalCodeFileSystem(loc.program_id) != nullptr) {
+            m_override_status = {};
+            m_override_status.SetHbl();
+            m_override_status.flags &= ~cfg::impl::OverrideStatusFlag_AddressSpaceMask;
+            m_override_status.flags |= cfg::impl::OverrideStatusFlag_AddressSpace64Bit39;
+            m_has_status = true;
             return;
         }
         m_override_status = cfg::CaptureOverrideStatus(loc.program_id);

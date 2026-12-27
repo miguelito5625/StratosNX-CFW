@@ -33,10 +33,10 @@ constexpr size_t kAmsHeapSize = 2 * 1024 * 1024;
 constexpr size_t kManagerThreadStackSize = 0x8000;
 constexpr s32 kManagerThreadPriority = 10;
 
-/* 16 MiB page-aligned BSS pool in Applet Pool (0 bytes on disk in exefs.nsp).
+/* 13 MiB page-aligned BSS pool in Applet Pool (0 bytes on disk in exefs.nsp).
  * Caches /switch/SwitchU/bin/menu (main ~11.4 MiB + main.npdm ~1 KiB) once at boot
  * so EVERY HOME press serves loader 100% from RAM with 0 microSD / exFAT I/O. */
-constexpr size_t kMenuRamCacheCapacity = 16 * 1024 * 1024;
+constexpr size_t kMenuRamCacheCapacity = 13 * 1024 * 1024;
 constexpr size_t kMenuRamCacheMaxFiles = 16;
 
 struct RamCacheEntry {

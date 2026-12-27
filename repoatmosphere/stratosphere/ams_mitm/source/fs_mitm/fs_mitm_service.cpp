@@ -733,6 +733,27 @@ namespace ams::mitm::fs {
 
     namespace {
 
+        /* Determina si un cliente debe ver el Virtual GameCard (XCI montado).
+         * Se permite a servicios del sistema (ns/ncm/am/loader/...), applets del sistema (qlaunch/PhotoViewer),
+         * herramientas StratosNX (sysmodule VGC, ovlloader, XCI Loader V2, HBL) y juegos comerciales (01...).
+         * Se excluyen forwarders homebrew ajenos (05..., ej. Tinfoil, DBI, Sphaira, Goldleaf, RetroArch)
+         * para evitar que escaneen el cartucho virtual USB/SD y colisionen con fs.mitm/USB al pulsar HOME. */
+        bool ShouldExposeVirtualGameCardToClient(const sm::MitmProcessInfo &client_info) {
+            const u64 pid = client_info.program_id.value;
+            if (ncm::IsSystemProgramId(client_info.program_id) ||
+                client_info.override_status.IsHbl() ||
+                pid == 0x055843494C440000ULL || /* XCI Loader NX V2 forwarder */
+                pid == 0x4200000000000562ULL || /* Sysmodulo VGC */
+                pid == 0x420000000007E51AULL) { /* nx-ovlloader / XCI-Loader-Overlay */
+                return true;
+            }
+            /* Forwarders homebrew ajenos (prefijo 0x05): pasar directo al hardware real */
+            if ((pid >> 56) == 0x05u) {
+                return false;
+            }
+            return true;
+        }
+
         /* Resuelve offset/tamaño de una particion del XCI virtual. */
         bool ResolveVgcPartition(const vgc::MountedState &state, const char *name, bool is_secure, u64 *out_offset, u64 *out_size) {
             if (is_secure) {
@@ -746,6 +767,7 @@ namespace ams::mitm::fs {
     }
 
     Result FsMitmService::OpenGameCardStorage(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorage>> out, u32 handle, u32 partition) {
+        R_UNLESS(ShouldExposeVirtualGameCardToClient(m_client_info), sm::mitm::ResultShouldForwardToSession());
         vgc::MountedState state{};
         if (!vgc::GetVirtualMountedState(std::addressof(state))) {
             if (vgc::IsVgcHandleTag(handle)) {
@@ -782,6 +804,7 @@ namespace ams::mitm::fs {
     }
 
     Result FsMitmService::OpenGameCardFileSystem(sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> out, u32 handle, u32 partition) {
+        R_UNLESS(ShouldExposeVirtualGameCardToClient(m_client_info), sm::mitm::ResultShouldForwardToSession());
         vgc::MountedState state{};
         if (!vgc::GetVirtualMountedState(std::addressof(state))) {
             if (vgc::IsVgcHandleTag(handle)) {
@@ -1304,6 +1327,7 @@ namespace ams::mitm::fs {
     }
     
     Result FsMitmService::OpenDeviceOperator(sf::Out<sf::SharedPointer<ams::mitm::fs::vgc::IVgcDeviceOperator>> out) {
+        R_UNLESS(ShouldExposeVirtualGameCardToClient(m_client_info), sm::mitm::ResultShouldForwardToSession());
         /* Envolver siempre para Ns, Ncm y Am desde el arranque (IVgcDeviceOperator reenvia todo a fs real si no hay XCI montado). */
         const bool is_gamecard_manager = (m_client_info.program_id == ncm::SystemProgramId::Ns ||
                                           m_client_info.program_id == ncm::SystemProgramId::Ncm ||
@@ -1324,6 +1348,7 @@ namespace ams::mitm::fs {
     }
 
     Result FsMitmService::OpenGameCardDetectionEventNotifier(sf::Out<sf::SharedPointer<ams::fssrv::sf::IEventNotifier>> out) {
+        R_UNLESS(ShouldExposeVirtualGameCardToClient(m_client_info), sm::mitm::ResultShouldForwardToSession());
         const bool is_gamecard_manager = (m_client_info.program_id == ncm::SystemProgramId::Ns ||
                                           m_client_info.program_id == ncm::SystemProgramId::Ncm ||
                                           m_client_info.program_id.value == 0x010000000000001Eul);

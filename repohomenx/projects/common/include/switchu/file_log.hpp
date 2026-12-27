@@ -1,7 +1,10 @@
 #pragma once
+#include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdarg>
+#include <cstring>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -83,16 +86,25 @@ public:
     }
 
     static void log(const char* fmt, ...) {
+        auto& self = inst();
+        if (!self.m_logEnabled.load(std::memory_order_acquire))
+            return;
+        const int lvl = self.m_logLevel.load(std::memory_order_acquire);
+        if (lvl <= 0)
+            return;
+
         char buf[512];
         va_list args;
         va_start(args, fmt);
         std::vsnprintf(buf, sizeof(buf), fmt, args);
         va_end(args);
 
+        if (lvl == 1 && !shouldKeepAtCompactLevel(buf))
+            return;
+
         char timestamp[32];
         log_detail::format_line_timestamp(timestamp, sizeof(timestamp));
 
-        auto& self = inst();
         std::lock_guard<std::mutex> queueLock(self.m_queueMutex);
         if (!self.m_acceptLogs)
             return;
@@ -112,8 +124,155 @@ private:
                            : std::ios::out | std::ios::app;
     }
 
+    static bool strEqCI(const char* a, const char* b) {
+        if (!a || !b) return false;
+        while (*a && *b) {
+            if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b)))
+                return false;
+            ++a;
+            ++b;
+        }
+        return *a == '\0' && *b == '\0';
+    }
+
+    static void trimIni(char* s) {
+        if (!s) return;
+        size_t len = std::strlen(s);
+        while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' || s[len - 1] == ' ' || s[len - 1] == '\t'))
+            s[--len] = '\0';
+        char* p = s;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (p != s) std::memmove(s, p, std::strlen(p) + 1);
+    }
+
+    static void loadStratosIniConfigLocked(FileLog& self) {
+        if (self.m_iniLoaded) return;
+        self.m_iniLoaded = true;
+        int level = 1;
+        bool enableHome = true;
+
+        std::FILE* f = std::fopen("sdmc:/stratosnx.ini", "r");
+        if (f) {
+            char section[32] = {};
+            char line[256] = {};
+            bool first = true;
+            while (std::fgets(line, sizeof(line), f)) {
+                char* cur = line;
+                if (first) {
+                    first = false;
+                    if (static_cast<unsigned char>(cur[0]) == 0xEF &&
+                        static_cast<unsigned char>(cur[1]) == 0xBB &&
+                        static_cast<unsigned char>(cur[2]) == 0xBF) {
+                        cur += 3;
+                    }
+                }
+                trimIni(cur);
+                if (cur[0] == '\0' || cur[0] == ';' || cur[0] == '#') continue;
+                if (cur[0] == '[') {
+                    char* rb = std::strchr(cur, ']');
+                    if (rb) {
+                        *rb = '\0';
+                        std::strncpy(section, cur + 1, sizeof(section) - 1);
+                        section[sizeof(section) - 1] = '\0';
+                        trimIni(section);
+                    }
+                    continue;
+                }
+                char* eq = std::strchr(cur, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                char* key = cur;
+                char* val = eq + 1;
+                if (char* c = std::strchr(val, ';')) *c = '\0';
+                if (char* c = std::strchr(val, '#')) *c = '\0';
+                trimIni(key);
+                trimIni(val);
+                if (section[0] == '\0' || strEqCI(section, "logs")) {
+                    if (strEqCI(key, "log_level")) {
+                        if (val[0] == '0') level = 0;
+                        else if (val[0] == '1') level = 1;
+                        else if (val[0] >= '2' && val[0] <= '9') level = 2;
+                    } else if (strEqCI(key, "log_homenx")) {
+                        enableHome = !(std::strcmp(val, "0") == 0 || strEqCI(val, "false") || strEqCI(val, "off"));
+                    }
+                }
+            }
+            std::fclose(f);
+        }
+
+        self.m_logLevel.store(level, std::memory_order_release);
+        self.m_logEnabled.store(level > 0 && enableHome, std::memory_order_release);
+    }
+
+    static bool shouldKeepAtCompactLevel(const char* msg) {
+        if (!msg || !msg[0]) return false;
+        // Always keep errors, warnings, watchdogs, recovery, HOME & app lifecycle.
+        if (std::strstr(msg, "FAIL") || std::strstr(msg, "fail") ||
+            std::strstr(msg, "ERR")  || std::strstr(msg, "WARN") ||
+            std::strstr(msg, "watchdog") || std::strstr(msg, "recovery") ||
+            std::strstr(msg, "timed out") || std::strstr(msg, "stopped") ||
+            std::strstr(msg, "[power]") || std::strstr(msg, "Sleep") || std::strstr(msg, "Wakeup"))
+            return true;
+        // Filter high-frequency / boilerplate chatter in production (log_level=1).
+        static constexpr const char* kDropPrefixes[] = {
+            "[battery] notify",
+            "[notify] push",
+            "[views] checked",
+            "[views] skipping",
+            "[views] app record event",
+            "[event] PSM",
+            "[event] ApplicationRecord",
+            "[catalog] rebuilt",
+            "[menu_la] create begin",
+            "[menu_la] create ok",
+            "[menu_la] external content ready",
+            "[menu_la] prepare done",
+            "[menu_la] start begin",
+            "[menu_la] PushStatus ok",
+            "[menu_la] holder start call",
+            "[ecs] RegisterExternalCode ok",
+            "[ecs] unregistered",
+            "[smi] command=",
+            "[smi] menu closing",
+            "[smi] launch ",
+            "[ae] msg=",
+            "[ae] RequestToGetForeground rc=0x0",
+            "[ae] HOME waiting",
+            "[app] launch metadata",
+            "[app] session=",
+            "[menu] shader path:",
+            "[menu] nsInitialize OK",
+            "[menu] __nx_win_init done",
+            "[menu] main() entry",
+            "[menu] start mode=",
+            "[menu] app.initialize...",
+            "[menu] app.run...",
+            "[menu] app.shutdown...",
+            "[main] SDL_Init",
+            "[main] TTF_Init",
+            "[main] creating app...",
+            "[launcher] startup status:",
+            "[launcher] command sent;",
+            "[themeshop] http runtime ready",
+            "[homebrew] found ",
+        };
+        for (const char* p : kDropPrefixes) {
+            if (std::strncmp(msg, p, std::strlen(p)) == 0) {
+                // Keep [app] session= launch/stop/finished/resume summaries
+                if (std::strncmp(p, "[app] session=", 14) == 0 &&
+                    (std::strstr(msg, " launch ") || std::strstr(msg, " stop ") || std::strstr(msg, " finished ")))
+                    return true;
+                return false;
+            }
+        }
+        return true;
+    }
+
     static void open_file_locked(FileLog& self, const char* tag, bool allowRotate) {
         close_current_file(self);
+        loadStratosIniConfigLocked(self);
+        if (!self.m_logEnabled.load(std::memory_order_acquire))
+            return;
 
         char path[256];
         log_detail::build_current_log_path(path, sizeof(path), LOG_DIR, tag, LOG_EXTENSION);
@@ -271,6 +430,9 @@ private:
     std::condition_variable m_drainedCv;
     std::deque<std::string> m_pendingLines;
     std::thread m_writer;
+    std::atomic<int> m_logLevel{1};
+    std::atomic<bool> m_logEnabled{true};
+    bool m_iniLoaded = false;
     bool m_stop = true;
     bool m_acceptLogs = false;
     bool m_writerBusy = false;

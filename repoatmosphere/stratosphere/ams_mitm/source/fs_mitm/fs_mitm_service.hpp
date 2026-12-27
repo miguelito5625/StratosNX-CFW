@@ -107,6 +107,14 @@ namespace ams::mitm::fs {
                     sdmon::NotifyQlaunchReady();
                 }
 
+                /* Bypass total de fs.mitm para gestores independientes (ej. Tinfoil 050000BADDAD0000):
+                 * no usan LayeredFS, VGC ni overlay USB de ports, y hablar directo con fsp-srv nativo
+                 * elimina por completo cualquier contencion de hilos/locks al pulsar HOME. */
+                if (client_info.program_id.value == 0x050000BADDAD0000ULL) {
+                    vgc::RecordShouldMitmQuery(client_info.program_id.value, false);
+                    return false;
+                }
+
                 const bool allow = has_launched_qlaunch || ShouldMitmProgramId(client_info.program_id);
                 vgc::RecordShouldMitmQuery(client_info.program_id.value, allow);
                 return allow;

@@ -701,7 +701,7 @@ namespace ams::ldr {
             R_SUCCEED();
         }
 
-        Result LoadAutoLoadModule(os::NativeHandle process_handle, fs::FileHandle file, const NsoHeader *nso_header, uintptr_t nso_address, size_t nso_size, size_t map_size) {
+        Result LoadAutoLoadModule(os::NativeHandle process_handle, fs::FileHandle file, const NsoHeader *nso_header, uintptr_t nso_address, size_t nso_size, size_t map_size, bool skip_ips_patches) {
             const bool is_zbic = (nso_header->flags & NsoHeader::Flag_UseZbicCompression) != 0;
 
             /* Map and read data from file. */
@@ -738,8 +738,10 @@ namespace ams::ldr {
                 /* Apply embedded patches. */
                 ApplyEmbeddedPatchesToModule(nso_header->module_id, map_address, nso_size);
 
-                /* Apply IPS patches. */
-                LocateAndApplyIpsPatchesToModule(nso_header->module_id, map_address, nso_size);
+                /* Apply IPS patches (omitir si el programa proviene de ExternalCode en RAM para evitar E/S SD). */
+                if (!skip_ips_patches) {
+                    LocateAndApplyIpsPatchesToModule(nso_header->module_id, map_address, nso_size);
+                }
             }
 
             /* Set permissions. */
@@ -760,7 +762,7 @@ namespace ams::ldr {
             R_SUCCEED();
         }
 
-        Result LoadAutoLoadModules(const ProcessInfo *process_info, const AutoLoadModuleContext &ctx, const ArgumentStore::Entry *argument) {
+        Result LoadAutoLoadModules(const ProcessInfo *process_info, const AutoLoadModuleContext &ctx, const ArgumentStore::Entry *argument, bool skip_ips_patches) {
             /* Load each NSO. */
             const uintptr_t total_end = process_info->code_address + process_info->total_size;
 
@@ -776,7 +778,7 @@ namespace ams::ldr {
                 ON_SCOPE_EXIT { fs::CloseFile(file); };
 
                 R_TRY(LoadAutoLoadModule(process_info->process_handle, file, ctx.headers + i,
-                      process_info->nso_address[i], process_info->nso_size[i], map_size));
+                      process_info->nso_address[i], process_info->nso_size[i], map_size, skip_ips_patches));
             }
 
             /* Load arguments, if present. */
@@ -802,7 +804,7 @@ namespace ams::ldr {
             R_SUCCEED();
         }
 
-        Result CreateProcessAndLoadAutoLoadModules(ProcessInfo *out, const Meta *meta, const AutoLoadModuleContext &ctx, const ArgumentStore::Entry *argument, u32 flags, os::NativeHandle resource_limit) {
+        Result CreateProcessAndLoadAutoLoadModules(ProcessInfo *out, const Meta *meta, const AutoLoadModuleContext &ctx, const ArgumentStore::Entry *argument, u32 flags, os::NativeHandle resource_limit, bool skip_ips_patches) {
             /* Get CreateProcessParameter. */
             svc::CreateProcessParameter param;
             R_TRY(GetCreateProcessParameter(std::addressof(param), meta, flags, resource_limit));
@@ -820,7 +822,7 @@ namespace ams::ldr {
             ON_RESULT_FAILURE { R_DISCARD(svc::CloseHandle(process_handle)); };
 
             /* Load all auto load modules. */
-            R_RETURN(LoadAutoLoadModules(out, ctx, argument));
+            R_RETURN(LoadAutoLoadModules(out, ctx, argument, skip_ips_patches));
         }
 
     }
@@ -879,8 +881,9 @@ namespace ams::ldr {
         }
 
         /* Actually create the process and load NSOs into process memory. */
+        const bool skip_ips_patches = (fssystem::GetExternalCodeFileSystem(loc.program_id) != nullptr);
         ProcessInfo info;
-        if (const Result rc = CreateProcessAndLoadAutoLoadModules(std::addressof(info), std::addressof(meta), ctx, argument, flags, resource_limit); R_FAILED(rc)) {
+        if (const Result rc = CreateProcessAndLoadAutoLoadModules(std::addressof(info), std::addressof(meta), ctx, argument, flags, resource_limit, skip_ips_patches); R_FAILED(rc)) {
             if (is_gc) fs::impl::VgcLoaderDiagLog("[ldr][VGC] CreateProcess LoadNSOs FAILED pid=0x%016llX rc=0x%X", static_cast<unsigned long long>(loc.program_id.value), rc.GetValue());
             R_RETURN(rc);
         }

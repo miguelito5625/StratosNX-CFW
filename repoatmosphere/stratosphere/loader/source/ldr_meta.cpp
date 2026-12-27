@@ -240,7 +240,12 @@ namespace ams::ldr {
 
             /* For HBL, we need to copy some information from the base meta. */
             if (status.IsHbl()) {
-                if (R_SUCCEEDED(fs::OpenFile(std::addressof(file), sd_or_base_path, fs::OpenMode_Read))) {
+                Result orig_meta_rc = fs::OpenFile(std::addressof(file), sd_or_base_path, fs::OpenMode_Read);
+                if (R_FAILED(orig_meta_rc)) {
+                    /* Cuando sd_or_base_path se omite por fast-path ExternalCode cero-SD, leer NPDM base desde NAND. */
+                    orig_meta_rc = fs::OpenFile(std::addressof(file), base_path, fs::OpenMode_Read);
+                }
+                if (R_SUCCEEDED(orig_meta_rc)) {
                     ON_SCOPE_EXIT { fs::CloseFile(file); };
 
 

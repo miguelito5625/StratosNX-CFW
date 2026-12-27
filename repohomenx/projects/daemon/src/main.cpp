@@ -228,7 +228,7 @@ static constexpr int kViewPollAttempts = 6;
 static int  g_menuRelaunchCooldown = 0;
 static int  g_menuFastExitCount = 0;
 static int  g_menuStartupRetryCount = 0;
-static constexpr uint64_t kMenuStartupWatchdogNs = 5'000'000'000ULL;
+static constexpr uint64_t kMenuStartupWatchdogNs = 4'000'000'000ULL;
 static constexpr uint64_t kMenuBootWatchdogNs = 12'000'000'000ULL;
 static constexpr uint64_t kMenuHomeRecoverWaitNs = 2'500'000'000ULL;
 
@@ -1863,6 +1863,10 @@ static void pushCommandResult(uint64_t requestId, Result result, const char* com
 
 static bool handleMenuCommand() {
     if (!daemon::menu_la::isActive()) return false;
+    // While PhotoViewer is still booting (!isReady), only issue AM IPC
+    // PopInteractiveOutData if the kernel event reports pending data.
+    if (!daemon::menu_la::isReady() && !daemon::menu_la::hasPendingCommandFast())
+        return false;
 
     AppletStorage st;
     if (R_FAILED(daemon::menu_la::popStorage(&st))) return false;
@@ -2512,7 +2516,7 @@ static void mainLoop() {
                 static_cast<unsigned long>(armTicksToNs(armGetSystemTick() - startedAt) / 1'000'000ULL),
                 g_systemHasForeground ? 1 : 0, g_menuStartupRetryCount);
             daemon::menu_la::terminateWithin(1'500'000'000ULL);
-            if (g_menuStartupRetryCount < 2) {
+            if (g_menuStartupRetryCount < 1) {
                 ++g_menuStartupRetryCount;
                 appletRequestToGetForeground();
                 const Result retryRc = daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());

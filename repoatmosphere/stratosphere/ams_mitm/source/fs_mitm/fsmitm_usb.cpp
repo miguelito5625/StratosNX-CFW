@@ -585,6 +585,68 @@ namespace ams::mitm::fs::vgc::usb {
             return 0;
         }
 
+        /* Transferencia Bulk con timeout acotado via usbHsEpPostBufferAsync (evita colgar g_usb_lock si el USB cae o colisiona). */
+        Result BotEpTransferWithTimeout(::UsbHsClientEpSession *ep, void *buffer, u32 size, u32 *out_transferred, u64 timeout_ns, bool *out_timed_out = nullptr) {
+            if (out_transferred) *out_transferred = 0;
+            if (out_timed_out)   *out_timed_out   = false;
+            if (!ep) return ams::fs::ResultTargetNotFound();
+
+            ::Event *ev = ::usbHsEpGetXferEvent(ep);
+            if (!ev || !::eventActive(ev)) {
+                return ::usbHsEpPostBuffer(ep, buffer, size, out_transferred);
+            }
+
+            /* Drenar cualquier senal residual antes de lanzar la transferencia asincrona */
+            if (R_SUCCEEDED(::eventWait(ev, 0))) {
+                ::eventClear(ev);
+            }
+
+            u32 xfer_id = 0;
+            Result rc = ::usbHsEpPostBufferAsync(ep, buffer, size, static_cast<u64>(size), std::addressof(xfer_id));
+            if (R_FAILED(rc)) {
+                return rc;
+            }
+
+            const os::Tick deadline = os::GetSystemTick() + os::ConvertToTick(TimeSpan::FromNanoSeconds(static_cast<s64>(timeout_ns)));
+            while (true) {
+                const os::Tick now = os::GetSystemTick();
+                if (now >= deadline) {
+                    if (out_timed_out) *out_timed_out = true;
+                    VgcLog("[mitm][USB][ERR] EP transfer timeout (%llums, sz=%u, xferId=%u)",
+                           static_cast<unsigned long long>(timeout_ns / 1000000ULL), size, xfer_id);
+                    return ams::fs::ResultTargetNotFound();
+                }
+                const s64 rem_ns = (deadline - now).ToTimeSpan().GetNanoSeconds();
+                const u64 wait_ns = rem_ns > 0 ? static_cast<u64>(rem_ns) : 1000000ULL;
+
+                const Result wrc = ::eventWait(ev, wait_ns);
+                if (R_FAILED(wrc)) {
+                    if (out_timed_out) *out_timed_out = true;
+                    VgcLog("[mitm][USB][ERR] EP eventWait fallo/timeout rc=0x%X (sz=%u, xferId=%u)",
+                           wrc.GetValue(), size, xfer_id);
+                    return ams::fs::ResultTargetNotFound();
+                }
+                ::eventClear(ev);
+
+                ::UsbHsXferReport reports[8] = {};
+                u32 report_cnt = 0;
+                const Result rrc = ::usbHsEpGetXferReport(ep, reports, 8, std::addressof(report_cnt));
+                if (R_FAILED(rrc)) {
+                    return rrc;
+                }
+                for (u32 i = 0; i < report_cnt; i++) {
+                    if (reports[i].xferId == xfer_id) {
+                        if (out_transferred) *out_transferred = reports[i].transferredSize;
+                        return reports[i].res;
+                    }
+                }
+                /* Si el reporte encontrado no tenia xferId coincidente, seguir esperando hasta deadline */
+            }
+        }
+
+        constexpr u64 UsbBotCtrlTimeoutNs = 2500000000ULL; /* 2.5 s para CBW / CSW */
+        constexpr u64 UsbBotDataTimeoutNs = 4000000000ULL; /* 4.0 s para bloque Data-IN / Data-OUT */
+
         Result BotSendScsiCommand(UsbDeviceCtx &dev, u8 lun, const u8 *cdb, u8 cdb_len, void *data_in, u32 data_len, u8 *out_csw_status, u32 *out_xfer_len = nullptr) {
             if (!dev.active || !dev.ep_in_open || !dev.ep_out_open || data_len > UsbDmaBufSize) {
                 return ams::fs::ResultTargetNotFound();
@@ -605,22 +667,26 @@ namespace ams::mitm::fs::vgc::usb {
 
                 std::memcpy(g_usb_cbw_buf, std::addressof(cbw), sizeof(cbw));
                 u32 transferred = 0;
-                Result rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_out), g_usb_cbw_buf, sizeof(cbw), std::addressof(transferred));
+                bool timed_out = false;
+                Result rc = BotEpTransferWithTimeout(std::addressof(dev.ep_out), g_usb_cbw_buf, sizeof(cbw), std::addressof(transferred), UsbBotCtrlTimeoutNs, std::addressof(timed_out));
                 if (R_FAILED(rc) || transferred != sizeof(cbw)) {
-                    VgcLog("[mitm][USB][ERR] CBW cmd=0x%02X fallido rc=0x%X xfer=%u (intento %d)", cdb[0], rc.GetValue(), transferred, attempt + 1);
+                    VgcLog("[mitm][USB][ERR] CBW cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), transferred, timed_out ? 1 : 0, attempt + 1);
+                    if (timed_out) return ams::fs::ResultTargetNotFound();
                     BotMassStorageReset(dev);
                     continue;
                 }
 
                 Result data_rc = ResultSuccess();
                 u32 data_transferred = 0;
+                bool data_timed_out = false;
                 if (data_len > 0) {
                     /* Soportar transferencias divididas por el controlador host sin truncar datos */
                     while (data_transferred < data_len) {
                         u32 chunk_xfer = 0;
                         const u32 want = data_len - data_transferred;
-                        data_rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_in), g_usb_dma_buf, want, std::addressof(chunk_xfer));
+                        data_rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_dma_buf, want, std::addressof(chunk_xfer), UsbBotDataTimeoutNs, std::addressof(data_timed_out));
                         if (R_FAILED(data_rc)) {
+                            if (data_timed_out) return ams::fs::ResultTargetNotFound();
                             BotClearEndpointHalt(dev, dev.ep_in_addr);
                             /* Aunque la fase de datos haya hecho STALL, la especificacion BOT exige leer el CSW */
                             break;
@@ -642,14 +708,16 @@ namespace ams::mitm::fs::vgc::usb {
                 /* Leer CSW (13 bytes) */
                 std::memset(g_usb_cbw_buf, 0, 64);
                 u32 csw_xfer = 0;
-                rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer));
-                if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
+                bool csw_timed_out = false;
+                rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer), UsbBotCtrlTimeoutNs, std::addressof(csw_timed_out));
+                if ((R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) && !csw_timed_out) {
                     BotClearEndpointHalt(dev, dev.ep_in_addr);
                     csw_xfer = 0;
-                    rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer));
+                    rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer), UsbBotCtrlTimeoutNs, std::addressof(csw_timed_out));
                 }
                 if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
-                    VgcLog("[mitm][USB][ERR] CSW cmd=0x%02X fallido rc=0x%X xfer=%u (intento %d)", cdb[0], rc.GetValue(), csw_xfer, attempt + 1);
+                    VgcLog("[mitm][USB][ERR] CSW cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), csw_xfer, csw_timed_out ? 1 : 0, attempt + 1);
+                    if (csw_timed_out) return ams::fs::ResultTargetNotFound();
                     BotMassStorageReset(dev);
                     continue;
                 }
@@ -696,22 +764,26 @@ namespace ams::mitm::fs::vgc::usb {
 
                 std::memcpy(g_usb_cbw_buf, std::addressof(cbw), sizeof(cbw));
                 u32 transferred = 0;
-                Result rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_out), g_usb_cbw_buf, sizeof(cbw), std::addressof(transferred));
+                bool timed_out = false;
+                Result rc = BotEpTransferWithTimeout(std::addressof(dev.ep_out), g_usb_cbw_buf, sizeof(cbw), std::addressof(transferred), UsbBotCtrlTimeoutNs, std::addressof(timed_out));
                 if (R_FAILED(rc) || transferred != sizeof(cbw)) {
-                    VgcLog("[mitm][USB][ERR] CBW-OUT cmd=0x%02X fallido rc=0x%X xfer=%u (intento %d)", cdb[0], rc.GetValue(), transferred, attempt + 1);
+                    VgcLog("[mitm][USB][ERR] CBW-OUT cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), transferred, timed_out ? 1 : 0, attempt + 1);
+                    if (timed_out) return ams::fs::ResultTargetNotFound();
                     BotMassStorageReset(dev);
                     continue;
                 }
 
                 Result data_rc = ResultSuccess();
                 u32 data_sent = 0;
+                bool data_timed_out = false;
                 if (data_len > 0 && data_out != nullptr) {
                     std::memcpy(g_usb_dma_buf, data_out, data_len);
                     while (data_sent < data_len) {
                         u32 chunk_xfer = 0;
                         const u32 want = data_len - data_sent;
-                        data_rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_out), g_usb_dma_buf + data_sent, want, std::addressof(chunk_xfer));
+                        data_rc = BotEpTransferWithTimeout(std::addressof(dev.ep_out), g_usb_dma_buf + data_sent, want, std::addressof(chunk_xfer), UsbBotDataTimeoutNs, std::addressof(data_timed_out));
                         if (R_FAILED(data_rc)) {
+                            if (data_timed_out) return ams::fs::ResultTargetNotFound();
                             BotClearEndpointHalt(dev, dev.ep_out_addr);
                             break;
                         }
@@ -726,14 +798,16 @@ namespace ams::mitm::fs::vgc::usb {
                 /* Leer CSW (13 bytes) */
                 std::memset(g_usb_cbw_buf, 0, 64);
                 u32 csw_xfer = 0;
-                rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer));
-                if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
+                bool csw_timed_out = false;
+                rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer), UsbBotCtrlTimeoutNs, std::addressof(csw_timed_out));
+                if ((R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) && !csw_timed_out) {
                     BotClearEndpointHalt(dev, dev.ep_in_addr);
                     csw_xfer = 0;
-                    rc = ::usbHsEpPostBuffer(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer));
+                    rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer), UsbBotCtrlTimeoutNs, std::addressof(csw_timed_out));
                 }
                 if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
-                    VgcLog("[mitm][USB][ERR] CSW-OUT cmd=0x%02X fallido rc=0x%X xfer=%u (intento %d)", cdb[0], rc.GetValue(), csw_xfer, attempt + 1);
+                    VgcLog("[mitm][USB][ERR] CSW-OUT cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), csw_xfer, csw_timed_out ? 1 : 0, attempt + 1);
+                    if (csw_timed_out) return ams::fs::ResultTargetNotFound();
                     BotMassStorageReset(dev);
                     continue;
                 }
@@ -2888,7 +2962,9 @@ namespace ams::mitm::fs::vgc::usb {
             }
             if (!any_usable_left) {
                 g_has_usable_usb.store(false, std::memory_order_release);
+                std::scoped_lock elk(g_exposed_dirs_lock);
                 g_exposed_root_dirs.clear();
+                g_has_exposed_usb_dirs.store(false, std::memory_order_release);
             }
 
             InvalidateBlockCacheForDevice(idx);

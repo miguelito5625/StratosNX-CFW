@@ -55,9 +55,9 @@ inline Event* commandEvent() {
     if (!g_holderCreated)
         return nullptr;
 
-    // libnx initializes PopInteractiveOutDataEvent lazily. Returning the field
-    // directly before this accessor has run adds handle 0 to waitObjects(),
-    // which produces KERNELRESULT(InvalidHandle) (0xE401) every loop tick.
+    // libnx initializes PopInteractiveOutDataEvent lazily. Prefer initializing
+    // it inside create() BEFORE appletHolderStart() so waitForMainWork() makes
+    // zero AM IPC calls while PhotoViewer is booting.
     if (!g_commandEventInitialized) {
         g_commandEventInitialized = true;
         Event* event = nullptr;
@@ -67,6 +67,15 @@ inline Event* commandEvent() {
             switchu::FileLog::log("[menu_la] command event unavailable rc=0x%X", rc);
     }
     return g_commandEventAvailable ? &g_holder.PopInteractiveOutDataEvent : nullptr;
+}
+
+inline bool hasPendingCommandFast() {
+    if (!g_holderCreated || !g_active)
+        return false;
+    if (g_commandEventInitialized && g_commandEventAvailable) {
+        return R_SUCCEEDED(eventWait(&g_holder.PopInteractiveOutDataEvent, 0));
+    }
+    return true;
 }
 
 inline Result create() {
@@ -86,6 +95,15 @@ inline Result create() {
                           static_cast<unsigned long>(
                               armTicksToNs(armGetSystemTick() - startedAt) / 1'000'000ULL));
     g_holderCreated = true;
+
+    // Pre-acquire PopInteractiveOutDataEvent before appletHolderStart() so the
+    // daemon never blocks in AM IPC during PhotoViewer process creation.
+    g_commandEventInitialized = true;
+    Event* cmdEv = nullptr;
+    const Result evRc = appletHolderGetPopInteractiveOutDataEvent(&g_holder, &cmdEv);
+    g_commandEventAvailable = R_SUCCEEDED(evRc) && cmdEv != nullptr;
+    if (!g_commandEventAvailable)
+        switchu::FileLog::log("[menu_la] pre-start command event unavailable rc=0x%X", evRc);
     return 0;
 }
 
