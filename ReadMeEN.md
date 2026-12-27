@@ -47,7 +47,7 @@ Best if you want the complete **StratosNX CFW** experience (StratosNX Bootmenu, 
 2. Boot into CFW using Hekate / Atmosphère (pre-patched `package3` included).
 3. Launch **XCI Loader NX** or use **XCIFlow (HomeNX)** to mount `.xci` files from microSD or USB and start your games or homebrew.
 
-### Option 2 — Light Version (`StratosNX-XCI-Loader-Light.rar`) for Existing Atmosphère Users
+### Option 2 — Lite Version (`StratosNX-XCI-Loader-Lite.rar`) for Existing Atmosphère Users
 Designed for users who **already have their own Atmosphère setup** and only want to add **XCI Loader NX** without overwriting their configs (`system_settings.ini`, `exosphere.ini`, `hekate_ipl.ini`, `hosts`), themes, HomeNX, or other homebrew apps.
 
 - **What's included?**
@@ -56,7 +56,7 @@ Designed for users who **already have their own Atmosphère setup** and only wan
   - `switch/XCI Loader NX/` (`XCI Loader NX.nro` and `versions_db.tsv`) plus `stratosnx.ini` at the SD root.
   - Included extras: `switch/.overlays/XCI-Loader-Overlay.ovl` (for Ultrahand/Tesla) and `switch/xci_loader/xci_loader.nro` (classic interface).
 - **Installation:**
-  1. Copy and paste the contents of `StratosNX-XCI-Loader-Light.rar` to the root of your microSD card, allowing it to overwrite the base Atmosphère files (`package3`, `stratosphere.romfs`, and `fusee.bin`).
+  1. Copy and paste the contents of `StratosNX-XCI-Loader-Lite.rar` to the root of your microSD card, allowing it to overwrite the base Atmosphère files (`package3`, `stratosphere.romfs`, and `fusee.bin`).
   2. Make sure your signature patches / `sys-patch` are active and verify that **no stale loose KIPs** (`ams_mitm.kip`, `ncm.kip`, `sm.kip`, or `loader.kip`) exist inside `atmosphere/kips/`.
   3. Reboot your console and launch **XCI Loader NX** from the Homebrew Menu (or via the overlay if you use Ultrahand/Tesla).
 

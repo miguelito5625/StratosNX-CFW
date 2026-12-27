@@ -8,13 +8,13 @@
 
 > Mantener esta sección siempre actualizada.
 
-- **Versión actual del proyecto:** `2.17.1`
+- **Versión actual del proyecto:** `2.17.2`
 - **Último release publicado en GitHub:** `2.17.0` (2026-12-25)
 - **Último commit incluido en el último release:** `1ab922161e983375ebca4caaf9dd741a65defdf9` (`1ab9221`)
 - **Repositorio destino:** `miguelito5625/StratosNX-CFW` (rama `master`)
 - **Assets por release (a partir de la siguiente publicación):**
   - `StratosNX-CFW.rar` — Paquete completo (`SD_card_root/`).
-  - `StratosNX-XCI-Loader-Light.rar` — Versión Light de XCI Loader NX para copiar y pegar sobre una instalación existente de Atmosphère.
+  - `StratosNX-XCI-Loader-Lite.rar` — Versión Lite de XCI Loader NX para copiar y pegar sobre una instalación existente de Atmosphère.
 
 ### Historial de Releases
 | Versión | Tag | Fecha | Commit base | Asset |
@@ -51,24 +51,24 @@
 
 ## 3. Procedimiento al Publicar un Nuevo Release (Solo a Petición del Usuario)
 
-**REGLA DE EJECUCIÓN NO BLOQUEANTE:** Nunca esperar internamente a que termine la subida de los assets (`StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Light.rar`) en segundo plano. Todo el proceso de publicación y carga hacia GitHub debe abrirse en una **ventana externa visible de PowerShell** donde el usuario vea el progreso en tiempo real, permitiendo que el agente responda de inmediato.
+**REGLA DE EJECUCIÓN NO BLOQUEANTE:** Nunca esperar internamente a que termine la subida de los assets (`StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Lite.rar`) en segundo plano. Todo el proceso de publicación y carga hacia GitHub debe abrirse en una **ventana externa visible de PowerShell** donde el usuario vea el progreso en tiempo real, permitiendo que el agente responda de inmediato.
 
 0. **Verificar que la depuración esté desactivada en `SD_card_root/` (OBLIGATORIO antes de empaquetar — véase [`depuracion_solo_microsd.md`](./depuracion_solo_microsd.md)):**
    - Revisar `SD_card_root/stratosnx.ini` y confirmar que `log_level=1` y `[netlog] enabled=0` (nunca `log_level=2` ni telemetría activa en el proyecto).
    - Revisar `SD_card_root/atmosphere/config/system_settings.ini` y confirmar que todas las banderas de depuración estén desactivadas (`enable_am_debug_mode = u8!0x0`, `enable_log_manager = u8!0x0`, `enable_dns_mitm_debug_log = u8!0x0`, `enable_sd_card_logging = u8!0x0`).
    - Confirmar que no existan archivos `.log`, reportes de fallo ni configuraciones/binarios temporales de depuración en `SD_card_root/` (la depuración debe existir únicamente en la microSD física de pruebas).
-   - Si cualquiera de estas opciones estaba activa en `SD_card_root/`, desactivarla/limpiarla en `SD_card_root/`, incrementar la versión si aplica, crear el commit y subirlo a GitHub (`origin`) y GitLab (`gitlab`) **antes** de comprimir `StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Light.rar` y publicar el release.
+   - Si cualquiera de estas opciones estaba activa en `SD_card_root/`, desactivarla/limpiarla en `SD_card_root/`, incrementar la versión si aplica, crear el commit y subirlo a GitHub (`origin`) y GitLab (`gitlab`) **antes** de comprimir `StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Lite.rar` y publicar el release.
 
 1. **Verificar commits nuevos y preparar notas:**
    - Ejecutar `git log <ultimo_commit_release>..HEAD --oneline` usando el hash registrado en la sección 1.
    - Confirmar que el commit actual (`HEAD`) ya está subido a `origin/master`.
-   - Redactar las **notas de versión únicamente con base en esos nuevos commits** (agrupadas por componente: Carga XCI/USB, XCI Loader NX, HomeNX/qLaunch Mod/XCIFlow/PS Vita, Sistema/CFW, etc., omitiendo ruido interno de reglas si no afecta al usuario final) e incluir una breve sección de **Descargas** diferenciando `StratosNX-CFW.rar` (paquete completo) y `StratosNX-XCI-Loader-Light.rar` (versión Light solo XCI Loader NX para quienes ya tienen Atmosphère, recordando contar con `sys-patch`/sigpatches activos, sin KIPs sueltos obsoletos en `atmosphere/kips/` y reiniciar tras copiar). Guardar las notas en `$env:TEMP\stratosnx_release_tmp\release_notes.md` (UTF-8 sin BOM).
+   - Redactar las **notas de versión únicamente con base en esos nuevos commits** (agrupadas por componente: Carga XCI/USB, XCI Loader NX, HomeNX/qLaunch Mod/XCIFlow/PS Vita, Sistema/CFW, etc., omitiendo ruido interno de reglas si no afecta al usuario final) e incluir una breve sección de **Descargas** diferenciando `StratosNX-CFW.rar` (paquete completo) y `StratosNX-XCI-Loader-Lite.rar` (versión Lite solo XCI Loader NX para quienes ya tienen Atmosphère, recordando contar con `sys-patch`/sigpatches activos, sin KIPs sueltos obsoletos en `atmosphere/kips/` y reiniciar tras copiar). Guardar las notas en `$env:TEMP\stratosnx_release_tmp\release_notes.md` (UTF-8 sin BOM).
 
-2. **Comprimir `StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Light.rar` FUERA del proyecto:**
+2. **Comprimir `StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Lite.rar` FUERA del proyecto:**
    - **NUNCA** crear archivos `.rar`, carpetas de staging ni scripts temporales dentro del repositorio `StratosNX-CFW`.
    - Usar la carpeta temporal `$env:TEMP\stratosnx_release_tmp` para empaquetar **ambos archivos** de forma que al extraer queden directamente en la raíz de la microSD:
      - **`StratosNX-CFW.rar` (paquete completo):** todo el contenido de `SD_card_root/`.
-     - **`StratosNX-XCI-Loader-Light.rar` (versión Light para usuarios con Atmosphère existente):** incluir **exclusivamente** los siguientes archivos (manteniendo su ruta relativa desde la raíz de `SD_card_root/`):
+     - **`StratosNX-XCI-Loader-Lite.rar` (versión Lite para usuarios con Atmosphère existente):** incluir **exclusivamente** los siguientes archivos (manteniendo su ruta relativa desde la raíz de `SD_card_root/`):
        - **Núcleo Atmosphère modificado (`1.12.3`) y compatibilidad:**
          - `atmosphere\package3` *(con los 4 KIPs modificados: `ams_mitm`, `sm`, `ncm` y `loader`)*
          - `atmosphere\stratosphere.romfs`
@@ -81,10 +81,10 @@
          - `switch\XCI Loader NX\XCI Loader NX.nro`
          - `switch\XCI Loader NX\versions_db.tsv`
          - `stratosnx.ini` *(verificado en modo producción)*
-       - **Complementos incluidos en la versión Light:**
+       - **Complementos incluidos en la versión Lite:**
          - `switch\.overlays\XCI-Loader-Overlay.ovl` *(overlay para Ultrahand/Tesla)*
          - `switch\xci_loader\xci_loader.nro` *(interfaz clásica v1)*
-       - **Excluidos deliberadamente de la versión Light** para no sobrescribir el entorno del usuario: `atmosphere\config\system_settings.ini`, `exosphere.ini`, `bootloader\hekate_ipl.ini`, `atmosphere\hosts\`, HomeNX/SwitchU, temas, bootmenu y demás apps Homebrew.
+       - **Excluidos deliberadamente de la versión Lite** para no sobrescribir el entorno del usuario: `atmosphere\config\system_settings.ini`, `exosphere.ini`, `bootloader\hekate_ipl.ini`, `atmosphere\hosts\`, HomeNX/SwitchU, temas, bootmenu y demás apps Homebrew.
      ```powershell
      $tempDir = Join-Path $env:TEMP 'stratosnx_release_tmp'
      if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
@@ -96,10 +96,10 @@
      & 'C:\Program Files\WinRAR\Rar.exe' a -r -m5 -idq $rarPath *
      Pop-Location
 
-     # 2) Paquete Light (solo XCI Loader NX para Atmosphere existente): StratosNX-XCI-Loader-Light.rar
-     $lightStage = Join-Path $tempDir 'light_stage'
-     $lightRarPath = Join-Path $tempDir 'StratosNX-XCI-Loader-Light.rar'
-     $lightFiles = @(
+     # 2) Paquete Lite (solo XCI Loader NX para Atmosphere existente): StratosNX-XCI-Loader-Lite.rar
+     $liteStage = Join-Path $tempDir 'lite_stage'
+     $liteRarPath = Join-Path $tempDir 'StratosNX-XCI-Loader-Lite.rar'
+     $liteFiles = @(
        'atmosphere\package3',
        'atmosphere\stratosphere.romfs',
        'bootloader\payloads\fusee.bin',
@@ -112,20 +112,20 @@
        'switch\.overlays\XCI-Loader-Overlay.ovl',
        'switch\xci_loader\xci_loader.nro'
      )
-     foreach ($rel in $lightFiles) {
+     foreach ($rel in $liteFiles) {
        $src = Join-Path 'SD_card_root' $rel
-       if (-not (Test-Path $src)) { throw "Falta archivo requerido para version Light: $src" }
-       $dst = Join-Path $lightStage $rel
+       if (-not (Test-Path $src)) { throw "Falta archivo requerido para version Lite: $src" }
+       $dst = Join-Path $liteStage $rel
        New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
        Copy-Item -Path $src -Destination $dst -Force
      }
-     Push-Location $lightStage
-     & 'C:\Program Files\WinRAR\Rar.exe' a -r -m5 -idq $lightRarPath *
+     Push-Location $liteStage
+     & 'C:\Program Files\WinRAR\Rar.exe' a -r -m5 -idq $liteRarPath *
      Pop-Location
      ```
 
 3. **Generar script de publicación y abrirlo en una ventana externa visible de PowerShell:**
-   - Crear el script `$env:TEMP\stratosnx_release_tmp\publicar_release.ps1` ya prellenado con todos los datos del release (`VERSION`, `TAG`, `COMMIT_FULL`, `COMMIT_SHORT`, `FECHA`, ruta del repositorio, `rarPath`, `lightRarPath`, `notesPath`) que ejecute en orden:
+   - Crear el script `$env:TEMP\stratosnx_release_tmp\publicar_release.ps1` ya prellenado con todos los datos del release (`VERSION`, `TAG`, `COMMIT_FULL`, `COMMIT_SHORT`, `FECHA`, ruta del repositorio, `rarPath`, `liteRarPath`, `notesPath`) que ejecute en orden:
      1. Crear el release en GitHub sin bloquear por los assets:
         ```powershell
         & 'C:\Program Files\GitHub CLI\gh.exe' release create "v$Version" `
@@ -134,12 +134,12 @@
           --title "StratosNX CFW v$Version" `
           --notes-file $NotesPath
         ```
-     2. Obtener la `upload_url` del release (`gh api repos/miguelito5625/StratosNX-CFW/releases/tags/v$Version --jq .upload_url`) y el token (`gh auth token`), y subir **ambos archivos** (`StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Light.rar`) uno tras otro mostrando **barra de progreso en tiempo real** (porcentaje, velocidad y tiempo restante) mediante `curl.exe --fail --progress-bar ... -o "$RespPath"` **sin canalizar a `| Out-Host`** (para que `curl.exe` dibuje la barra TTY en vivo), con `gh release upload` como respaldo.
-     3. Verificar que **ambos assets** (`StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Light.rar`) quedaron en estado `"uploaded"` con `gh release view "v$Version" --repo miguelito5625/StratosNX-CFW --json tagName,name,url,assets`.
+     2. Obtener la `upload_url` del release (`gh api repos/miguelito5625/StratosNX-CFW/releases/tags/v$Version --jq .upload_url`) y el token (`gh auth token`), y subir **ambos archivos** (`StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Lite.rar`) uno tras otro mostrando **barra de progreso en tiempo real** (porcentaje, velocidad y tiempo restante) mediante `curl.exe --fail --progress-bar ... -o "$RespPath"` **sin canalizar a `| Out-Host`** (para que `curl.exe` dibuje la barra TTY en vivo), con `gh release upload` como respaldo.
+     3. Verificar que **ambos assets** (`StratosNX-CFW.rar` y `StratosNX-XCI-Loader-Lite.rar`) quedaron en estado `"uploaded"` con `gh release view "v$Version" --repo miguelito5625/StratosNX-CFW --json tagName,name,url,assets`.
      4. Si la verificación de ambos assets fue exitosa:
-        - Actualizar automáticamente `.agents/rules/releases_github.md` (`Último release publicado en GitHub`, `Último commit incluido en el último release` y nueva fila en **Historial de Releases** registrando ambos assets: `StratosNX-CFW.rar`, `StratosNX-XCI-Loader-Light.rar`).
+        - Actualizar automáticamente `.agents/rules/releases_github.md` (`Último release publicado en GitHub`, `Último commit incluido en el último release` y nueva fila en **Historial de Releases** registrando ambos assets: `StratosNX-CFW.rar`, `StratosNX-XCI-Loader-Lite.rar`).
         - Guardar el registro con `git add .agents/rules/releases_github.md`, `git commit -m "docs(.agents): registrar release v$Version (commit base $CommitShort)"` y subirlo con `git push -u origin master` y `git push gitlab master`.
-        - Eliminar ambos archivos `.rar`, `light_stage` y todos los archivos temporales de `$env:TEMP\stratosnx_release_tmp` (dejando el árbol de Git limpio).
+        - Eliminar ambos archivos `.rar`, `lite_stage` y todos los archivos temporales de `$env:TEMP\stratosnx_release_tmp` (dejando el árbol de Git limpio).
      5. Mostrar un resumen claro en pantalla con la URL final del release y ambos assets verificados (o el error exacto si algo falló) y mantener la ventana abierta para que el usuario pueda revisarlo.
    - **IMPORTANTE — Cómo lanzar la ventana externa visible sin que sea cerrada al terminar el comando del agente:**
      - **NO** usar `Start-Process powershell.exe` ni `Start-Process explorer.exe` directamente desde el shell del agente, porque el `Job Object` de Windows del comando (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) cierra/mata los procesos hijos al finalizar la llamada de herramienta y la ventana nunca llega a verse.
@@ -164,5 +164,5 @@
 4. **Responder inmediatamente al usuario:**
    - Una vez confirmada la creación de ambos `.rar` y el lanzamiento de la ventana externa de PowerShell, **terminar el turno de inmediato** (sin esperar la subida ni consultar su estado), indicando al usuario:
      - Que se abrió la ventana de PowerShell con el progreso en vivo de la subida.
-     - La versión (`v<VERSION>`), commit base, tamaño de `StratosNX-CFW.rar` y de `StratosNX-XCI-Loader-Light.rar`, y el resumen de notas incluidas.
+     - La versión (`v<VERSION>`), commit base, tamaño de `StratosNX-CFW.rar` y de `StratosNX-XCI-Loader-Lite.rar`, y el resumen de notas incluidas.
      - Que la propia ventana limpiará los archivos temporales y actualizará/subirá `releases_github.md` al completar la carga.
