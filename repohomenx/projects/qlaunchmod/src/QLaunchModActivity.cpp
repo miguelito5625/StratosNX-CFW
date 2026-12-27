@@ -265,9 +265,11 @@ bool QLaunchModActivity::onCreate() {
     m_nifmReady = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
 #endif
 
-    m_backdrop.initResources(app().gpu(), app().renderer());
+    // Defer loading the 4 circular PNG action icons off the UI thread (vector
+    // fallbacks render on frame 0 with zero synchronous SD PNG reads).
+    const bool appSuspended = (!m_atBoot && (m_startRunning || m_startSuspended != 0));
 
-    // Instant cached catalog for frame 0 (zero synchronous USB I/O on UI thread)
+    // Instant cached catalog for frame 0 (zero synchronous USB/SD scan while an app is suspended)
     m_xci.init();
     m_allCartridges = m_xci.loadQuickList(cards::XciFilter::All);
     rebuildOverlayCartridgeList(false);
@@ -278,37 +280,49 @@ bool QLaunchModActivity::onCreate() {
     std::uint64_t cachedSdFp = 0;
     const bool hasStorageCache = m_xci.loadQuickStorageCache(cachedStorage, cachedUsbValid, cachedUsbGen, &cachedSdFp);
 
-    bool curUsbValid = false;
-    std::uint32_t curUsbGen = 0;
-    cards::XciManager::peekUsbStateHeader(curUsbValid, curUsbGen);
-    const std::uint64_t curSdFp = cards::XciManager::computeSdGamesFingerprint();
-    const bool hasDirtyFlag = cards::XciManager::hasRescanFlag();
-    const bool usbUnchanged = hasStorageCache &&
-                              (curUsbValid == cachedUsbValid) &&
-                              (!curUsbValid || curUsbGen == cachedUsbGen);
-    const bool sdUnchanged  = hasStorageCache && !hasDirtyFlag &&
-                              (cachedSdFp != 0) && (curSdFp == cachedSdFp);
-
-    if (usbUnchanged && sdUnchanged) {
-        m_storageSummary = cachedStorage;
-        m_xci.seedQuickUsbState(curUsbValid, curUsbGen, cachedStorage, curSdFp);
-        m_hasUsbBaseline = true;
-        m_skipAutoXciScan = (!m_atBoot && !m_allCartridges.empty());
-    } else {
+    if (appSuspended) {
         m_storageSummary = hasStorageCache ? cachedStorage : m_xci.summary();
-        m_skipAutoXciScan = false;
+        if (hasStorageCache) {
+            m_xci.seedQuickUsbState(cachedUsbValid, cachedUsbGen, cachedStorage, cachedSdFp);
+            m_hasUsbBaseline = true;
+        }
+        m_skipAutoXciScan = !m_allCartridges.empty();
+        m_deferredResumeScans = true;
+    } else {
+        bool curUsbValid = false;
+        std::uint32_t curUsbGen = 0;
+        cards::XciManager::peekUsbStateHeader(curUsbValid, curUsbGen);
+        const std::uint64_t curSdFp = cards::XciManager::computeSdGamesFingerprint();
+        const bool hasDirtyFlag = cards::XciManager::hasRescanFlag();
+        const bool usbUnchanged = hasStorageCache &&
+                                  (curUsbValid == cachedUsbValid) &&
+                                  (!curUsbValid || curUsbGen == cachedUsbGen);
+        const bool sdUnchanged  = hasStorageCache && !hasDirtyFlag &&
+                                  (cachedSdFp != 0) && (curSdFp == cachedSdFp);
+
+        if (usbUnchanged && sdUnchanged) {
+            m_storageSummary = cachedStorage;
+            m_xci.seedQuickUsbState(curUsbValid, curUsbGen, cachedStorage, curSdFp);
+            m_hasUsbBaseline = true;
+            m_skipAutoXciScan = (!m_atBoot && !m_allCartridges.empty());
+        } else {
+            m_storageSummary = hasStorageCache ? cachedStorage : m_xci.summary();
+            m_skipAutoXciScan = false;
+        }
     }
 
     updateLocalClock(false);
     updateSystemStatus(false);
-    startStorageRefresh();
+    if (!appSuspended) {
+        startStorageRefresh();
+    }
 
     std::vector<cards::Game> cachedGames, cachedHb;
     if (cards::loadLists(cachedGames, cachedHb)) {
         m_rawInstalledGames = std::move(cachedGames);
         m_lists[2] = xciflow::filterAppletNroApps(cachedHb);
         rebuildFilteredInstalled();
-        if (!m_atBoot && !m_fromApplet && !m_rawInstalledGames.empty()) {
+        if (!m_atBoot && !m_rawInstalledGames.empty()) {
             m_skipAutoInstalledRefresh = true;
         }
     } else {
@@ -319,18 +333,9 @@ bool QLaunchModActivity::onCreate() {
     loadNextendoDiskCache();
     m_wasWifiConnected = m_sysStatus.wifiConnected;
 
-    m_artCache.start(&m_xci, fontBold);
-    prefetchArt();
-    m_jingles.setEnabled(m_cartridgeSoundsEnabled, m_audio);
-    m_jingles.start([this]() { return ensureNextendoNetworkReady(); });
-
-    m_usersJob = std::async(std::launch::async, []() {
-        pinWorkerCore();
-        return cards::listUsers();
-    });
-
     // Start on the classic HOME Menu without opening the overlay automatically;
-    // the user opens the arched cartridge overlay on demand by pressing Y (or the XCI button).
+    // set overlay state BEFORE prefetchArt() so closed overlay cartridges are not
+    // queued from SD until the user actually opens the overlay with Y.
     m_overlayOpenTarget = false;
     m_overlayAnim = 0.f;
     m_overlayAnimDur = 0.42f;
@@ -349,12 +354,25 @@ bool QLaunchModActivity::onCreate() {
         }
     }
     m_homeActionSel = 0;
+
+    m_artCache.start(&m_xci, fontBold);
+    prefetchArt();
+    m_jingles.setEnabled(m_cartridgeSoundsEnabled, m_audio);
+    if (!appSuspended) {
+        ensureJinglesStarted();
+    }
+
+    m_usersJob = std::async(std::launch::async, []() {
+        pinWorkerCore();
+        return cards::listUsers();
+    });
+
     app().requestRedraw();
 
 #ifdef SWITCHU_MENU
     const float ms = static_cast<float>(armTicksToNs(armGetSystemTick() - tStart)) / 1e6f;
-    DebugLog::log("[qlaunchmod] onCreate ready in %.1f ms (atBoot=%d xci=%zu apps=%zu nro=%zu)",
-                  ms, m_atBoot ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size());
+    DebugLog::log("[qlaunchmod] onCreate ready in %.1f ms (atBoot=%d appSus=%d xci=%zu apps=%zu nro=%zu)",
+                  ms, m_atBoot ? 1 : 0, appSuspended ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size());
 #endif
     return true;
 }
@@ -372,6 +390,7 @@ void QLaunchModActivity::onDestroy() {
     if (m_xciScanJob.valid()) m_xciScanJob.wait();
     if (m_listsJob.valid()) m_listsJob.wait();
     if (m_storageJob.valid()) m_storageJob.wait();
+    if (m_backdropIconsJob.valid()) m_backdropIconsJob.wait();
     if (m_usersJob.valid()) m_usersJob.wait();
     if (m_usbPollJob.valid()) m_usbPollJob.wait();
     if (m_nextendoJob.valid()) m_nextendoJob.wait();
@@ -454,6 +473,9 @@ void QLaunchModActivity::openArcOverlay(OverlayCategory cat, bool playSfx) {
     m_overlayOpenTarget = true;
     m_overlayAnimDur = 0.42f;
     clearTransientInputState();
+    if (runningTitleId() == 0) {
+        ensureJinglesStarted();
+    }
     prefetchArt();
     if (playSfx) m_audio.play("overlay_open");
     app().requestRedraw();
@@ -604,12 +626,23 @@ void QLaunchModActivity::activateHomeAction(int idx) {
     }
 }
 
+void QLaunchModActivity::ensureJinglesStarted() {
+    if (m_jinglesStarted) return;
+    m_jinglesStarted = true;
+    m_jingles.setEnabled(m_cartridgeSoundsEnabled, m_audio);
+    m_jingles.start([this]() { return ensureNextendoNetworkReady(); });
+}
+
 void QLaunchModActivity::startInitialScans() {
+    if (runningTitleId() != 0) {
+        m_deferredResumeScans = true;
+        return;
+    }
     if (!m_skipAutoXciScan) {
         startXciScan(false);
     }
     if (!m_skipAutoInstalledRefresh) {
-        startInstalledRefresh();
+        startInstalledRefresh(/*syncForwarderIcons=*/m_atBoot, /*refreshFromNs=*/m_atBoot);
     }
 }
 
@@ -622,15 +655,17 @@ void QLaunchModActivity::startXciScan(bool forceRefresh) {
     });
 }
 
-void QLaunchModActivity::startInstalledRefresh(bool refreshFromNs) {
+void QLaunchModActivity::startInstalledRefresh(bool syncForwarderIcons, bool refreshFromNs) {
     if (m_listsJob.valid()) return;
-    m_listsJob = std::async(std::launch::async, [refreshFromNs]() {
+    m_listsJob = std::async(std::launch::async, [syncForwarderIcons, refreshFromNs]() {
         pinWorkerCore();
         LoadedLists out;
         out.rawGames = cards::listGames();
         out.nroApps = xciflow::filterAppletNroApps(cards::listHomebrew());
         cards::saveLists(out.rawGames, out.nroApps);
-        out.refreshedIconIds = syncHomebrewForwarderIcons(out.rawGames, out.nroApps, refreshFromNs);
+        if (syncForwarderIcons) {
+            out.refreshedIconIds = syncHomebrewForwarderIcons(out.rawGames, out.nroApps, refreshFromNs);
+        }
         enrichInstalledAndNroMetadata(out.rawGames, out.nroApps);
         return out;
     });
@@ -809,22 +844,28 @@ void QLaunchModActivity::rebuildHomeRowTiles() {
 }
 
 void QLaunchModActivity::prefetchArt() {
-    // 1. Prefetch active overlay items (cartridges or square icons)
-    const auto& list = activeList();
-    if (!list.empty()) {
-        m_artCache.prefetch(list, activeSel(), activeArtStyle());
+    // 1. Prefetch active overlay items ONLY when the overlay is open or animating open
+    // (avoids queueing SD vgc_cache/covers reads while on the base HOME row).
+    if (m_overlayOpenTarget || m_overlayAnim > 0.05f) {
+        const auto& list = activeList();
+        if (!list.empty()) {
+            m_artCache.prefetch(list, activeSel(), activeArtStyle());
+        }
     }
-    // 1b. Also keep the currently mounted cartridge's Cartridge art warm for instant top-right eject animations!
+    // 1b. Keep the currently mounted cartridge's Cartridge art warm for the top-right slot
     if (const cards::Game* mc = findMountedCartridge()) {
         m_artCache.prefetchRange({*mc}, 0, 1, 0, xciflow::ArtStyle::Cartridge);
     }
-    // 2. Also prefetch square icons for visible tiles on the classic Switch HOME row behind the overlay!
+    // 2. Prefetch square icons for visible tiles on the classic Switch HOME row
     if (!m_homeTiles.empty()) {
         std::vector<cards::Game> rowGames;
         rowGames.reserve(m_homeTiles.size());
         for (const auto& t : m_homeTiles) rowGames.push_back(t.game);
         const int focusRow = std::clamp(m_homeTileSel, 0, static_cast<int>(rowGames.size()) - 1);
-        m_artCache.prefetchRange(rowGames, std::max(0, focusRow - 2), 7, focusRow, xciflow::ArtStyle::SquareIcon);
+        const bool appSuspended = (runningTitleId() != 0);
+        const int radiusBefore = appSuspended ? 1 : 2;
+        const int count = appSuspended ? 5 : 7;
+        m_artCache.prefetchRange(rowGames, std::max(0, focusRow - radiusBefore), count, focusRow, xciflow::ArtStyle::SquareIcon);
     }
 }
 
@@ -1456,6 +1497,7 @@ void QLaunchModActivity::launchMountedCartridgeWithUser(const cards::Game& g, Ac
     m_jingles.stopPlayback(m_audio);
     m_audio.play("launch_game");
     saveViewState();
+    cards::flushWrites();
     AppletLauncher::restoreHbmenu();
     if (!m_launcher.requestLaunch(tid, uid)) {
         m_opState = OpState::Idle;
@@ -1508,6 +1550,7 @@ void QLaunchModActivity::launchInstalledAppWithUser(const cards::Game& g, Accoun
     m_nextendoStop.store(true, std::memory_order_relaxed);
     m_audio.play("launch_game");
     saveViewState();
+    cards::flushWrites();
     AppletLauncher::restoreHbmenu();
     if (!m_launcher.requestLaunch(g.id, uid)) {
         m_opState = OpState::Idle;
@@ -1527,6 +1570,7 @@ void QLaunchModActivity::launchAppletNro(const cards::Game& g) {
     m_jingles.stopPlayback(m_audio);
     m_audio.play("launch_game");
     saveViewState();
+    cards::flushWrites();
 #ifdef SWITCHU_MENU
     if (!m_launcher.launchNroApplet(g.path)) {
         m_nextendoStop.store(false, std::memory_order_relaxed);
@@ -1771,7 +1815,7 @@ void QLaunchModActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
     m_modalItems.push_back({"Re-escanear XCI (microSD y USB)", [this]() {
         closeModal();
         startXciScan(true);
-        startInstalledRefresh();
+        startInstalledRefresh(/*syncForwarderIcons=*/true, /*refreshFromNs=*/true);
         showToast("Escaneando cartuchos y aplicaciones...");
     }, false});
 
@@ -2221,7 +2265,7 @@ void QLaunchModActivity::ensureConsoleSettings() {
     host.onEjectCartridge = [this]() { beginEject(); };
     host.onRescanXci = [this]() {
         startXciScan(true);
-        startInstalledRefresh();
+        startInstalledRefresh(/*syncForwarderIcons=*/true, /*refreshFromNs=*/true);
     };
     host.onSelectTheme = [this](const char* styleId, const char* displayName) {
         m_jingles.stopPlayback(m_audio);
@@ -2394,6 +2438,12 @@ void QLaunchModActivity::pumpDaemon() {
                 m_launcher.setAppHasForeground(false);
                 m_launcher.setSuspendedTitleId(0);
                 rebuildHomeRowTiles();
+                if (m_deferredResumeScans) {
+                    m_deferredResumeScans = false;
+                    startStorageRefresh();
+                    ensureJinglesStarted();
+                    m_hotplugTimer = 1.2f;
+                }
                 auto cb = std::move(m_pendingAfterClose);
                 m_pendingAfterClose = nullptr;
                 if (cb) cb();
@@ -2748,13 +2798,42 @@ void QLaunchModActivity::onUpdate(float dt) {
 
     if (m_asleep) return;
 
-    if (!m_audioStarted && m_time > 0.20f) {
+    const bool appSuspendedNow = (runningTitleId() != 0);
+
+    // Load the 4 circular PNG action icons off the UI thread after frame 0 / MenuReady
+    const float iconsDelay = appSuspendedNow ? 0.35f : 0.06f;
+    if (!m_backdropIconsStarted && m_time > iconsDelay) {
+        m_backdropIconsStarted = true;
+        m_backdropIconsJob = std::async(std::launch::async, []() {
+            pinWorkerCore();
+            return QLaunchHomeBackdrop::readActionIconFiles();
+        });
+    }
+    if (m_backdropIconsJob.valid() &&
+        m_backdropIconsJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto loadedIcons = m_backdropIconsJob.get();
+        if (!loadedIcons.empty()) {
+            m_backdrop.uploadActionIcons(app().gpu(), app().renderer(), loadedIcons);
+            app().requestRedraw();
+        }
+    }
+
+    // Defer loading the 27 qlaunchmod SFX files longer when returning over a suspended app
+    // so they never contend with the 2 FS sessions during initial HOME presentation.
+    const float audioDelay = appSuspendedNow ? 0.85f : 0.25f;
+    if (!m_audioStarted && m_time > audioDelay) {
         m_audioStarted = true;
         // Load authentic Nintendo Switch HOME Menu SFX pack exclusively for qLaunch Mod
+#ifdef SWITCHU_MENU
+        m_audio.setSfxSearchDirs({
+            "sdmc:/switch/SwitchU/sounds/qlaunchmod/sfx",
+        });
+#else
         m_audio.setSfxSearchDirs({
             "sdmc:/switch/SwitchU/sounds/qlaunchmod/sfx",
             "romfs:/sounds/qlaunchmod/sfx",
         });
+#endif
         m_audio.setMusic(false, 0);
         m_audio.setSounds(m_uiSoundsEnabled, m_uiSoundVolume);
         m_audio.start();
@@ -2765,9 +2844,9 @@ void QLaunchModActivity::onUpdate(float dt) {
     }
 
     if (m_audioStarted) m_audio.update();
-    if (m_jingles.update(clampedDt, m_audio)) app().requestRedraw();
-    if (m_initialScansStarted && m_cartridgeSoundsEnabled &&
-        m_sysStatus.wifiConnected && !m_allCartridges.empty() && !isBusy()) {
+    if (m_jinglesStarted && m_jingles.update(clampedDt, m_audio)) app().requestRedraw();
+    if (m_jinglesStarted && m_initialScansStarted && !appSuspendedNow && m_overlayOpenTarget &&
+        m_cartridgeSoundsEnabled && m_sysStatus.wifiConnected && !m_allCartridges.empty() && !isBusy()) {
         m_jingles.syncForCartridges(m_allCartridges, true, false);
     }
 
@@ -2944,9 +3023,9 @@ void QLaunchModActivity::onUpdate(float dt) {
         app().requestRedraw();
     }
 
-    // Periodic USB hot-plug polling every 1.2s
+    // Periodic USB hot-plug polling every 1.2s (paused while an app is minimized to avoid SD/exFAT contention)
     m_hotplugTimer += clampedDt;
-    if (m_initialScansStarted && m_hotplugTimer >= 1.2f && !m_usbPollJob.valid() &&
+    if (m_initialScansStarted && !appSuspendedNow && m_hotplugTimer >= 1.2f && !m_usbPollJob.valid() &&
         !m_xciScanJob.valid() && !isBusy()) {
         m_hotplugTimer = 0.f;
         m_usbPollJob = std::async(std::launch::async, [this]() {
