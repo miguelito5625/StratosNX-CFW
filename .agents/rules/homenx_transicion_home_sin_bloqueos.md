@@ -24,10 +24,11 @@ description: Regla obligatoria permanente para evitar bloqueos y congelamientos 
 ## 4. Prohibido Llamar a `Join` sin Timeout en el `daemon`
 - Toda llamada de cierre/finalización en el hilo principal del `daemon` —incluyendo `ApplicationSession::checkFinished()` (`repohomenx/projects/daemon/src/app_manager.cpp`) y `menu_la::checkFinished()` (`repohomenx/projects/daemon/src/menu_launcher.hpp`)— debe usar siempre una espera con timeout acotado (`joinWithin` / `eventWait`) antes de `appletApplicationJoin()` o `appletHolderJoin()`, garantizando que una app o applet atascado jamás bloquee el botón HOME.
 
-## 5. Cierre Limpio de Aplicaciones Homebrew Antes de Lanzar `PhotoViewer`
-- En `launchPendingHomeMenu()` (`repohomenx/projects/daemon/src/main.cpp`), cuando `mode != MenuStartMode::WakeUp` y hay una aplicación en ejecución, cerrar limpiamente con timeout acotado (`daemon::app::terminateWithin(2.5 s, ...)`) **antes** de registrar ECS y arrancar `PhotoViewer` (`010000000000100D`) cualquier sesión Homebrew:
-  1. **Homebrew en juego prestado de HomeNX** (`g_homebrewHostTitleId != 0`),
-  2. **Forwarders Homebrew instalados (`(titleId >> 56) == 0x05`)** —como Tinfoil/HBMenu `050000BADDAD0000`, XCI Loader NX V2 `055843494C440000`, Sphaira, Goldleaf, etc.—, y
-  3. **Las 3 apps propias de StratosNX** (**XCI Loader NX V2**, **XCI Loader NX V1** y **NX XCI Converter**) incluso si se abren con `R` sobre un título `01...` (detectadas mediante `sdmc:/config/SwitchU/stratos_close_on_home.pid`).
-- **Excepciones opcionales:** los juegos comerciales (`01...`, incluidos los XCI montados) **siempre permanecen minimizados** al pulsar HOME; en **modo reposo (`MenuStartMode::WakeUp`)** ninguna app se cierra; y cualquier `TitleID` concreto puede excluirse del cierre en HOME listándolo (uno por línea en hexadecimal) en `sdmc:/config/SwitchU/keep_on_home.txt` (o desactivar globalmente con `sdmc:/config/SwitchU/keep_homebrew_on_home`).
-- Las 3 apps propias mantienen el marcador `stratos_close_on_home.pid` al iniciar en modo Aplicación y lo eliminan al salir limpiamente; el `daemon` también limpia cualquier marcador residual al arrancar y en cada lanzamiento/salida de aplicación.
+## 5. Cierre Selectivo y Limpio de las Apps Propias de StratosNX Antes de Lanzar `PhotoViewer`
+- En `launchPendingHomeMenu()` (`repohomenx/projects/daemon/src/main.cpp`), cuando `mode != MenuStartMode::WakeUp` y la aplicación en ejecución corresponde **únicamente** a una de las 3 apps propias de StratosNX:
+  - **XCI Loader NX V2** (vía fast-path por forwarder `0x055843494C440000` o mediante el marcador de ejecución `sdmc:/config/SwitchU/stratos_close_on_home.pid`),
+  - **XCI Loader NX V1** (`xci_loader.nro`, vía `stratos_close_on_home.pid`), o
+  - **NX XCI Converter** (`NXXCIConverter.nro`, vía `stratos_close_on_home.pid`),
+  cerrarla limpiamente con timeout acotado (`daemon::app::terminateWithin(2.5 s, "home-stratos-app")`, salvo opt-out `sdmc:/config/SwitchU/keep_stratos_apps_on_home`) **antes** de registrar ECS y arrancar `PhotoViewer` (`010000000000100D`).
+- Las 3 apps deben escribir `stratos_close_on_home.pid` (`tid=<ProgramId>\napp=<nombre>\n`) al iniciar en modo Aplicación y eliminarlo al salir limpiamente; el `daemon` también limpia cualquier marcador residual al arrancar y en cada lanzamiento/salida de aplicación.
+- **Todas las demás aplicaciones** —incluyendo juegos comerciales (`01...`), otros forwarders Homebrew (`05...`, como Sphaira, Tinfoil, RetroArch, etc.) y homebrew en modo título prestado distinto a nuestras 3 apps— **permanecen minimizadas normalmente** al pulsar HOME. En transiciones de reposo (`MenuStartMode::WakeUp`), nuestras 3 apps también permanecen abiertas.

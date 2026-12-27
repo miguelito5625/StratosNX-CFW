@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 
 namespace qlaunchmod {
 namespace {
@@ -201,59 +200,6 @@ void QLaunchHomeBackdrop::initResources(nxui::GpuDevice& gpu, nxui::Renderer& re
     tryLoadIcon(gpu, ren, m_actionIcons[4],
                 "sdmc:/switch/SwitchU/icons/power.png",
                 "romfs:/icons/power.png");
-}
-
-std::vector<QLaunchHomeBackdrop::LoadedActionIcon> QLaunchHomeBackdrop::readActionIconFiles() {
-    struct Spec {
-        int slot;
-        const char* primary;
-        const char* secondary;
-    };
-    static constexpr Spec kSpecs[] = {
-        {1, "sdmc:/switch/SwitchU/icons/album.png",      "romfs:/icons/album.png"},
-        {2, "sdmc:/switch/SwitchU/icons/controller.png", "romfs:/icons/controller.png"},
-        {3, "sdmc:/switch/SwitchU/icons/settings.png",   "romfs:/icons/settings.png"},
-        {4, "sdmc:/switch/SwitchU/icons/power.png",      "romfs:/icons/power.png"},
-    };
-
-    auto readFileBytes = [](const char* path, std::vector<std::uint8_t>& out) -> bool {
-        if (!path || !path[0]) return false;
-        std::ifstream in(path, std::ios::binary | std::ios::ate);
-        if (!in) return false;
-        const auto sz = in.tellg();
-        if (sz <= 16 || sz > (2 * 1024 * 1024)) return false;
-        out.resize(static_cast<std::size_t>(sz));
-        in.seekg(0);
-        if (!in.read(reinterpret_cast<char*>(out.data()), sz)) {
-            out.clear();
-            return false;
-        }
-        return true;
-    };
-
-    std::vector<LoadedActionIcon> loaded;
-    loaded.reserve(4);
-    for (const auto& sp : kSpecs) {
-        LoadedActionIcon item;
-        item.slot = sp.slot;
-        bool ok = readFileBytes(sp.primary, item.bytes);
-#ifndef SWITCHU_MENU
-        if (!ok) ok = readFileBytes(sp.secondary, item.bytes);
-#endif
-        if (ok && !item.bytes.empty()) {
-            loaded.push_back(std::move(item));
-        }
-    }
-    return loaded;
-}
-
-void QLaunchHomeBackdrop::uploadActionIcons(nxui::GpuDevice& gpu, nxui::Renderer& ren,
-                                            const std::vector<LoadedActionIcon>& icons) {
-    for (const auto& item : icons) {
-        if (item.slot < 0 || item.slot >= kActionCount || item.bytes.empty()) continue;
-        m_actionIcons[static_cast<std::size_t>(item.slot)].loadFromMemory(
-            gpu, ren, item.bytes.data(), item.bytes.size(), 128);
-    }
 }
 
 void QLaunchHomeBackdrop::clearResources() {

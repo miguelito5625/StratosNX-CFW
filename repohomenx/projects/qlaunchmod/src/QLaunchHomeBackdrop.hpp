@@ -58,15 +58,7 @@ public:
         float insertedBubbleAlpha = 0.f;
     };
 
-    struct LoadedActionIcon {
-        int slot = 0;
-        std::vector<std::uint8_t> bytes;
-    };
-
     void initResources(nxui::GpuDevice& gpu, nxui::Renderer& ren);
-    static std::vector<LoadedActionIcon> readActionIconFiles();
-    void uploadActionIcons(nxui::GpuDevice& gpu, nxui::Renderer& ren,
-                           const std::vector<LoadedActionIcon>& icons);
     void clearResources();
 
     void draw(nxui::Renderer& r,
