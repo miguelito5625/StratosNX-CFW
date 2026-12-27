@@ -38,9 +38,27 @@
 
 ## Quick Setup
 
-1. Copy the contents of `SD_card_root/` to the root of your microSD card.
+In the GitHub **Releases** section, two packages are available depending on your setup:
+
+### Option 1 — Full Pack (`StratosNX-CFW.rar`)
+Best if you want the complete **StratosNX CFW** experience (StratosNX Bootmenu, patched Atmosphère, HomeNX/XCIFlow, XCI Loader NX, and extras).
+
+1. Extract `StratosNX-CFW.rar` (or copy the contents of `SD_card_root/`) to the root of your microSD card.
 2. Boot into CFW using Hekate / Atmosphère (pre-patched `package3` included).
 3. Launch **XCI Loader NX** or use **XCIFlow (HomeNX)** to mount `.xci` files from microSD or USB and start your games or homebrew.
+
+### Option 2 — Light Version (`StratosNX-XCI-Loader-Light.rar`) for Existing Atmosphère Users
+Designed for users who **already have their own Atmosphère setup** and only want to add **XCI Loader NX** without overwriting their configs (`system_settings.ini`, `exosphere.ini`, `hekate_ipl.ini`, `hosts`), themes, HomeNX, or other homebrew apps.
+
+- **What's included?**
+  - `atmosphere/package3` (with the 4 patched KIPs: `ams_mitm`, `sm`, `ncm`, and `loader`, built on **Atmosphère 1.12.3**), along with `atmosphere/stratosphere.romfs` and `bootloader/payloads/fusee.bin` to keep version compatibility aligned.
+  - `atmosphere/contents/4200000000000562/` (XCI Loader sysmodule: `exefs.nsp`, `flags/boot2.flag`, and `toolbox.json`).
+  - `switch/XCI Loader NX/` (`XCI Loader NX.nro` and `versions_db.tsv`) plus `stratosnx.ini` at the SD root.
+  - Included extras: `switch/.overlays/XCI-Loader-Overlay.ovl` (for Ultrahand/Tesla) and `switch/xci_loader/xci_loader.nro` (classic interface).
+- **Installation:**
+  1. Copy and paste the contents of `StratosNX-XCI-Loader-Light.rar` to the root of your microSD card, allowing it to overwrite the base Atmosphère files (`package3`, `stratosphere.romfs`, and `fusee.bin`).
+  2. Make sure your signature patches / `sys-patch` are active and verify that **no stale loose KIPs** (`ams_mitm.kip`, `ncm.kip`, `sm.kip`, or `loader.kip`) exist inside `atmosphere/kips/`.
+  3. Reboot your console and launch **XCI Loader NX** from the Homebrew Menu (or via the overlay if you use Ultrahand/Tesla).
 
 ---
 
