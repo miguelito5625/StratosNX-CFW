@@ -927,6 +927,7 @@ private:
     bool m_startRunning = false;
     bool m_atBoot = true;
     bool m_fromApplet = false; // back from one of Nintendo's screens (not from a game)
+    bool m_menuReadySent = false; // notifies daemon (MenuReady) so startup watchdog knows CardsNX is up
     bool m_startedOk = false;  // it ran a moment: not a start that crashes (kCardsStarting)
     int m_reopenSec = -1, m_reopenRow = 0; // Settings comes back where it was (rememberSheet)
     void rememberSheet();

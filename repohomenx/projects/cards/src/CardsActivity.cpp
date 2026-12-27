@@ -8431,6 +8431,10 @@ void CardsActivity::onUpdate(float dt) {
     (void)firstUpdate;
     updateSpotify();
 #ifdef SWITCHU_MENU
+    if (!m_menuReadySent) {
+        m_menuReadySent = true;
+        switchu::menu::smi_cmd::menuReady();
+    }
     switchu::timebudget::poll(); // the clock, once the time service has a session to spare
     if (!m_startedOk && m_time > 3.f) {
         m_startedOk = true;
