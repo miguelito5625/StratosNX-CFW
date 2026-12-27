@@ -698,6 +698,17 @@ namespace ams::mitm::fs {
             }
         }
 
+        /* Cola FIFO de concurrencia microSD (max 2 ops SD simultaneas) para aplicaciones/homebrew no-sistema,
+         * evitando que multiples hilos de un NRO saturen fsp-srv/exFAT. Qlaunch, PhotoViewer y servicios
+         * del sistema mantienen paso directo prioritario sin cola. */
+        const bool is_user_app_or_hbl =
+            !is_system_home_or_applet &&
+            !ncm::IsSystemProgramId(m_client_info.program_id) &&
+            (m_client_info.override_status.IsHbl() ||
+             ncm::IsApplicationId(m_client_info.program_id) ||
+             ((cli_pid >> 56) == 0x05u));
+        const bool want_sd_queue = is_user_app_or_hbl && !is_sd_only_manager;
+
         const bool want_deep_mon =
             sdmon::IsDeepTraceEnabled() &&
             !is_system_home_or_applet &&
@@ -705,7 +716,7 @@ namespace ams::mitm::fs {
 
         sdmon::RecordSdMount(cli_pid, want_usb_overlay, want_deep_mon);
 
-        R_UNLESS(want_usb_overlay || want_deep_mon, sm::mitm::ResultShouldForwardToSession());
+        R_UNLESS(want_usb_overlay || want_deep_mon || want_sd_queue, sm::mitm::ResultShouldForwardToSession());
 
         /* Abrir SD usando la sesion forward propia del cliente (m_forward_service) en lugar de compartir la sesion
          * global g_fsSrv de ams_mitm; mantener viva m_forward_service hasta cerrar sd_fs, y envolver con
@@ -727,8 +738,8 @@ namespace ams::mitm::fs {
         }
         R_UNLESS(target_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
 
-        /* Monitorear siempre handles envueltos (para que active_sd_handles y ops/s reflejen actividad en vivo). */
-        target_fs = sdmon::CreateMonitoredFileSystem(std::move(target_fs), cli_pid, want_usb_overlay, want_deep_mon);
+        /* Monitorear y encolar (max 2 ops concurrentes en FIFO) todos los handles SD de apps/homebrew. */
+        target_fs = sdmon::CreateMonitoredFileSystem(std::move(target_fs), cli_pid, want_usb_overlay, want_deep_mon, want_sd_queue);
         R_UNLESS(target_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
 
         SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(target_fs), true, std::move(fwd_keepalive));

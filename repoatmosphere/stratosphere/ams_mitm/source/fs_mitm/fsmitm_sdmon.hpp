@@ -24,6 +24,10 @@ namespace ams::mitm::fs::sdmon {
 
     constexpr u8 Flag_UsbOverlay    = (1u << 0);
     constexpr u8 Flag_DeepMonitored = (1u << 1);
+    constexpr u8 Flag_QueueLimited  = (1u << 2);
+
+    /* Limite maximo de operaciones SD concurrentes en vuelo a traves de fs.mitm (cola FIFO). */
+    constexpr u32 MaxConcurrentSdOps = 2u;
 
     #pragma pack(push, 1)
     struct ProcEntryWire {
@@ -91,12 +95,14 @@ namespace ams::mitm::fs::sdmon {
     void RecordSdHandleClose(u64 program_id);
     void RecordInternalSdOp(OpKind op, const char *path, u64 read_bytes = 0, u64 write_bytes = 0);
 
-    /* Envuelve un IFileSystem para contabilizar handles activos, in_flight, ops/s y ultima ruta en RAM. */
+    /* Envuelve un IFileSystem para contabilizar handles activos, limitar concurrencia en cola FIFO,
+     * medir in_flight, ops/s y ultima ruta en RAM. */
     std::shared_ptr<ams::fs::fsa::IFileSystem> CreateMonitoredFileSystem(
         std::shared_ptr<ams::fs::fsa::IFileSystem> base,
         u64 program_id,
         bool usb_overlay,
-        bool deep_monitored);
+        bool deep_monitored,
+        bool enforce_queue_limit = true);
 
     /* Atiende rutas virtuales "@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset" (0 E/S microSD). */
     bool IsSdMonPath(const char *path);

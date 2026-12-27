@@ -523,6 +523,7 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
     bool hasDisplay = false;
     bool hasVsync = false;
     bool hasManagedLayer = false;
+    bool hasAppletLayer = false;
     bool hasWindow = false;
     bool hasFb = false;
 
@@ -539,6 +540,10 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
             viDestroyManagedLayer(&layer);
             __nx_vi_layer_id = 0;
             hasManagedLayer = false;
+        } else if (hasAppletLayer) {
+            viCloseLayer(&layer);
+            __nx_vi_layer_id = 0;
+            hasAppletLayer = false;
         }
         if (hasVsync) {
             eventClose(&vsyncEvent);
@@ -567,54 +572,75 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
         dispH = 720;
     }
 
+    // In AppletType_SystemApplet (daemon 0100000000001000), libnx viCreateLayer()
+    // opens __nx_vi_layer_id with appletGetAppletResourceUserId(). Passing aruid=0
+    // to viCreateManagedLayer caused 0x272 (VI InvalidValue / ARUID mismatch).
+    const u64 aruid = appletGetAppletResourceUserId();
     __nx_vi_layer_id = 0;
-    rc = viCreateManagedLayer(&display, static_cast<ViLayerFlags>(0), 0, &__nx_vi_layer_id);
-    if (R_FAILED(rc)) {
-        switchu::FileLog::log("[quick-home] viCreateManagedLayer FAIL: 0x%X", rc);
-        cleanup();
-        return QuickHomeAction::ResumeApp;
+    Result mgdRc = viCreateManagedLayer(&display, static_cast<ViLayerFlags>(0), aruid, &__nx_vi_layer_id);
+    if (R_SUCCEEDED(mgdRc)) {
+        rc = viCreateLayer(&display, &layer);
+        if (R_SUCCEEDED(rc)) {
+            hasManagedLayer = true;
+        } else {
+            switchu::FileLog::log("[quick-home] viCreateLayer(managed aruid=0x%lX lid=%lu) FAIL: 0x%X; trying applet layer",
+                                  static_cast<unsigned long>(aruid),
+                                  static_cast<unsigned long>(__nx_vi_layer_id), rc);
+            layer.layer_id = __nx_vi_layer_id;
+            viDestroyManagedLayer(&layer);
+            layer = {};
+            __nx_vi_layer_id = 0;
+        }
+    } else {
+        switchu::FileLog::log("[quick-home] viCreateManagedLayer(aruid=0x%lX) FAIL: 0x%X; trying applet layer",
+                              static_cast<unsigned long>(aruid), mgdRc);
     }
 
-    rc = viCreateLayer(&display, &layer);
-    if (R_FAILED(rc)) {
-        switchu::FileLog::log("[quick-home] viCreateLayer FAIL: 0x%X", rc);
-        layer.layer_id = __nx_vi_layer_id;
-        viDestroyManagedLayer(&layer);
+    // Fallback: official qlaunch layer via appletCreateManagedDisplayLayer inside viCreateLayer().
+    if (!hasManagedLayer) {
         __nx_vi_layer_id = 0;
-        cleanup();
-        return QuickHomeAction::ResumeApp;
+        rc = viCreateLayer(&display, &layer);
+        if (R_FAILED(rc)) {
+            switchu::FileLog::log("[quick-home] viCreateLayer(applet fallback) FAIL: 0x%X", rc);
+            cleanup();
+            return QuickHomeAction::ResumeApp;
+        }
+        hasAppletLayer = true;
     }
-    hasManagedLayer = true;
 
     viSetLayerScalingMode(&layer, ViScalingMode_FitToLayer);
 
-    s32 maxZ = 0;
-    if (R_SUCCEEDED(viGetZOrderCountMax(&display, &maxZ)) && maxZ > 1) {
-        viSetLayerZ(&layer, maxZ - 1);
-    } else {
-        viSetLayerZ(&layer, 99);
-    }
+    s32 layerW = dispW;
+    s32 layerH = dispH;
+    if (hasManagedLayer) {
+        s32 maxZ = 0;
+        if (R_SUCCEEDED(viGetZOrderCountMax(&display, &maxZ)) && maxZ > 1) {
+            viSetLayerZ(&layer, maxZ - 1);
+        } else {
+            viSetLayerZ(&layer, 99);
+        }
 
-    const ViLayerStack stacks[] = {
-        ViLayerStack_Default,
-        ViLayerStack_Screenshot,
-        ViLayerStack_Recording,
-        ViLayerStack_Arbitrary,
-        ViLayerStack_LastFrame,
-        ViLayerStack_Null,
-        ViLayerStack_ApplicationForDebug,
-        ViLayerStack_Lcd,
-    };
-    for (ViLayerStack st : stacks) {
-        viAddToLayerStack(&layer, st);
-    }
+        const ViLayerStack stacks[] = {
+            ViLayerStack_Default,
+            ViLayerStack_Screenshot,
+            ViLayerStack_Recording,
+            ViLayerStack_Arbitrary,
+            ViLayerStack_LastFrame,
+            ViLayerStack_Null,
+            ViLayerStack_ApplicationForDebug,
+            ViLayerStack_Lcd,
+        };
+        for (ViLayerStack st : stacks) {
+            viAddToLayerStack(&layer, st);
+        }
 
-    const s32 layerW = (dispW * kCanvasW) / 1280;
-    const s32 layerH = (dispH * kCanvasH) / 720;
-    const float posX = static_cast<float>((dispW - layerW) / 2);
-    const float posY = static_cast<float>((dispH - layerH) / 2);
-    viSetLayerSize(&layer, layerW, layerH);
-    viSetLayerPosition(&layer, posX, posY);
+        layerW = (dispW * kCanvasW) / 1280;
+        layerH = (dispH * kCanvasH) / 720;
+        const float posX = static_cast<float>((dispW - layerW) / 2);
+        const float posY = static_cast<float>((dispH - layerH) / 2);
+        viSetLayerSize(&layer, layerW, layerH);
+        viSetLayerPosition(&layer, posX, posY);
+    }
 
     rc = nwindowCreateFromLayer(&win, &layer);
     if (R_FAILED(rc)) {
@@ -673,7 +699,10 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
     present(nullptr, true);
     outPresented = true;
 
-    switchu::FileLog::log("[quick-home] opened for 0x%016lX (%s) disp=%dx%d layer=%dx%d",
+    switchu::FileLog::log("[quick-home] opened (%s lid=%lu aruid=0x%lX) for 0x%016lX (%s) disp=%dx%d layer=%dx%d",
+                          hasManagedLayer ? "managed" : "applet",
+                          static_cast<unsigned long>(layer.layer_id),
+                          static_cast<unsigned long>(aruid),
                           static_cast<unsigned long>(ctx.titleId),
                           ctx.appName.c_str(),
                           static_cast<int>(dispW), static_cast<int>(dispH),
@@ -763,6 +792,15 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
             }
 
             // Touchscreen tap support (handheld logical 1280x720 coordinates).
+            auto mapTouchToCanvas = [&](s32 tx, s32 ty, int& outCx, int& outCy) {
+                if (hasManagedLayer) {
+                    outCx = tx - ((1280 - kCanvasW) / 2);
+                    outCy = ty - ((720 - kCanvasH) / 2);
+                } else {
+                    outCx = (tx * kCanvasW) / 1280;
+                    outCy = (ty * kCanvasH) / 720;
+                }
+            };
             HidTouchScreenState touch{};
             if (hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
                 const s32 tx = static_cast<s32>(touch.touches[0].x);
@@ -770,8 +808,8 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
                 touchDownX = tx;
                 touchDownY = ty;
                 prevTouched = true;
-                const int cx = tx - ((1280 - kCanvasW) / 2);
-                const int cy = ty - ((720 - kCanvasH) / 2);
+                int cx = 0, cy = 0;
+                mapTouchToCanvas(tx, ty, cx, cy);
                 if (cx >= kItemX && cx <= kItemX + kItemW) {
                     for (int i = 0; i < kItemCount; ++i) {
                         const int iy = kItemY0 + i * (kItemH + kItemGap);
@@ -786,8 +824,8 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
                 }
             } else if (prevTouched) {
                 prevTouched = false;
-                const int cx = touchDownX - ((1280 - kCanvasW) / 2);
-                const int cy = touchDownY - ((720 - kCanvasH) / 2);
+                int cx = 0, cy = 0;
+                mapTouchToCanvas(touchDownX, touchDownY, cx, cy);
                 if (cx >= kItemX && cx <= kItemX + kItemW) {
                     int tapped = -1;
                     for (int i = 0; i < kItemCount; ++i) {

@@ -59,6 +59,70 @@ namespace ams::mitm::fs::sdmon {
         constinit std::atomic_bool g_flag_checked{false};
         constinit std::atomic_bool g_deep_trace{false};
 
+        /* Cola FIFO justa para limitar concurrencia de operaciones microSD (evita saturar fsp-srv/exFAT). */
+        constinit os::SdkMutex              g_sd_queue_lock;
+        constinit os::SdkConditionVariable  g_sd_queue_cv;
+        constinit u32                       g_sd_queue_active{0};
+        constinit u64                       g_sd_queue_next_ticket{0};
+        constinit u64                       g_sd_queue_serving_ticket{0};
+        constinit std::atomic<u32>          g_sd_queue_waiting{0};
+        constinit std::atomic<u32>          g_sd_queue_peak_active{0};
+        constinit std::atomic<u64>          g_sd_queue_total_throttled{0};
+
+        bool IsPrioritySystemClient(u64 program_id) {
+            return program_id == 0x0100000000001000ULL || /* Qlaunch (HomeNX daemon) */
+                   program_id == 0x010000000000100DULL || /* PhotoViewer (HomeNX menu) */
+                   program_id == 0x0100000000001001ULL || /* MaintenanceMenu */
+                   program_id == 0x010000000000001FULL || /* Ns */
+                   program_id == 0x0100000000000002ULL || /* Ncm */
+                   program_id == 0x0100000000000001ULL || /* Loader */
+                   program_id == 0x010000000000001EULL;   /* Am */
+        }
+
+        class ScopedSdQueueSlot final {
+            private:
+                bool m_acquired;
+            public:
+                explicit ScopedSdQueueSlot(u64 program_id, bool enforce_limit) : m_acquired(false) {
+                    if (!enforce_limit || IsPrioritySystemClient(program_id)) {
+                        return;
+                    }
+                    std::scoped_lock lk(g_sd_queue_lock);
+                    const bool must_wait = (g_sd_queue_active >= MaxConcurrentSdOps) ||
+                                           (g_sd_queue_serving_ticket < g_sd_queue_next_ticket);
+                    if (must_wait) {
+                        const u64 my_ticket = g_sd_queue_next_ticket++;
+                        g_sd_queue_waiting.fetch_add(1, std::memory_order_relaxed);
+                        g_sd_queue_total_throttled.fetch_add(1, std::memory_order_relaxed);
+                        while (g_sd_queue_active >= MaxConcurrentSdOps || my_ticket != g_sd_queue_serving_ticket) {
+                            g_sd_queue_cv.Wait(g_sd_queue_lock);
+                        }
+                        g_sd_queue_serving_ticket++;
+                        g_sd_queue_waiting.fetch_sub(1, std::memory_order_relaxed);
+                    }
+                    g_sd_queue_active++;
+                    if (g_sd_queue_active < MaxConcurrentSdOps && g_sd_queue_serving_ticket < g_sd_queue_next_ticket) {
+                        g_sd_queue_cv.Broadcast();
+                    }
+                    u32 cur_peak = g_sd_queue_peak_active.load(std::memory_order_relaxed);
+                    while (g_sd_queue_active > cur_peak &&
+                           !g_sd_queue_peak_active.compare_exchange_weak(cur_peak, g_sd_queue_active, std::memory_order_relaxed)) {}
+                    m_acquired = true;
+                }
+                ~ScopedSdQueueSlot() {
+                    if (!m_acquired) {
+                        return;
+                    }
+                    std::scoped_lock lk(g_sd_queue_lock);
+                    if (g_sd_queue_active > 0) {
+                        g_sd_queue_active--;
+                    }
+                    g_sd_queue_cv.Broadcast();
+                }
+                ScopedSdQueueSlot(const ScopedSdQueueSlot &) = delete;
+                ScopedSdQueueSlot &operator=(const ScopedSdQueueSlot &) = delete;
+        };
+
         u64 NowTicks() {
             return static_cast<u64>(os::GetSystemTick().GetInt64Value());
         }
@@ -216,10 +280,12 @@ namespace ams::mitm::fs::sdmon {
             private:
                 std::unique_ptr<ams::fs::fsa::IFile> m_base;
                 Slot *m_slot;
+                u64   m_program_id;
+                bool  m_enforce_queue;
                 char  m_path[48];
             public:
-                MonitoredFile(std::unique_ptr<ams::fs::fsa::IFile> base, Slot *slot, const char *path)
-                    : m_base(std::move(base)), m_slot(slot) {
+                MonitoredFile(std::unique_ptr<ams::fs::fsa::IFile> base, Slot *slot, u64 program_id, bool enforce_queue, const char *path)
+                    : m_base(std::move(base)), m_slot(slot), m_program_id(program_id), m_enforce_queue(enforce_queue) {
                     m_path[0] = '\0';
                     if (path && path[0]) {
                         const size_t len = std::strlen(path);
@@ -240,6 +306,7 @@ namespace ams::mitm::fs::sdmon {
                 }
             protected:
                 virtual Result DoRead(size_t *out, s64 offset, void *buffer, size_t size, const ams::fs::ReadOption &option) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Read, m_path);
                     const Result rc = m_base->Read(out, offset, buffer, size, option);
                     if (R_SUCCEEDED(rc) && out != nullptr) op.AddRead(*out);
@@ -249,16 +316,19 @@ namespace ams::mitm::fs::sdmon {
                     R_RETURN(m_base->GetSize(out));
                 }
                 virtual Result DoFlush() override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Commit, m_path);
                     R_RETURN(m_base->Flush());
                 }
                 virtual Result DoWrite(s64 offset, const void *buffer, size_t size, const ams::fs::WriteOption &option) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Write, m_path);
                     const Result rc = m_base->Write(offset, buffer, size, option);
                     if (R_SUCCEEDED(rc)) op.AddWrite(size);
                     R_RETURN(rc);
                 }
                 virtual Result DoSetSize(s64 size) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     R_RETURN(m_base->SetSize(size));
                 }
                 virtual Result DoOperateRange(void *dst, size_t dst_size, ams::fs::OperationId op_id, s64 offset, s64 size, const void *src, size_t src_size) override {
@@ -271,10 +341,15 @@ namespace ams::mitm::fs::sdmon {
                 std::shared_ptr<ams::fs::fsa::IFileSystem> m_base;
                 Slot *m_slot;
                 u64   m_program_id;
+                bool  m_enforce_queue;
             public:
-                MonitoredFileSystem(std::shared_ptr<ams::fs::fsa::IFileSystem> base, u64 program_id, bool usb_overlay, bool deep_monitored)
-                    : m_base(std::move(base)), m_slot(FindOrAllocSlot(program_id)), m_program_id(program_id) {
+                MonitoredFileSystem(std::shared_ptr<ams::fs::fsa::IFileSystem> base, u64 program_id, bool usb_overlay, bool deep_monitored, bool enforce_queue)
+                    : m_base(std::move(base)), m_slot(FindOrAllocSlot(program_id)), m_program_id(program_id), m_enforce_queue(enforce_queue) {
                     RecordSdHandleOpen(program_id, usb_overlay, deep_monitored);
+                    if (m_slot && enforce_queue) {
+                        u8 fl = m_slot->flags.load(std::memory_order_relaxed);
+                        m_slot->flags.store(static_cast<u8>(fl | Flag_QueueLimited), std::memory_order_relaxed);
+                    }
                 }
                 virtual ~MonitoredFileSystem() override {
                     m_base.reset();
@@ -282,51 +357,62 @@ namespace ams::mitm::fs::sdmon {
                 }
             protected:
                 virtual Result DoCreateFile(const ams::fs::Path &path, s64 size, int flags) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Create, path.GetString());
                     R_RETURN(m_base->CreateFile(path, size, flags));
                 }
                 virtual Result DoDeleteFile(const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->DeleteFile(path));
                 }
                 virtual Result DoCreateDirectory(const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Create, path.GetString());
                     R_RETURN(m_base->CreateDirectory(path));
                 }
                 virtual Result DoDeleteDirectory(const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->DeleteDirectory(path));
                 }
                 virtual Result DoDeleteDirectoryRecursively(const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->DeleteDirectoryRecursively(path));
                 }
                 virtual Result DoRenameFile(const ams::fs::Path &old_path, const ams::fs::Path &new_path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Rename, new_path.GetString());
                     R_RETURN(m_base->RenameFile(old_path, new_path));
                 }
                 virtual Result DoRenameDirectory(const ams::fs::Path &old_path, const ams::fs::Path &new_path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Rename, new_path.GetString());
                     R_RETURN(m_base->RenameDirectory(old_path, new_path));
                 }
                 virtual Result DoGetEntryType(ams::fs::DirectoryEntryType *out, const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Stat, path.GetString());
                     R_RETURN(m_base->GetEntryType(out, path));
                 }
                 virtual Result DoOpenFile(std::unique_ptr<ams::fs::fsa::IFile> *out_file, const ams::fs::Path &path, ams::fs::OpenMode mode) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Open, path.GetString());
                     std::unique_ptr<ams::fs::fsa::IFile> inner;
                     const Result rc = m_base->OpenFile(std::addressof(inner), path, mode);
                     if (R_SUCCEEDED(rc) && out_file != nullptr) {
-                        *out_file = std::make_unique<MonitoredFile>(std::move(inner), m_slot, path.GetString());
+                        *out_file = std::make_unique<MonitoredFile>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString());
                     }
                     R_RETURN(rc);
                 }
                 virtual Result DoOpenDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> *out_dir, const ams::fs::Path &path, ams::fs::OpenDirectoryMode mode) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_OpenDir, path.GetString());
                     R_RETURN(m_base->OpenDirectory(out_dir, path, mode));
                 }
                 virtual Result DoCommit() override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Commit, "/");
                     R_RETURN(m_base->Commit());
                 }
@@ -337,6 +423,7 @@ namespace ams::mitm::fs::sdmon {
                     R_RETURN(m_base->GetTotalSpaceSize(out, path));
                 }
                 virtual Result DoCleanDirectoryRecursively(const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->CleanDirectoryRecursively(path));
                 }
@@ -436,9 +523,13 @@ namespace ams::mitm::fs::sdmon {
             out.reserve(1024);
             char line[192];
             std::snprintf(line, sizeof(line),
-                          "[SDMON] deep=%u procs_sd=%u fsp_sess=%u sd_h=%u inflight=%u ops/s=%u usb_seq=%u\n",
+                          "[SDMON] deep=%u procs_sd=%u fsp_sess=%u sd_h=%u inflight=%u ops/s=%u q_wait=%u q_max=%u q_peak=%u q_throttled=%llu usb_seq=%u\n",
                           snap.deep_trace_enabled, snap.active_proc_count, snap.total_fsp_sessions,
                           snap.total_sd_handles, snap.total_in_flight, snap.total_ops_per_sec,
+                          g_sd_queue_waiting.load(std::memory_order_relaxed),
+                          MaxConcurrentSdOps,
+                          g_sd_queue_peak_active.load(std::memory_order_relaxed),
+                          static_cast<unsigned long long>(g_sd_queue_total_throttled.load(std::memory_order_relaxed)),
                           snap.usb_notify_seq);
             out += line;
             for (u32 i = 0; i < snap.entry_count && i < 12; i++) {
@@ -639,9 +730,10 @@ namespace ams::mitm::fs::sdmon {
         std::shared_ptr<ams::fs::fsa::IFileSystem> base,
         u64 program_id,
         bool usb_overlay,
-        bool deep_monitored)
+        bool deep_monitored,
+        bool enforce_queue_limit)
     {
-        return std::make_shared<MonitoredFileSystem>(std::move(base), program_id, usb_overlay, deep_monitored);
+        return std::make_shared<MonitoredFileSystem>(std::move(base), program_id, usb_overlay, deep_monitored, enforce_queue_limit);
     }
 
     bool IsSdMonPath(const char *path) {
