@@ -914,15 +914,54 @@ static void stopControlCacheWorker();
 static Result startEventManager();
 static void stopEventManager();
 
-static constexpr std::uint64_t kHomeStratosAppGracefulExitNs = 2'500'000'000ULL;
+static constexpr std::uint64_t kHomeHomebrewGracefulExitNs = 2'500'000'000ULL;
 static constexpr std::uint64_t kXciLoaderV2ForwarderTitleId = 0x055843494C440000ULL;
 static constexpr const char* kStratosCloseOnHomeMarkerPath =
     "sdmc:/config/SwitchU/stratos_close_on_home.pid";
-static constexpr const char* kKeepStratosAppsOnHomeFlag =
-    "sdmc:/config/SwitchU/keep_stratos_apps_on_home";
+static constexpr const char* kKeepHomebrewOnHomeFlag =
+    "sdmc:/config/SwitchU/keep_homebrew_on_home";
+static constexpr const char* kKeepOnHomeWhitelistPath =
+    "sdmc:/config/SwitchU/keep_on_home.txt";
 
 static void clearStratosHomeMarker() {
     std::remove(kStratosCloseOnHomeMarkerPath);
+}
+
+static bool isInstalledHomebrewForwarder(std::uint64_t titleId) {
+    return titleId != 0 && ((titleId >> 56) == 0x05ULL);
+}
+
+static bool isTitleWhitelistedKeepOnHome(std::uint64_t titleId) {
+    if (titleId == 0)
+        return false;
+    std::error_code ec;
+    if (std::filesystem::exists(kKeepHomebrewOnHomeFlag, ec))
+        return true;
+
+    std::FILE* f = std::fopen(kKeepOnHomeWhitelistPath, "r");
+    if (!f)
+        return false;
+
+    const std::uint64_t baseTid = titleId & ~0xFFFULL;
+    bool matched = false;
+    char line[128] = {};
+    while (std::fgets(line, sizeof(line), f)) {
+        const char* p = line;
+        while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+        if (*p == '\0' || *p == '#' || *p == ';')
+            continue;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+            p += 2;
+        char* end = nullptr;
+        const std::uint64_t parsed = std::strtoull(p, &end, 16);
+        if (end != p && parsed != 0 &&
+            (parsed == titleId || (parsed & ~0xFFFULL) == baseTid)) {
+            matched = true;
+            break;
+        }
+    }
+    std::fclose(f);
+    return matched;
 }
 
 static bool shouldCloseStratosAppOnHome(std::uint64_t runningTid,
@@ -941,9 +980,7 @@ static bool shouldCloseStratosAppOnHome(std::uint64_t runningTid,
     }
 
     // Runtime marker written by our 3 StratosNX apps (XCI Loader NX V2, XCI Loader NX V1,
-    // and NX XCI Converter) while running in Application mode (Sphaira/HBMenu forwarder,
-    // borrowed game, or hold-R title override). Removed on clean exit and on every daemon
-    // app launch/exit so all other forwarders and commercial games minimize normally.
+    // and NX XCI Converter) even when launched via R+A Title Override over a 01... game.
     std::FILE* f = std::fopen(kStratosCloseOnHomeMarkerPath, "r");
     if (!f)
         return false;
@@ -974,45 +1011,57 @@ static bool shouldCloseStratosAppOnHome(std::uint64_t runningTid,
 }
 
 static void releaseHomebrewHost();
+static bool isBorrowedHomebrewActive();
 static bool closeHomebrewApp(const char* why);
 
 static Result launchPendingHomeMenu() {
     if (!g_pendingHomeMenuLaunch)
         return 0;
-    // HomeNX: homebrew running in a borrowed game (Sphaira) stays open on HOME, to
-    // resume as a game is, when CardsNX is HOME (it knows which app runs in that
-    // game) -- unless its Settings > Home > Keep homebrew open is off (this file).
-    // Otherwise it closes, and that game isn't left "open".
-    std::error_code closeEc;
-    const auto frontendKind = switchu::frontend::readConfiguredKind();
-    const auto mode = g_pendingHomeMenuMode;
-    const bool keepHomebrew = (frontendKind != switchu::frontend::Kind::HomeNX)
-        && !std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc);
-    if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
-        closeHomebrewApp("home");
 
-    // Selective clean close on HOME for our 3 StratosNX apps ONLY (XCI Loader NX V2,
-    // XCI Loader NX V1, and NX XCI Converter). All other installed 05... forwarders,
-    // borrowed homebrew, and commercial 01... games stay minimized normally.
-    // Sleep/Wake (WakeUp) keeps our apps open as well.
+    const auto mode = g_pendingHomeMenuMode;
+
+    // Cleanly close Homebrew applications on HOME before launching PhotoViewer
+    // (010000000000100D):
+    //   1) Borrowed-game Homebrew launched by HomeNX (g_homebrewHostTitleId != 0),
+    //   2) Installed 05... NRO forwarders (e.g. Tinfoil/HBMenu 050000BADDAD0000,
+    //      XCI Loader NX V2 055843494C440000, Sphaira, Goldleaf, etc.),
+    //   3) StratosNX apps (XCI Loader V1/V2, NX XCI Converter) even under R+A title
+    //      override (detected via stratos_close_on_home.pid).
+    // Leaving a Homebrew process with open sdmc:/exFAT sessions suspended while
+    // PhotoViewer starts can freeze Horizon OS's real fs service (0100000000000000)
+    // on exFAT/HOS 23.x.
+    // Commercial 01... games stay minimized normally, and Sleep/Wake (WakeUp) keeps
+    // every app open. Specific 05... TIDs can optionally opt out via
+    // sdmc:/config/SwitchU/keep_on_home.txt (one hex TitleID per line).
     if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
         const std::uint64_t runningTid = daemon::app::suspendedTitleId();
         char stratosApp[64] = {};
-        if (shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp))) {
-            std::error_code optOutEc;
-            const bool keepStratos =
-                std::filesystem::exists(kKeepStratosAppsOnHomeFlag, optOutEc);
-            if (!keepStratos) {
+        const bool isBorrowed = isBorrowedHomebrewActive();
+        const bool isFwd = isInstalledHomebrewForwarder(runningTid);
+        const bool isStratos = !isBorrowed && !isFwd
+            && shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp));
+
+        if (isBorrowed || isFwd || isStratos) {
+            if (isTitleWhitelistedKeepOnHome(runningTid)) {
                 switchu::FileLog::log(
-                    "[home] closing Stratos app '%s' (tid=0x%016lX) cleanly before PhotoViewer",
-                    stratosApp, runningTid);
+                    "[home] keeping whitelisted app 0x%016lX minimized per keep_on_home",
+                    runningTid);
+            } else if (isBorrowed) {
+                closeHomebrewApp("home-homebrew");
+            } else {
+                const char* label = isStratos ? stratosApp
+                    : (runningTid == kXciLoaderV2ForwarderTitleId ? "XCI_Loader_NX_V2_Forwarder" : "05-forwarder");
+                switchu::FileLog::log(
+                    "[home] closing homebrew '%s' (tid=0x%016lX) cleanly before PhotoViewer",
+                    label, runningTid);
                 const Result stopRc =
-                    daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "home-stratos-app");
+                    daemon::app::terminateWithin(kHomeHomebrewGracefulExitNs,
+                                                 isStratos ? "home-stratos-app" : "home-forwarder");
                 releaseHomebrewHost();
                 clearStratosHomeMarker();
                 switchu::FileLog::log(
-                    "[home] Stratos app '%s' (tid=0x%016lX) closed rc=0x%X",
-                    stratosApp, runningTid, stopRc);
+                    "[home] homebrew '%s' (tid=0x%016lX) closed rc=0x%X",
+                    label, runningTid, stopRc);
             }
         }
     }
@@ -1621,10 +1670,14 @@ static void releaseHomebrewHost() {
     g_homebrewHostTitleId = 0;
 }
 
+static bool isBorrowedHomebrewActive() {
+    return g_homebrewHostTitleId != 0;
+}
+
 static bool closeHomebrewApp(const char* why) {
     if (g_homebrewHostTitleId == 0 || !daemon::app::isRunning())
         return false;
-    const Result rc = daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, why);
+    const Result rc = daemon::app::terminateWithin(kHomeHomebrewGracefulExitNs, why);
     switchu::FileLog::log("[homebrew] closed on %s rc=0x%X", why, rc);
     releaseHomebrewHost();
     clearStratosHomeMarker();
