@@ -18,6 +18,7 @@
 #include <stratosphere/fssrv/fssrv_interface_adapters.hpp>
 #include "fsmitm_vgc.hpp"
 #include "fsmitm_usb.hpp"
+#include "fsmitm_sdmon.hpp"
 
 #define AMS_FS_MITM_INTERFACE_INFO(C, H)                                                                                                                                                                                                                                                                                                                   \
     AMS_SF_METHOD_INFO(C, H,   2, Result, OpenDataFileSystemByCurrentProcess,          (sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> out),                                                                                                            (out))                                                                                    \
@@ -55,8 +56,11 @@ AMS_SF_DEFINE_MITM_INTERFACE(ams::mitm::fs, IFsMitmInterface, AMS_FS_MITM_INTERF
 namespace ams::mitm::fs {
 
     class FsMitmService  : public sf::MitmServiceImplBase {
+        private:
+            sdmon::ScopedFspSession m_sdmon_session;
         public:
-            using MitmServiceImplBase::MitmServiceImplBase;
+            FsMitmService(std::shared_ptr<::Service> &&s, const sm::MitmProcessInfo &c)
+                : sf::MitmServiceImplBase(std::move(s), c), m_sdmon_session(c.program_id.value) {}
         public:
             static constexpr ALWAYS_INLINE bool ShouldMitmProgramId(const ncm::ProgramId program_id) {
                 /* We want to mitm everything that isn't a system-module. */
@@ -100,6 +104,7 @@ namespace ams::mitm::fs {
                 if (client_info.program_id == ncm::SystemAppletId::Qlaunch || client_info.program_id == ncm::SystemAppletId::MaintenanceMenu) {
                     has_launched_qlaunch = true;
                     vgc::usb::NotifyQlaunchReady();
+                    sdmon::NotifyQlaunchReady();
                 }
 
                 const bool allow = has_launched_qlaunch || ShouldMitmProgramId(client_info.program_id);

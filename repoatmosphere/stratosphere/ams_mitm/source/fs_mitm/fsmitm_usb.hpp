@@ -44,6 +44,10 @@ namespace ams::mitm::fs::vgc::usb {
 
     /* Fast-path atomico (sin locks): true si hay al menos un volumen USB NTFS/exFAT montado y listo. */
     bool HasUsableVolume();
+    /* Fast-path atomico (sin locks): true si hay al menos una carpeta raiz no reservada expuesta en USB. */
+    bool HasExposedUsbDirs();
+    /* Secuencia atomica de la ultima notificacion USB publicada (permite sondeo en RAM sin leer SD). */
+    u32 GetLatestUsbNotifySeq();
 
     /* Consultas rapidas en RAM del indice de carpetas raiz no reservadas presentes en USB (ej. "switch", "gta3", "roms"). */
     bool IsUsbReservedRootDir(const char *top_dir_name);

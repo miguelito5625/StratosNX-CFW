@@ -155,8 +155,10 @@ private:
 // Wider custom frame (576 x 720) with compact header & single-line Spanish footer hints.
 class XciOverlayFrame : public tsl::elm::HeaderOverlayFrame {
 public:
-    explicit XciOverlayFrame(u16 headerHeight = 152)
-        : tsl::elm::HeaderOverlayFrame(headerHeight) {}
+    explicit XciOverlayFrame(u16 headerHeight = 152, const char* footerText = nullptr)
+        : tsl::elm::HeaderOverlayFrame(headerHeight),
+          m_footerText(footerText ? footerText
+                                  : "\uE0E1 Salir   \uE0E0 Montar/Expulsar   \uE0E3 Expulsar   \uE0E2 Refresc.   \uE0E4/\uE0E5 Filtro") {}
 
     void draw(tsl::gfx::Renderer* renderer) override {
         renderer->fillScreen(a(tsl::style::color::ColorFrameBackground));
@@ -165,7 +167,7 @@ public:
         // Footer separator and single-line crisp control hints across 576px width
         renderer->drawRect(14, tsl::cfg::FramebufferHeight - 54, tsl::cfg::FramebufferWidth - 28, 1,
                            a(tsl::style::color::ColorFrame));
-        renderer->drawString("\uE0E1 Salir   \uE0E0 Montar/Expulsar   \uE0E3 Expulsar   \uE0E2 Refresc.   \uE0E4/\uE0E5 Filtro",
+        renderer->drawString(m_footerText.c_str(),
                              false, 18, 696, 15, a(tsl::style::color::ColorText));
 
         if (this->m_header != nullptr)
@@ -192,6 +194,214 @@ public:
             this->m_header->invalidate();
         }
     }
+
+private:
+    std::string m_footerText;
+};
+
+// Zero-SD-I/O live monitor screen reading fs.mitm RAM counters via "@SdMon:/snapshot.bin".
+class SdMonitorGui : public tsl::Gui {
+public:
+    SdMonitorGui() {
+        refreshNow("@SdMon:/");
+    }
+
+    tsl::elm::Element* createUI() override {
+        auto* frame = new XciOverlayFrame(
+            152, "\uE0E1 Volver   \uE0E3 Traza Profunda ON/OFF   \uE0E2 Reiniciar   \uE0ED/\uE0EE Desplazar");
+
+        auto* header = new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer* r, s32 x, s32 y, s32 w, s32 h) {
+            drawHeader(r, x, y, w, h);
+        });
+
+        auto* body = new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer* r, s32 x, s32 y, s32 w, s32 h) {
+            drawBody(r, x, y, w, h);
+        });
+
+        frame->setHeader(header);
+        frame->setContent(body);
+        return frame;
+    }
+
+    void update() override {
+        if (++m_tick >= 15u) { // ~4 Hz (every 250 ms), 0 microSD I/O
+            m_tick = 0;
+            refreshNow("@SdMon:/");
+        }
+    }
+
+    bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState& touchPos,
+                     HidAnalogStickState joyStickPosLeft, HidAnalogStickState joyStickPosRight) override {
+        (void)keysHeld;
+        (void)touchPos;
+        (void)joyStickPosLeft;
+        (void)joyStickPosRight;
+
+        if (keysDown & HidNpadButton_Y) {
+            const bool nextOn = !(m_ok && m_snap.deep_trace_enabled != 0);
+            refreshNow(nextOn ? "@SdMon:on" : "@SdMon:off");
+            return true;
+        }
+        if (keysDown & HidNpadButton_X) {
+            refreshNow("@SdMon:reset");
+            return true;
+        }
+        if (keysDown & (HidNpadButton_Down | HidNpadButton_StickLDown)) {
+            if (m_ok && m_scroll + 10 < static_cast<int>(m_snap.entry_count)) {
+                ++m_scroll;
+            }
+            return true;
+        }
+        if (keysDown & (HidNpadButton_Up | HidNpadButton_StickLUp)) {
+            if (m_scroll > 0) --m_scroll;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    void refreshNow(const char* cmd) {
+        VgcSdMonSnapshot next{};
+        m_ok = Backend::querySdMonitor(next, cmd);
+        if (m_ok) {
+            m_snap = next;
+            if (m_scroll > 0 && m_scroll >= static_cast<int>(m_snap.entry_count)) {
+                m_scroll = 0;
+            }
+        }
+    }
+
+    static std::string formatProcLabel(std::uint64_t pid) {
+        const char* friendly = vgcSdMonFriendlyName(pid);
+        char buf[64];
+        if (friendly) {
+            std::snprintf(buf, sizeof(buf), "%s (%04llX)", friendly,
+                          static_cast<unsigned long long>(pid & 0xFFFFULL));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%016llX", static_cast<unsigned long long>(pid));
+        }
+        return buf;
+    }
+
+    void drawHeader(tsl::gfx::Renderer* r, s32 x, s32 y, s32 w, s32 h) {
+        (void)h;
+        r->drawString("Monitor microSD (RAM)", false, x + 20, y + 34, 22, a(tsl::style::color::ColorText));
+
+        const bool deepOn = m_ok && (m_snap.deep_trace_enabled != 0);
+        const char* badge = deepOn ? "TRAZA: PROFUNDA" : "TRAZA: BASICA";
+        auto [bw, bh] = r->drawString(badge, false, 0, 0, 13, tsl::style::color::ColorTransparent);
+        (void)bh;
+        const s32 pillW = static_cast<s32>(bw) + 16;
+        const s32 pillX = x + w - pillW - 18;
+        r->drawRect(pillX, y + 14, pillW, 24,
+                    a(deepOn ? tsl::Color{0x0, 0x3, 0x1, 0xE} : tsl::Color{0x2, 0x2, 0x2, 0xD}));
+        r->drawString(badge, false, pillX + 8, y + 31, 13,
+                      a(deepOn ? tsl::Color{0x5, 0xF, 0x8, 0xF} : tsl::style::color::ColorDescription));
+
+        const s32 cardX = x + 18;
+        const s32 cardY = y + 45;
+        const s32 cardW = w - 36;
+        const s32 cardH = 42;
+
+        if (!m_ok) {
+            r->drawRect(cardX, cardY, cardW, cardH, a(tsl::Color{0x4, 0x0, 0x0, 0xE}));
+            r->drawRect(cardX, cardY, 4, cardH, a(tsl::Color{0xF, 0x3, 0x3, 0xF}));
+            r->drawString("fs.mitm @SdMon no disponible", false, cardX + 12, cardY + 19, 15,
+                          a(tsl::Color{0xF, 0x7, 0x7, 0xF}));
+            r->drawString("Actualiza atmosphere/package3 con fs.mitm v2.18+", false, cardX + 12, cardY + 36, 13,
+                          a(tsl::style::color::ColorDescription));
+            r->drawRect(14, y + 146, w - 28, 1, a(tsl::style::color::ColorFrame));
+            return;
+        }
+
+        const bool busyNow = (m_snap.total_in_flight > 0);
+        r->drawRect(cardX, cardY, cardW, cardH,
+                    a(busyNow ? tsl::Color{0x4, 0x2, 0x0, 0xE} : tsl::Color{0x0, 0x2, 0x2, 0xD}));
+        r->drawRect(cardX, cardY, 4, cardH,
+                    a(busyNow ? tsl::Color{0xF, 0x9, 0x2, 0xF} : tsl::Color{0x2, 0xE, 0x8, 0xF}));
+
+        char l1[128], l2[128];
+        std::snprintf(l1, sizeof(l1), "Procs SD: %u   \xE2\x80\xA2   En vuelo: %u   \xE2\x80\xA2   Ops/s: %u",
+                      m_snap.active_proc_count, m_snap.total_in_flight, m_snap.total_ops_per_sec);
+        std::snprintf(l2, sizeof(l2), "Sesiones fsp-srv: %u   \xE2\x80\xA2   Handles SD: %u   \xE2\x80\xA2   0 E/S SD",
+                      m_snap.total_fsp_sessions, m_snap.total_sd_handles);
+        r->drawString(l1, false, cardX + 12, cardY + 19, 15, a(tsl::style::color::ColorText));
+        r->drawString(l2, false, cardX + 12, cardY + 36, 13, a(tsl::style::color::ColorHighlight));
+
+        const s32 barY = y + 94;
+        const s32 barH = 44;
+        r->drawRect(cardX, barY, cardW, barH, a(tsl::Color{0x1, 0x1, 0x1, 0xC}));
+        r->drawRect(cardX, barY, 4, barH, a(deepOn ? tsl::Color{0x3, 0xF, 0x7, 0xF} : tsl::Color{0x5, 0x8, 0xA, 0xF}));
+
+        if (deepOn) {
+            r->drawString("Traza profunda activa para nuevas aperturas sdmc:", false,
+                          cardX + 12, barY + 18, 13, a(tsl::Color{0x6, 0xF, 0x9, 0xF}));
+            r->drawString("Abre un NRO y pulsa HOME para ver bloqueos en vuelo", false,
+                          cardX + 12, barY + 36, 12, a(tsl::style::color::ColorDescription));
+        } else {
+            r->drawString("Modo produccion (bypass directo a fsp-srv sin overhead)", false,
+                          cardX + 12, barY + 18, 13, a(tsl::style::color::ColorText));
+            r->drawString("Pulsa [Y] si deseas activar traza detallada por archivo", false,
+                          cardX + 12, barY + 36, 12, a(tsl::style::color::ColorDescription));
+        }
+
+        r->drawRect(14, y + 146, w - 28, 1, a(tsl::style::color::ColorFrame));
+    }
+
+    void drawBody(tsl::gfx::Renderer* r, s32 x, s32 y, s32 w, s32 h) {
+        if (!m_ok) return;
+        if (m_snap.entry_count == 0) {
+            r->drawString("Sin procesos registrados todavia.", false, x + 8, y + 32, 16,
+                          a(tsl::style::color::ColorDescription));
+            return;
+        }
+
+        constexpr s32 kRowH = 48;
+        const int maxVisible = std::max(1, static_cast<int>(h / kRowH));
+        const int total = static_cast<int>(m_snap.entry_count);
+
+        for (int row = 0; row < maxVisible && (m_scroll + row) < total; ++row) {
+            const auto& e = m_snap.entries[m_scroll + row];
+            const s32 ry = y + row * kRowH;
+
+            const bool isInFlight = (e.in_flight_ops > 0);
+            const bool isBusy     = (e.ops_per_sec > 0);
+            const tsl::Color rowBg = isInFlight ? tsl::Color{0x4, 0x1, 0x0, 0xC}
+                                   : ((row & 1) ? tsl::Color{0x1, 0x1, 0x1, 0x8}
+                                                : tsl::Color{0x0, 0x0, 0x0, 0x4});
+            r->drawRect(x, ry, w, kRowH - 2, a(rowBg));
+            r->drawRect(x, ry + kRowH - 2, w, 1, a(tsl::style::color::ColorFrame));
+
+            const std::string name = fitText(r, formatProcLabel(e.program_id), 15.0F, w - 180);
+            r->drawString(name.c_str(), false, x + 6, ry + 20, 15,
+                          a(isInFlight ? tsl::Color{0xF, 0xA, 0x4, 0xF} : tsl::style::color::ColorText));
+
+            char rightBuf[48];
+            std::snprintf(rightBuf, sizeof(rightBuf), "IF:%u  %u op/s", e.in_flight_ops, e.ops_per_sec);
+            auto [rw, rh] = r->drawString(rightBuf, false, 0, 0, 14, tsl::style::color::ColorTransparent);
+            (void)rh;
+            const tsl::Color rightCol = isInFlight ? tsl::Color{0xF, 0x5, 0x3, 0xF}
+                                      : (isBusy ? tsl::style::color::ColorHighlight
+                                                : tsl::style::color::ColorDescription);
+            r->drawString(rightBuf, false, x + w - static_cast<s32>(rw) - 6, ry + 20, 14, a(rightCol));
+
+            const char* tag = (e.flags & VGC_SDMON_FLAG_USB_OVERLAY) ? "OVL"
+                            : ((e.flags & VGC_SDMON_FLAG_DEEP_MONITORED) ? "MON" : "DIR");
+            char detail[128];
+            std::snprintf(detail, sizeof(detail), "S:%u H:%u M:%llu [%s] %s %s",
+                          e.active_fsp_sessions, e.active_sd_handles,
+                          static_cast<unsigned long long>(e.total_sd_mounts),
+                          tag, vgcSdMonOpName(e.last_op),
+                          e.last_path[0] ? e.last_path : "-");
+            const std::string detFit = fitText(r, detail, 12.0F, w - 12);
+            r->drawString(detFit.c_str(), false, x + 6, ry + 39, 12, a(tsl::style::color::ColorDescription));
+        }
+    }
+
+    VgcSdMonSnapshot m_snap{};
+    bool             m_ok     = false;
+    int              m_scroll = 0;
+    std::uint32_t    m_tick   = 0;
 };
 
 // Coordinates one background VGC operation at a time with an on-demand 32 KB thread stack.
@@ -641,6 +851,17 @@ private:
             return false;
         });
         m_list->addItem(refreshItem);
+
+        auto* sdMonItem = new CompactListItem("Monitor microSD (Procesos en vivo)", "RAM", 48);
+        sdMonItem->setValue("RAM", false);
+        sdMonItem->setClickListener([](u64 keys) {
+            if (keys & HidNpadButton_A) {
+                tsl::changeTo<SdMonitorGui>();
+                return true;
+            }
+            return false;
+        });
+        m_list->addItem(sdMonItem);
 
         if (!scanned) {
             m_list->addItem(new tsl::elm::CategoryHeader("Escaneando juegos...", true));

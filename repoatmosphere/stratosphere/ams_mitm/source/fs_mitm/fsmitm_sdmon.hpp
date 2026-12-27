@@ -1,0 +1,105 @@
+#pragma once
+#include <stratosphere.hpp>
+#include <memory>
+
+namespace ams::mitm::fs::sdmon {
+
+    constexpr u32    SdMonMagic    = 0x4E4D4453u; /* 'SDMN' */
+    constexpr u32    SdMonVersion  = 1u;
+    constexpr size_t MaxProcsOut   = 32;
+
+    enum OpKind : u8 {
+        OpKind_None    = 0,
+        OpKind_Mount   = 1,
+        OpKind_Open    = 2,
+        OpKind_Read    = 3,
+        OpKind_Write   = 4,
+        OpKind_OpenDir = 5,
+        OpKind_Stat    = 6,
+        OpKind_Commit  = 7,
+        OpKind_Create  = 8,
+        OpKind_Delete  = 9,
+        OpKind_Rename  = 10,
+    };
+
+    constexpr u8 Flag_UsbOverlay    = (1u << 0);
+    constexpr u8 Flag_DeepMonitored = (1u << 1);
+
+    #pragma pack(push, 1)
+    struct ProcEntryWire {
+        u64  program_id;
+        u32  active_fsp_sessions;
+        u32  active_sd_handles;
+        u32  in_flight_ops;
+        u32  ops_per_sec;
+        u64  total_ops;
+        u64  total_sd_mounts;
+        u64  read_bytes;
+        u64  write_bytes;
+        u64  last_tick;
+        u8   last_op;
+        u8   flags;
+        u8   pad[6];
+        char last_path[48];
+    };
+    static_assert(sizeof(ProcEntryWire) == 120);
+
+    struct SnapshotWire {
+        u32 magic;
+        u32 version;
+        u64 snapshot_tick;
+        u32 deep_trace_enabled;
+        u32 usb_notify_seq;
+        u32 total_fsp_sessions;
+        u32 total_sd_handles;
+        u32 total_in_flight;
+        u32 total_ops_per_sec;
+        u32 active_proc_count;
+        u32 entry_count;
+        ProcEntryWire entries[MaxProcsOut];
+    };
+    static_assert(sizeof(SnapshotWire) == 48 + MaxProcsOut * 120);
+    #pragma pack(pop)
+
+    /* Inicializa la comprobacion diferida de /stratosnx_sdmon.flag (solo una vez tras arranque de qlaunch). */
+    void NotifyQlaunchReady();
+    bool IsDeepTraceEnabled();
+    void SetDeepTraceEnabled(bool enabled);
+    void ResetCounters();
+
+    /* Seguimiento de sesiones fsp-srv activas por program_id. */
+    void OnFspSessionOpen(u64 program_id);
+    void OnFspSessionClose(u64 program_id);
+
+    class ScopedFspSession final {
+        private:
+            u64 m_program_id;
+        public:
+            explicit ScopedFspSession(u64 program_id) : m_program_id(program_id) {
+                OnFspSessionOpen(m_program_id);
+            }
+            ~ScopedFspSession() {
+                OnFspSessionClose(m_program_id);
+            }
+            ScopedFspSession(const ScopedFspSession &) = delete;
+            ScopedFspSession &operator=(const ScopedFspSession &) = delete;
+    };
+
+    /* Registro ligero de montaje SD y operaciones internas de ams_mitm (0 E/S microSD). */
+    void RecordSdMount(u64 program_id, bool usb_overlay, bool deep_monitored);
+    void RecordSdHandleOpen(u64 program_id, bool usb_overlay, bool deep_monitored);
+    void RecordSdHandleClose(u64 program_id);
+    void RecordInternalSdOp(OpKind op, const char *path, u64 read_bytes = 0, u64 write_bytes = 0);
+
+    /* Envuelve un IFileSystem para contabilizar handles activos, in_flight, ops/s y ultima ruta en RAM. */
+    std::shared_ptr<ams::fs::fsa::IFileSystem> CreateMonitoredFileSystem(
+        std::shared_ptr<ams::fs::fsa::IFileSystem> base,
+        u64 program_id,
+        bool usb_overlay,
+        bool deep_monitored);
+
+    /* Atiende rutas virtuales "@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset" (0 E/S microSD). */
+    bool IsSdMonPath(const char *path);
+    Result OpenSdMonFileSystem(const char *path, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
+
+}

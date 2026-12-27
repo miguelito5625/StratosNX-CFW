@@ -382,6 +382,8 @@ namespace ams::mitm::fs::vgc::usb {
         constinit os::SdkMutex g_exposed_dirs_lock;
         constinit std::atomic_bool g_qlaunch_ready{false};
         constinit std::atomic_bool g_has_usable_usb{false};
+        constinit std::atomic_bool g_has_exposed_usb_dirs{false};
+        constinit std::atomic<u32> g_latest_notify_seq{0};
         constinit bool g_usb_watcher_started = false;
         constinit bool g_usb_service_ready   = false;
         constinit u32  g_state_generation    = 0;
@@ -2160,6 +2162,7 @@ namespace ams::mitm::fs::vgc::usb {
 
         void ResetUsbNotifyFileLocked() {
             g_notify_seq        = 0;
+            g_latest_notify_seq.store(0, std::memory_order_release);
             g_notify_ring_count = 0;
             std::memset(g_notify_ring, 0, sizeof(g_notify_ring));
             WriteUsbNotifyFileLocked();
@@ -2170,6 +2173,7 @@ namespace ams::mitm::fs::vgc::usb {
                                       bool space_valid, u64 total_b, u64 used_b, u64 free_b) {
             UsbNotifyEvent ev{};
             ev.seq          = ++g_notify_seq;
+            g_latest_notify_seq.store(ev.seq, std::memory_order_release);
             ev.event_type   = static_cast<u32>(ev_type);
             ev.device_if_id = if_id;
             ev.fs_type      = static_cast<u8>(fs_type);
@@ -2828,6 +2832,7 @@ namespace ams::mitm::fs::vgc::usb {
                 std::scoped_lock elk(g_exposed_dirs_lock);
                 g_exposed_root_dirs = new_exposed_dirs;
             }
+            g_has_exposed_usb_dirs.store(!new_exposed_dirs.empty(), std::memory_order_release);
             g_has_usable_usb.store(snap->has_usable_usb != 0, std::memory_order_release);
 
             VgcLog("[mitm][USB] Estado publicado (gen=%u, conn=%u, usable=%u, fat32=%u, vols=%u, xcis=%u, overlay_dirs=%zu)",
@@ -2867,6 +2872,7 @@ namespace ams::mitm::fs::vgc::usb {
                         ::fsFsClose(std::addressof(sd_fs));
                     }
                     vgc::InvalidateMountedStateCache();
+                    vgc::NotifyVgcStateChanged();
                 }
             }
 
@@ -4583,6 +4589,7 @@ namespace ams::mitm::fs::vgc::usb {
                         if (!exists && g_exposed_root_dirs.size() < 64) {
                             g_exposed_root_dirs.emplace_back(leaf);
                         }
+                        g_has_exposed_usb_dirs.store(!g_exposed_root_dirs.empty(), std::memory_order_release);
                     }
                     R_SUCCEED();
                 }
@@ -4938,6 +4945,15 @@ namespace ams::mitm::fs::vgc::usb {
 
     bool HasUsableVolume() {
         return g_has_usable_usb.load(std::memory_order_acquire);
+    }
+
+    bool HasExposedUsbDirs() {
+        return g_has_usable_usb.load(std::memory_order_acquire) &&
+               g_has_exposed_usb_dirs.load(std::memory_order_acquire);
+    }
+
+    u32 GetLatestUsbNotifySeq() {
+        return g_latest_notify_seq.load(std::memory_order_acquire);
     }
 
     bool IsUsbReservedRootDir(const char *top_dir_name) {

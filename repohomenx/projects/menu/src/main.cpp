@@ -409,12 +409,24 @@ int main(int argc, char* argv[]) {
         bool useQLaunchMod = (homeKind == switchu::frontend::Kind::QLaunchMod);
         if (useQLaunchMod) {
             const bool atBoot = startMode == switchu::smi::MenuStartMode::StartupBoot;
+            const bool returningFromApp = !atBoot && (sysStatus.app_running || sysStatus.suspended_app_id != 0);
             int starts = 0;
-            std::ifstream(qlaunchmod::kQLaunchModStarting) >> starts;
+            bool hasMarker = false;
+            {
+                std::ifstream in(qlaunchmod::kQLaunchModStarting);
+                if (in) {
+                    hasMarker = true;
+                    in >> starts;
+                }
+            }
             if (atBoot) starts = 0;
             useQLaunchMod = starts < 2;
             if (useQLaunchMod) {
-                std::ofstream(qlaunchmod::kQLaunchModStarting) << starts + 1;
+                // Skip exFAT create+delete churn on clean HOME returns while an app is minimized;
+                // still record if atBoot or if a prior crash marker already exists.
+                if (!returningFromApp || hasMarker) {
+                    std::ofstream(qlaunchmod::kQLaunchModStarting) << starts + 1;
+                }
             } else {
                 DebugLog::log("[menu] qLaunch Mod stopped %d times just after starting: HomeNX's HOME instead (frontend.txt=\"%s\", start mode %d)",
                               starts, homeStyle.c_str(), (int)startMode);

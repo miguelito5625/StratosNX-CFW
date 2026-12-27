@@ -9,6 +9,7 @@
 
 #include "../common/vgc_core.h"
 #include "../common/vgc_debug.h"
+#include "../common/vgc_sdmon.h"
 #include "../common/vgc_usb_state.h"
 #include "../common/vgc_usb_notify.h"
 #include "osd_banner.h"
@@ -276,6 +277,9 @@ static UsbTrackedDevice     g_usb_tracked[USB_TRACK_CAP];
 static UsbPendingDisconnect g_usb_pending_disc;
 static uint32_t             g_usb_last_seq       = 0;
 static uint32_t             g_usb_poll_divider   = 0;
+static uint32_t             g_cmd_poll_divider   = 0;
+static uint32_t             g_cmd_burst_ticks    = 0;
+static bool                 g_sdmon_ram_seq_ok   = false;
 static u64                  g_usb_toast_ticks[USB_STORM_MAX_TOASTS];
 static uint32_t             g_usb_toast_count    = 0;
 static u64                  g_usb_storm_mute_end = 0;
@@ -532,6 +536,47 @@ static void handleUsbNotifyEvent(const VgcUsbNotifyEvent *ev) {
     }
 }
 
+static void vgcPokeFsMitmState(void) {
+    FsFileSystem dummy;
+    memset(&dummy, 0, sizeof(dummy));
+    if (R_SUCCEEDED(fsOpenFileSystemWithId(&dummy, 0, FsFileSystemType_ContentData,
+                                           "@VgcPoke:/", FsContentAttributes_None))) {
+        fsFsClose(&dummy);
+    }
+}
+
+static bool vgcPeekUsbNotifySeqFromRam(uint32_t *out_seq) {
+    if (!out_seq) return false;
+    FsFileSystem mon_fs;
+    memset(&mon_fs, 0, sizeof(mon_fs));
+    if (R_FAILED(fsOpenFileSystemWithId(&mon_fs, 0, FsFileSystemType_ContentData,
+                                        "@SdMon:/", FsContentAttributes_None))) {
+        return false;
+    }
+    FsFile f;
+    memset(&f, 0, sizeof(f));
+    bool ok = false;
+    if (R_SUCCEEDED(fsFsOpenFile(&mon_fs, "/snapshot.bin", FsOpenMode_Read, &f))) {
+        /* Solo leer cabecera de 24 bytes (magic, version, tick, deep_trace, usb_notify_seq) en RAM (0 E/S SD) */
+        struct {
+            uint32_t magic;
+            uint32_t version;
+            uint64_t tick;
+            uint32_t deep;
+            uint32_t usb_seq;
+        } hdr;
+        u64 rb = 0;
+        if (R_SUCCEEDED(fsFileRead(&f, 0, &hdr, sizeof(hdr), FsReadOption_None, &rb)) &&
+            rb == sizeof(hdr) && hdr.magic == VGC_SDMON_MAGIC && hdr.version == VGC_SDMON_VERSION) {
+            *out_seq = hdr.usb_seq;
+            ok = true;
+        }
+        fsFileClose(&f);
+    }
+    fsFsClose(&mon_fs);
+    return ok;
+}
+
 static void pollUsbNotifyFile(void) {
     /* Si PSC notifico entrada a reposo/pantalla apagada, limpiar cualquier notificacion USB pendiente */
     if (__atomic_exchange_n(&g_sys_need_usb_cleanup, 0, __ATOMIC_ACQ_REL) != 0) {
@@ -542,9 +587,29 @@ static void pollUsbNotifyFile(void) {
 
     usbFlushPendingDisconnect();
 
-    /* Comprobar cada ~100 ms (4 ciclos de 25 ms) con lectura de cabecera de 16 bytes */
+    /* Comprobar cada ~500 ms (5 ciclos de 100 ms o 20 de 25 ms).
+     * Primero consultar la secuencia USB directamente en RAM de fs.mitm (@SdMon:/ -> 0 E/S microSD):
+     * solo abrir vgc_usb_notify.bin cuando realmente haya una notificacion nueva. */
     g_usb_poll_divider++;
-    if ((g_usb_poll_divider & 3u) != 0u) return;
+    const uint32_t usb_div = (g_cmd_burst_ticks > 0) ? 16u : 5u;
+    if ((g_usb_poll_divider % usb_div) != 0u) return;
+
+    uint32_t ram_seq = 0;
+    if (vgcPeekUsbNotifySeqFromRam(&ram_seq)) {
+        g_sdmon_ram_seq_ok = true;
+        if (ram_seq == 0) {
+            if (g_usb_last_seq != 0) {
+                g_usb_last_seq = 0;
+                memset(g_usb_tracked, 0, sizeof(g_usb_tracked));
+            }
+            return;
+        }
+        if (ram_seq <= g_usb_last_seq) {
+            return; /* 0 lecturas en microSD */
+        }
+    } else if (g_sdmon_ram_seq_ok) {
+        return;
+    }
 
     FILE *f = fopen(VGC_USB_NOTIFY_PATH, "rb");
     if (!f) return;
@@ -725,11 +790,13 @@ static bool writeMountedState(uint32_t virtual_handle, uint64_t sec_offset, uint
         vgcLog("[SYSMODULE][ERROR] No se pudo escribir vgc_mounted.bin tras 12 reintentos.");
         return false;
     }
+    vgcPokeFsMitmState();
     return true;
 }
 
 static void clearMountedState(void) {
     removeFileWithRetry("sdmc:/atmosphere/vgc_mounted.bin");
+    vgcPokeFsMitmState();
 }
 
 static void performCleanEjection(bool wait_for_ns_ack) {
@@ -1228,9 +1295,17 @@ static void handleUnmountRequest(void) {
 }
 
 static void pollCommandFile(void) {
+    /* En reposo sondear cada 200 ms (5 Hz en lugar de 40 Hz); durante rafaga activa sondear cada 25 ms */
+    g_cmd_poll_divider++;
+    if (g_cmd_burst_ticks == 0 && (g_cmd_poll_divider & 1u) != 0u) {
+        return;
+    }
+
     const char *cmd_path = "sdmc:/atmosphere/vgc_cmd.bin";
     FILE *f = fopen(cmd_path, "rb");
     if (!f) return;
+
+    g_cmd_burst_ticks = 120u; /* 3 s de respuesta rapida tras recibir un comando */
 
     VgcFastCommandPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
@@ -1371,7 +1446,14 @@ int main(int argc, char* argv[]) {
             vgcNetLogPoll();
         }
 
-        svcSleepThread(25000000ULL); /* 25 ms */
+        if (g_cmd_burst_ticks > 0) {
+            g_cmd_burst_ticks--;
+            svcSleepThread(25000000ULL); /* 25 ms en rafaga activa */
+        } else if (!osd_shown || vgcOsdHasPending() || g_usb_pending_disc.pending) {
+            svcSleepThread(25000000ULL); /* 25 ms durante arranque OSD o toast pendiente */
+        } else {
+            svcSleepThread(100000000ULL); /* 100 ms en reposo -> vgc_cmd cada 200 ms (5 Hz), USB en RAM (0 SD) */
+        }
     }
 
     vgcCloseLogging();

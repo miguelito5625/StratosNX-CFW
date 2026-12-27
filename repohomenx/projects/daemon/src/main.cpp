@@ -921,6 +921,21 @@ static constexpr const char* kStratosCloseOnHomeMarkerPath =
 static constexpr const char* kKeepStratosAppsOnHomeFlag =
     "sdmc:/config/SwitchU/keep_stratos_apps_on_home";
 
+/* Cached in RAM so pressing HOME never stalls on SD reads for static preference files. */
+static switchu::frontend::Kind g_cachedFrontendKind = switchu::frontend::Kind::QLaunchMod;
+static bool g_cachedHomebrewCloseOnHome = false;
+static bool g_cachedKeepStratosAppsOnHome = false;
+
+static void refreshHomePolicyCacheFromSd() {
+    std::error_code ec;
+    g_cachedFrontendKind = switchu::frontend::readConfiguredKind();
+    g_cachedHomebrewCloseOnHome =
+        std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", ec);
+    ec.clear();
+    g_cachedKeepStratosAppsOnHome =
+        std::filesystem::exists(kKeepStratosAppsOnHomeFlag, ec);
+}
+
 static void clearStratosHomeMarker() {
     std::remove(kStratosCloseOnHomeMarkerPath);
 }
@@ -979,15 +994,11 @@ static bool closeHomebrewApp(const char* why);
 static Result launchPendingHomeMenu() {
     if (!g_pendingHomeMenuLaunch)
         return 0;
-    // HomeNX: homebrew running in a borrowed game (Sphaira) stays open on HOME, to
-    // resume as a game is, when CardsNX is HOME (it knows which app runs in that
-    // game) -- unless its Settings > Home > Keep homebrew open is off (this file).
-    // Otherwise it closes, and that game isn't left "open".
-    std::error_code closeEc;
-    const auto frontendKind = switchu::frontend::readConfiguredKind();
+    // HomeNX: use RAM-cached frontend/policy flags so pressing HOME does zero
+    // unnecessary SD opens/stats while an app/NRO is suspended on exFAT.
     const auto mode = g_pendingHomeMenuMode;
-    const bool keepHomebrew = (frontendKind != switchu::frontend::Kind::HomeNX)
-        && !std::filesystem::exists("sdmc:/config/SwitchU/homebrew_close_on_home", closeEc);
+    const bool keepHomebrew = (g_cachedFrontendKind != switchu::frontend::Kind::HomeNX)
+        && !g_cachedHomebrewCloseOnHome;
     if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
         closeHomebrewApp("home");
 
@@ -998,22 +1009,18 @@ static Result launchPendingHomeMenu() {
     if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
         const std::uint64_t runningTid = daemon::app::suspendedTitleId();
         char stratosApp[64] = {};
-        if (shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp))) {
-            std::error_code optOutEc;
-            const bool keepStratos =
-                std::filesystem::exists(kKeepStratosAppsOnHomeFlag, optOutEc);
-            if (!keepStratos) {
-                switchu::FileLog::log(
-                    "[home] closing Stratos app '%s' (tid=0x%016lX) cleanly before PhotoViewer",
-                    stratosApp, runningTid);
-                const Result stopRc =
-                    daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "home-stratos-app");
-                releaseHomebrewHost();
-                clearStratosHomeMarker();
-                switchu::FileLog::log(
-                    "[home] Stratos app '%s' (tid=0x%016lX) closed rc=0x%X",
-                    stratosApp, runningTid, stopRc);
-            }
+        if (!g_cachedKeepStratosAppsOnHome &&
+            shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp))) {
+            switchu::FileLog::log(
+                "[home] closing Stratos app '%s' (tid=0x%016lX) cleanly before PhotoViewer",
+                stratosApp, runningTid);
+            const Result stopRc =
+                daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "home-stratos-app");
+            releaseHomebrewHost();
+            clearStratosHomeMarker();
+            switchu::FileLog::log(
+                "[home] Stratos app '%s' (tid=0x%016lX) closed rc=0x%X",
+                stratosApp, runningTid, stopRc);
         }
     }
 
@@ -2433,6 +2440,9 @@ static void mainLoop() {
         switchu::FileLog::log("[main] menu exited (reason=%d runtime=%lums)",
             (int)daemon::menu_la::exitReason(),
             static_cast<unsigned long>(runtimeNs / 1'000'000ULL));
+        if (!g_launchForegroundPending && !daemon::app::isRunning()) {
+            refreshHomePolicyCacheFromSd();
+        }
         if (g_launchForegroundPending) {
             g_launchForegroundPending = false;
             Result fgRc = daemon::app::resume();
@@ -2987,6 +2997,7 @@ int main(int argc, char* argv[]) {
     appletLoadAndApplyIdlePolicySettings();
     clearAutoAppletFlag();
     clearStratosHomeMarker();
+    refreshHomePolicyCacheFromSd();
 
     rebuildAppCatalog("boot");
 

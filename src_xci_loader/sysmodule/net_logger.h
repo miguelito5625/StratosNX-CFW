@@ -29,6 +29,7 @@ typedef struct {
     struct sockaddr_in dest_addr;
     uint64_t sent_offset;
     uint32_t poll_divider;
+    uint32_t sdmon_divider;
 } VgcNetLogger;
 
 static VgcNetLogger g_netlog = {
@@ -41,7 +42,8 @@ static VgcNetLogger g_netlog = {
     .host          = VGC_NETLOG_DEFAULT_HOST,
     .port          = VGC_NETLOG_DEFAULT_PORT,
     .sent_offset   = 0,
-    .poll_divider  = 0
+    .poll_divider  = 0,
+    .sdmon_divider = 0
 };
 
 static void vgcNetLogLoadConfig(void) {
@@ -164,6 +166,29 @@ static void vgcNetLogPoll(void) {
 
     if (!vgcNetLogEnsureSocket()) {
         return;
+    }
+
+    /* Cada ~2 s emitir tambien telemetria SD en vivo desde RAM de fs.mitm (@SdMon:/snapshot.txt -> 0 E/S SD) */
+    g_netlog.sdmon_divider++;
+    if (g_netlog.sdmon_divider >= 8U) {
+        g_netlog.sdmon_divider = 0;
+        FsFileSystem mon_fs;
+        memset(&mon_fs, 0, sizeof(mon_fs));
+        if (R_SUCCEEDED(fsOpenFileSystemWithId(&mon_fs, 0, FsFileSystemType_ContentData,
+                                               "@SdMon:/", FsContentAttributes_None))) {
+            FsFile mf;
+            memset(&mf, 0, sizeof(mf));
+            if (R_SUCCEEDED(fsFsOpenFile(&mon_fs, "/snapshot.txt", FsOpenMode_Read, &mf))) {
+                char sdbuf[1024];
+                u64 rb = 0;
+                if (R_SUCCEEDED(fsFileRead(&mf, 0, sdbuf, sizeof(sdbuf) - 1, FsReadOption_None, &rb)) && rb > 0) {
+                    sendto(g_netlog.udp_fd, sdbuf, (size_t)rb, 0,
+                           (const struct sockaddr *)&g_netlog.dest_addr, sizeof(g_netlog.dest_addr));
+                }
+                fsFileClose(&mf);
+            }
+            fsFsClose(&mon_fs);
+        }
     }
 
     struct stat st;

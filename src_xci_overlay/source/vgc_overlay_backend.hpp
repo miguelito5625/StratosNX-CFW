@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "vgc_sdmon.h"
+
 namespace vgc_ovl {
 
 constexpr std::size_t kMaxGames = 64;
@@ -78,6 +80,9 @@ public:
 
     // Quick 12-byte peek of vgc_usb_state.bin generation to detect USB hot-plug on overlay show.
     static bool peekUsbGeneration(bool& outValid, std::uint32_t& outGen);
+
+    // Zero-SD-I/O live query of fs.mitm's RAM SD monitor ("@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset").
+    static bool querySdMonitor(VgcSdMonSnapshot& outSnap, const char* commandPath = "@SdMon:/");
 
     // Scans SD (/games, /xci, /) and USB (vgc_usb_state.bin) using index.bin + 440B .vgcc headers.
     static CatalogSnapshot scanCatalog(bool forceRefresh, const ProgressCallback& progress = nullptr);

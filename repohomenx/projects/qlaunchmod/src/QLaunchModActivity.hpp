@@ -135,8 +135,9 @@ private:
     // Lists, prefetching, telemetry
     void startInitialScans();
     void startXciScan(bool forceRefresh);
-    void startInstalledRefresh(bool refreshFromNs = true);
+    void startInstalledRefresh(bool syncForwarderIcons = false, bool refreshFromNs = true);
     void startStorageRefresh();
+    void ensureJinglesStarted();
     void applyCartridgeListUpdate(std::vector<cards::Game> newList, bool animateUsbDelta, bool preserveFocus);
     void rebuildOverlayCartridgeList(bool preserveFocus);
     void rebuildFilteredInstalled();
@@ -233,9 +234,12 @@ private:
     bool m_asleep = false;
     bool m_menuReadySent = false;
     bool m_audioStarted = false;
+    bool m_jinglesStarted = false;
+    bool m_backdropIconsStarted = false;
     bool m_initialScansStarted = false;
     bool m_skipAutoXciScan = false;
     bool m_skipAutoInstalledRefresh = false;
+    bool m_deferredResumeScans = false;
 
     // Visual & platform modules
     QLaunchHomeBackdrop m_backdrop;
@@ -274,7 +278,7 @@ private:
     bool m_darkMode = false;
 
     // Overlay open/close animation state
-    bool m_overlayOpenTarget = true;
+    bool m_overlayOpenTarget = false;
     float m_overlayAnim = 0.f;
     float m_overlayAnimDur = 0.48f;
     float m_pillCrossfade = 1.f;
@@ -306,6 +310,7 @@ private:
     std::future<void> m_xciScanJob;
     std::future<LoadedLists> m_listsJob;
     std::future<cards::XciStorageSummary> m_storageJob;
+    std::future<std::vector<QLaunchHomeBackdrop::LoadedActionIcon>> m_backdropIconsJob;
     std::future<std::vector<cards::User>> m_usersJob;
     std::future<cards::XciMountResult> m_mountJob;
     std::future<std::string> m_ejectJob;

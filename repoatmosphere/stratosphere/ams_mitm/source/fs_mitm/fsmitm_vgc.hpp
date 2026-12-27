@@ -46,6 +46,7 @@ namespace ams::mitm::fs::vgc {
     bool IsVgcEjectPending();
     void SyncActiveVirtualHandle(u32 handle);
     void InvalidateMountedStateCache();
+    void NotifyVgcStateChanged();
     void NotifyGameCardFileSystemClosed(u64 client_pid, u32 bound_handle, u32 partition);
     bool GetVirtualMountedState(MountedState *out_state);
 

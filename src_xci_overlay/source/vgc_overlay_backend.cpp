@@ -1520,4 +1520,33 @@ ActionResult Backend::ejectGame(const ProgressCallback& progress) {
     return res;
 }
 
+bool Backend::querySdMonitor(VgcSdMonSnapshot& outSnap, const char* commandPath) {
+    std::memset(&outSnap, 0, sizeof(outSnap));
+#ifdef __SWITCH__
+    const char* path = (commandPath && commandPath[0]) ? commandPath : "@SdMon:/";
+    FsFileSystem monFs{};
+    if (R_FAILED(fsOpenFileSystemWithId(&monFs, 0, FsFileSystemType_ContentData,
+                                        path, FsContentAttributes_None))) {
+        return false;
+    }
+    FsFile f{};
+    bool ok = false;
+    if (R_SUCCEEDED(fsFsOpenFile(&monFs, "/snapshot.bin", FsOpenMode_Read, &f))) {
+        u64 rb = 0;
+        if (R_SUCCEEDED(fsFileRead(&f, 0, &outSnap, sizeof(outSnap), FsReadOption_None, &rb)) &&
+            rb == sizeof(outSnap) &&
+            outSnap.magic == VGC_SDMON_MAGIC &&
+            outSnap.version == VGC_SDMON_VERSION) {
+            ok = true;
+        }
+        fsFileClose(&f);
+    }
+    fsFsClose(&monFs);
+    return ok;
+#else
+    (void)commandPath;
+    return false;
+#endif
+}
+
 } // namespace vgc_ovl

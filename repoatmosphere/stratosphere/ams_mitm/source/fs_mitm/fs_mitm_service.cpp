@@ -27,6 +27,7 @@
 #include "fsmitm_vgc.hpp"
 #include "fsmitm_usb.hpp"
 #include "fsmitm_usb_switch_fs.hpp"
+#include "fsmitm_sdmon.hpp"
 
 namespace ams::mitm::fs {
 
@@ -608,6 +609,16 @@ namespace ams::mitm::fs {
             SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(nca_fs), !ncm::IsSystemProgramId(m_client_info.program_id));
             R_SUCCEED();
         }
+        if (std::strcmp(path.str, "@VgcPoke:/") == 0 || std::strcmp(path.str, "@VgcPoke:") == 0) {
+            vgc::NotifyVgcStateChanged();
+            R_THROW(ams::fs::ResultPathNotFound());
+        }
+        if (sdmon::IsSdMonPath(path.str)) {
+            std::shared_ptr<fs::fsa::IFileSystem> mon_fs;
+            R_TRY(sdmon::OpenSdMonFileSystem(path.str, std::addressof(mon_fs)));
+            SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(mon_fs), true);
+            R_SUCCEED();
+        }
         if (std::strcmp(path.str, "@SdRaw:/") == 0 || std::strcmp(path.str, "@SdRaw:") == 0) {
             FsFileSystem raw_sd{};
             std::shared_ptr<::Service> fwd_keepalive;
@@ -640,6 +651,7 @@ namespace ams::mitm::fs {
     Result FsMitmService::OpenSdCardFileSystem(sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> out) {
         /* 1. Redireccion estandar de /Nintendo para ns en emuMMC (intacta). */
         if (m_client_info.program_id == ncm::SystemProgramId::Ns && emummc::IsActive()) {
+            sdmon::RecordSdMount(ncm::SystemProgramId::Ns.value, false, false);
             /* Create a new SD card filesystem. */
             FsFileSystem sd_fs;
             R_TRY(fsOpenSdCardFileSystemFwd(m_forward_service.get(), std::addressof(sd_fs)));
@@ -654,30 +666,46 @@ namespace ams::mitm::fs {
         }
 
         /* 2. Overlay transparente USB -> sdmc:/switch (y carpetas de datos de ports en raiz USB)
-         * para HBL, Album/PhotoViewer (SwitchU menu), aplicaciones/ExternalCode HBL y forwarders NRO (05...).
-         * qlaunch (SwitchU daemon + ECS server) y sysmodulos del sistema (ns, ncm, loader, am, creport,
-         * nx-ovlloader, vgc_sysmodule, etc.) se reenvian directo a fs real para evitar cualquier contencion
-         * al servir ExternalCode de PhotoViewer durante la transicion HOME. */
-        const bool is_usb_overlay_client =
-            m_client_info.override_status.IsHbl() ||
-            m_client_info.program_id == ncm::SystemAppletId::PhotoViewer ||
-            ncm::IsApplicationId(m_client_info.program_id) ||
-            ((m_client_info.program_id.value >> 56) == 0x05u);
+         * SOLO cuando exista un USB utilizable con carpetas expuestas, excluyendo:
+         * - qlaunch (SwitchU daemon + ECS), sysmodulos del sistema y PhotoViewer (HomeNX menu / qlaunchmod)
+         * - Gestores SD/USB dedicados (Tinfoil 050000BADDAD0000, XCI Loader V2 055843494C440000) que no viven
+         *   en el overlay USB y sufren contencion si se proxean a traves de fs.mitm.
+         * En modo diagnostico (@SdMon:on o /stratosnx_sdmon.flag en SD de pruebas), envuelve clientes no-qlaunch
+         * con MonitoredFileSystem (en RAM) para medir in_flight, ops/s y ultima ruta en vivo. */
+        const u64 cli_pid = m_client_info.program_id.value;
+        const bool is_sd_only_manager =
+            (cli_pid == 0x050000BADDAD0000ULL) || /* Tinfoil */
+            (cli_pid == 0x055843494C440000ULL);   /* XCI Loader NX V2 forwarder */
 
-        R_UNLESS(is_usb_overlay_client, sm::mitm::ResultShouldForwardToSession());
+        bool want_usb_overlay =
+            !is_sd_only_manager &&
+            vgc::usb::HasExposedUsbDirs() &&
+            (m_client_info.override_status.IsHbl() ||
+             ncm::IsApplicationId(m_client_info.program_id) ||
+             ((cli_pid >> 56) == 0x05u));
 
         /* Permitir desactivar opcionalmente en system_settings.ini ([atmosphere] enable_usb_switch_overlay = u8!0x0) */
-        {
+        if (want_usb_overlay) {
             u8 enabled_opt = 1;
             if (settings::fwdbg::GetSettingsItemValue(std::addressof(enabled_opt), sizeof(enabled_opt), "atmosphere", "enable_usb_switch_overlay") == sizeof(enabled_opt) &&
                 enabled_opt == 0) {
-                R_RETURN(sm::mitm::ResultShouldForwardToSession());
+                want_usb_overlay = false;
             }
         }
 
+        const bool want_deep_mon =
+            sdmon::IsDeepTraceEnabled() &&
+            m_client_info.program_id != ncm::SystemAppletId::Qlaunch &&
+            m_client_info.program_id != ncm::SystemAppletId::MaintenanceMenu &&
+            m_client_info.program_id != ncm::SystemProgramId::Ns;
+
+        sdmon::RecordSdMount(cli_pid, want_usb_overlay, want_deep_mon);
+
+        R_UNLESS(want_usb_overlay || want_deep_mon, sm::mitm::ResultShouldForwardToSession());
+
         /* Abrir SD usando la sesion forward propia del cliente (m_forward_service) en lugar de compartir la sesion
-         * global g_fsSrv de ams_mitm; mantener viva m_forward_service dentro del overlay hasta cerrar sd_fs, y envolver
-         * con DomainObjectId virtual alto (0x3800..0x3FFF) para evitar cualquier colision de IDs de dominio IPC. */
+         * global g_fsSrv de ams_mitm; mantener viva m_forward_service hasta cerrar sd_fs, y envolver con
+         * DomainObjectId virtual alto (0x3800..0x3FFF) para evitar colisiones de IDs de dominio IPC. */
         FsFileSystem sd_fs;
         std::shared_ptr<::Service> fwd_keepalive;
         if (m_forward_service != nullptr) {
@@ -686,10 +714,20 @@ namespace ams::mitm::fs {
         } else {
             R_TRY(fsOpenSdCardFileSystem(std::addressof(sd_fs)));
         }
-        auto overlay_fs = CreateUsbSwitchOverlayFileSystem(std::make_unique<RemoteFileSystem>(sd_fs), fwd_keepalive);
-        R_UNLESS(overlay_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
 
-        SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(overlay_fs), true, std::move(fwd_keepalive));
+        std::shared_ptr<fs::fsa::IFileSystem> target_fs;
+        if (want_usb_overlay) {
+            target_fs = CreateUsbSwitchOverlayFileSystem(std::make_unique<RemoteFileSystem>(sd_fs), fwd_keepalive);
+        } else {
+            target_fs = std::make_shared<RemoteFileSystem>(sd_fs);
+        }
+        R_UNLESS(target_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
+
+        /* Monitorear siempre handles envueltos (para que active_sd_handles y ops/s reflejen actividad en vivo). */
+        target_fs = sdmon::CreateMonitoredFileSystem(std::move(target_fs), cli_pid, want_usb_overlay, want_deep_mon);
+        R_UNLESS(target_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
+
+        SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(target_fs), true, std::move(fwd_keepalive));
         R_SUCCEED();
     }
 

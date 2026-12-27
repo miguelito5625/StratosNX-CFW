@@ -1,4 +1,5 @@
 #include "fsmitm_vgc.hpp"
+#include "fsmitm_sdmon.hpp"
 #include "../amsmitm_fs_utils.hpp"
 #include <atomic>
 #include <cstdio>
@@ -34,6 +35,7 @@ namespace ams::mitm::fs::vgc {
 
         bool ReadVirtualMountedStateFromSd(MountedState *out_state) {
             FsFile f;
+            sdmon::RecordInternalSdOp(sdmon::OpKind_Read, "/atmosphere/vgc_mounted.bin");
             if (R_FAILED(mitm::fs::OpenSdFile(&f, "/atmosphere/vgc_mounted.bin", FsOpenMode_Read))) {
                 return false;
             }
@@ -2276,6 +2278,17 @@ namespace ams::mitm::fs::vgc {
         bool g_watcher_started = false;
         os::ThreadType g_watcher_thread;
         alignas(os::ThreadStackAlignment) u8 g_watcher_stack[8_KB];
+        os::Event g_vgc_reload_event(os::EventClearMode_AutoClear);
+        constinit std::atomic<u32> g_vgc_burst_ticks{0};
+
+    }
+
+    void NotifyVgcStateChanged() {
+        g_vgc_burst_ticks.store(80u, std::memory_order_release);
+        g_vgc_reload_event.Signal();
+    }
+
+    namespace {
 
         struct ShouldMitmEntry {
             u64 program_id;
@@ -2310,7 +2323,18 @@ namespace ams::mitm::fs::vgc {
             UpdateMountedStateCache(false, nullptr);
 
             while (true) {
-                os::SleepThread(TimeSpan::FromMilliSeconds(25));
+                /* Espera dirigida por evento (@VgcPoke:/) con respaldo lento de 500 ms en reposo (2 Hz en lugar de 40 Hz),
+                 * manteniendo 25 ms unicamente durante expulsion activa o ventana de rafaga tras un cambio VGC. */
+                const bool fast_poll = g_vgc_eject_pending.load(std::memory_order_acquire) ||
+                                       (g_vgc_burst_ticks.load(std::memory_order_acquire) > 0);
+                const bool poked = g_vgc_reload_event.TimedWait(
+                    fast_poll ? TimeSpan::FromMilliSeconds(25) : TimeSpan::FromMilliSeconds(500));
+                if (poked) {
+                    g_vgc_burst_ticks.store(60u, std::memory_order_release); /* ~1.5 s de seguimiento rapido */
+                } else {
+                    u32 bt = g_vgc_burst_ticks.load(std::memory_order_relaxed);
+                    if (bt > 0) g_vgc_burst_ticks.store(bt - 1u, std::memory_order_relaxed);
+                }
 
                 MountedState st{};
                 const bool cur_mounted = ReadVirtualMountedStateFromSd(std::addressof(st));
@@ -2393,6 +2417,7 @@ namespace ams::mitm::fs::vgc {
                     if (cur_mounted) {
                         DumpShouldMitmQueries();
                     }
+                    g_vgc_burst_ticks.store(80u, std::memory_order_release);
                     continue;
                 } else if (!cur_mounted && g_vgc_eject_pending.load(std::memory_order_acquire)) {
                     /* Expirar ventana de expulsion tras 6 s (240 x 25 ms) para permitir cartuchos fisicos reales cuando no hay VGC */
