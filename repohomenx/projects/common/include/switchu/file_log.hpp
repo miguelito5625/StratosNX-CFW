@@ -80,9 +80,27 @@ public:
 
     static void close() {
         auto& self = inst();
+        self.m_sdWritesPaused.store(false, std::memory_order_release);
         stop_writer(self);
         std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
         close_current_file(self);
+    }
+
+    // Temporarily buffer log lines in RAM without issuing sdmc: writes
+    // (used by daemon while a Homebrew/.nro process is suspended on HOME so
+    // daemon never contends with exFAT/fsp-srv during Quick-HOME).
+    static void setSdWritesPaused(bool paused) {
+        auto& self = inst();
+        {
+            std::lock_guard<std::mutex> queueLock(self.m_queueMutex);
+            self.m_sdWritesPaused.store(paused, std::memory_order_release);
+        }
+        if (!paused)
+            self.m_queueCv.notify_all();
+    }
+
+    static bool isSdWritesPaused() {
+        return inst().m_sdWritesPaused.load(std::memory_order_acquire);
     }
 
     static void log(const char* fmt, ...) {
@@ -306,6 +324,8 @@ public:
     // ever deadlocking the caller if SD/fsp-srv I/O is temporarily stalled.
     static bool flush(uint64_t timeoutMs = 250) {
         auto& self = inst();
+        if (self.m_sdWritesPaused.load(std::memory_order_acquire))
+            return false;
         {
             std::unique_lock<std::mutex> queueLock(self.m_queueMutex);
             const bool drained = self.m_drainedCv.wait_for(
@@ -313,9 +333,10 @@ public:
                 std::chrono::milliseconds(timeoutMs),
                 [&self]() {
                     return !self.m_writerRunning ||
+                           self.m_sdWritesPaused.load(std::memory_order_acquire) ||
                            (!self.m_pendingOpen && self.m_pendingLines.empty() && !self.m_writerBusy);
                 });
-            if (!drained)
+            if (!drained || self.m_sdWritesPaused.load(std::memory_order_acquire))
                 return false;
         }
         std::unique_lock<std::mutex> fileLock(self.m_fileMutex, std::try_to_lock);
@@ -360,10 +381,14 @@ private:
             {
                 std::unique_lock<std::mutex> queueLock(self.m_queueMutex);
                 self.m_queueCv.wait(queueLock, [&self]() {
-                    return self.m_stop || !self.m_pendingLines.empty();
+                    return self.m_stop ||
+                           (!self.m_sdWritesPaused.load(std::memory_order_acquire) &&
+                            !self.m_pendingLines.empty());
                 });
                 if (self.m_pendingLines.empty() && self.m_stop)
                     break;
+                if (self.m_sdWritesPaused.load(std::memory_order_acquire) && !self.m_stop)
+                    continue;
 
                 self.m_writerBusy = true;
                 droppedLines = self.m_droppedLines;
@@ -432,6 +457,7 @@ private:
     std::thread m_writer;
     std::atomic<int> m_logLevel{1};
     std::atomic<bool> m_logEnabled{true};
+    std::atomic<bool> m_sdWritesPaused{false};
     bool m_iniLoaded = false;
     bool m_stop = true;
     bool m_acceptLogs = false;

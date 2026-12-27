@@ -673,7 +673,12 @@ namespace ams::mitm::fs {
          * En modo diagnostico (@SdMon:on o /stratosnx_sdmon.flag en SD de pruebas), envuelve clientes no-qlaunch
          * con MonitoredFileSystem (en RAM) para medir in_flight, ops/s y ultima ruta en vivo. */
         const u64 cli_pid = m_client_info.program_id.value;
+        const bool is_system_home_or_applet =
+            (m_client_info.program_id == ncm::SystemAppletId::Qlaunch) ||
+            (m_client_info.program_id == ncm::SystemAppletId::PhotoViewer) ||
+            (m_client_info.program_id == ncm::SystemAppletId::MaintenanceMenu);
         const bool is_sd_only_manager =
+            is_system_home_or_applet ||
             (cli_pid == 0x050000BADDAD0000ULL) || /* Tinfoil */
             (cli_pid == 0x055843494C440000ULL);   /* XCI Loader NX V2 forwarder */
 
@@ -695,8 +700,7 @@ namespace ams::mitm::fs {
 
         const bool want_deep_mon =
             sdmon::IsDeepTraceEnabled() &&
-            m_client_info.program_id != ncm::SystemAppletId::Qlaunch &&
-            m_client_info.program_id != ncm::SystemAppletId::MaintenanceMenu &&
+            !is_system_home_or_applet &&
             m_client_info.program_id != ncm::SystemProgramId::Ns;
 
         sdmon::RecordSdMount(cli_pid, want_usb_overlay, want_deep_mon);

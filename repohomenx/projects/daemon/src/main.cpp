@@ -17,11 +17,13 @@
 #include "ecs.hpp"
 #include "library_applet_runner.hpp"
 #include "menu_launcher.hpp"
+#include "quick_home_overlay.hpp"
 #include "system_action_queue.hpp"
 #include <cstdio>
 #include <cstring>
 #include <cctype>
 #include <map>
+#include <unordered_map>
 #include <atomic>
 #include <mutex>
 #include <vector>
@@ -44,6 +46,8 @@ static bool g_nssuReady = false;
 static bool g_avmReady = false;
 static bool g_psmReady = false;
 static bool g_viReady = false;
+static bool g_pminfoReady = false;
+static bool g_nvReady = false;
 static bool g_wakeCovered = false;
 static uint64_t g_wakeCoverDeadline = 0;
 
@@ -63,8 +67,10 @@ extern "C" {
     u32 __nx_applet_type = AppletType_SystemApplet;
     u32 __nx_fs_num_sessions = 3;
 
-    size_t __nx_heap_size = 0x800000;
+    size_t __nx_heap_size = 0xA00000;
     TimeServiceType __nx_time_service_type = TimeServiceType_System;
+    u32 __nx_nv_service_type = NvServiceType_System;
+    u32 __nx_nv_transfermem_size = 0x40000;
 }
 
 extern "C" void __appInit(void) {
@@ -160,6 +166,16 @@ extern "C" void __appInit(void) {
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] hidInitialize FAIL", 36);
 
+    rc = pminfoInitialize();
+    g_pminfoReady = R_SUCCEEDED(rc);
+    if (R_FAILED(rc))
+        svcOutputDebugString("[SwitchU-daemon] pminfoInitialize FAIL", 38);
+
+    rc = nvInitialize();
+    g_nvReady = R_SUCCEEDED(rc);
+    if (R_FAILED(rc))
+        svcOutputDebugString("[SwitchU-daemon] nvInitialize FAIL", 35);
+
     rc = fsdevMountSdmc();
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-daemon] fsdevMountSdmc FAIL", 37);
@@ -169,7 +185,7 @@ extern "C" void __appInit(void) {
 
     switchu::FileLog::open("daemon");
     switchu::FileLog::log("[daemon] __appInit complete (sd mount: 0x%X)", rc);
-    switchu::FileLog::log("[daemon] services time=%d setsys=%d set=%d ns=%d ldr=%d account=%d nssu=%d avm=%d psm=%d hid=%d",
+    switchu::FileLog::log("[daemon] services time=%d setsys=%d set=%d ns=%d ldr=%d account=%d nssu=%d avm=%d psm=%d hid=%d pminfo=%d nv=%d",
                           switchu::timebudget::syncBootTime() ? 1 : 0,
                           g_setsysReady ? 1 : 0,
                           g_setReady ? 1 : 0,
@@ -179,7 +195,9 @@ extern "C" void __appInit(void) {
                           g_nssuReady ? 1 : 0,
                           g_avmReady ? 1 : 0,
                           g_psmReady ? 1 : 0,
-                          g_hidReady ? 1 : 0);
+                          g_hidReady ? 1 : 0,
+                          g_pminfoReady ? 1 : 0,
+                          g_nvReady ? 1 : 0);
 
     svcOutputDebugString("[SwitchU-daemon] __appInit done", 31);
 }
@@ -188,6 +206,8 @@ extern "C" void __appExit(void) {
     switchu::FileLog::log("[daemon] __appExit");
     switchu::FileLog::close();
 
+    if (g_nvReady) nvExit();
+    if (g_pminfoReady) pminfoExit();
     if (g_hidReady) hidExit();
     revealWakeDisplay();
     if (g_viReady) viExit();
@@ -254,6 +274,7 @@ struct DaemonAppCatalogEntry {
 };
 
 static std::vector<DaemonAppCatalogEntry> g_appCatalog;
+static std::unordered_map<uint64_t, std::string> g_titleNameCache;
 static std::atomic<bool> g_appCatalogRefreshPending{false};
 // A catalogue rebuild can complete while a full-application homebrew owns the
 // foreground and the menu process is absent. Preserve that edge so the freshly
@@ -277,6 +298,7 @@ static constexpr uint64_t kControlCacheCoalesceNs = 600'000'000ULL;
 static daemon::SystemActionQueue g_actionQueue;
 static smi::OperationOutcome g_lastOperationFailure{};
 static bool g_foregroundAppletActive = false;
+static bool g_quickHomeActive = false;
 static bool g_pendingForegroundAppletHome = false;
 static bool g_pendingHomeMenuLaunch = false;
 static bool g_systemHasForeground = false; // confirmed by AE messages 1/2
@@ -296,9 +318,9 @@ static uint8_t g_lastBatteryPercent = 0xFF;
 static PsmChargerType g_lastChargerType = (PsmChargerType)0xFF;
 
 static bool shouldDeferViewPolling() {
-    // HomeNX: nothing slow on this thread while HOME is being opened or while
-    // PhotoViewer (menu) is still booting before MenuReady.
-    if (g_pendingHomeMenuLaunch) return true;
+    // HomeNX: nothing slow on this thread while HOME is being opened, while
+    // native Quick-HOME is visible, or while PhotoViewer (menu) is still booting.
+    if (g_pendingHomeMenuLaunch || g_quickHomeActive) return true;
     if (daemon::menu_la::isActive() && !daemon::menu_la::isReady()) return true;
     return daemon::app::isRunning() &&
            daemon::app::hasForeground() &&
@@ -616,6 +638,12 @@ static bool rebuildAppCatalog(const char* reason, bool* outChanged = nullptr) {
     const bool ok = writeAppCatalogFile();
     switchu::FileLog::log("[catalog] rebuilt %d/%d apps reason=%s write=%d",
                           (int)g_appCatalog.size(), (int)count, reason, ok ? 1 : 0);
+    g_titleNameCache.clear();
+    g_titleNameCache.reserve(g_appCatalog.size());
+    for (const auto& ent : g_appCatalog) {
+        if (ent.titleId != 0 && !ent.name.empty())
+            g_titleNameCache[ent.titleId] = ent.name;
+    }
     g_appCatalog.clear();
     g_appCatalog.shrink_to_fit();
     if (outChanged)
@@ -925,6 +953,7 @@ static constexpr const char* kKeepStratosAppsOnHomeFlag =
 static switchu::frontend::Kind g_cachedFrontendKind = switchu::frontend::Kind::QLaunchMod;
 static bool g_cachedHomebrewCloseOnHome = false;
 static bool g_cachedKeepStratosAppsOnHome = false;
+static bool g_cachedAutoCloseHomebrewOnHome = false;
 
 static void refreshHomePolicyCacheFromSd() {
     std::error_code ec;
@@ -934,7 +963,118 @@ static void refreshHomePolicyCacheFromSd() {
     ec.clear();
     g_cachedKeepStratosAppsOnHome =
         std::filesystem::exists(kKeepStratosAppsOnHomeFlag, ec);
+    ec.clear();
+    g_cachedAutoCloseHomebrewOnHome =
+        std::filesystem::exists("sdmc:/config/SwitchU/auto_close_homebrew_on_home", ec);
 }
+
+static bool isRunningProgramHblViaPmInfo(std::uint64_t programId) {
+    if (!g_pminfoReady || programId == 0)
+        return false;
+    u64 pid = 0;
+    Result rc = serviceDispatchInOut(pminfoGetServiceSession(), 65000, programId, pid);
+    if (R_FAILED(rc) || pid == 0)
+        return false;
+    struct {
+        NcmProgramLocation loc;
+        struct {
+            u64 keys_held;
+            u64 flags;
+        } status;
+    } out{};
+    rc = serviceDispatchInOut(pminfoGetServiceSession(), 65002, pid, out);
+    return R_SUCCEEDED(rc) && ((out.status.flags & 1ULL) != 0);
+}
+
+static bool isInstalledHomebrewForwarder(std::uint64_t titleId) {
+    return titleId != 0 && ((titleId >> 56) == 0x05ULL);
+}
+
+static bool isBorrowedHomebrewActive();
+
+static bool isRunningHomebrewSession(bool* outIsHbl = nullptr, bool* outIsBorrowed = nullptr) {
+    if (outIsHbl) *outIsHbl = false;
+    if (outIsBorrowed) *outIsBorrowed = false;
+    if (!daemon::app::isRunning())
+        return false;
+    const std::uint64_t runningTid = daemon::app::suspendedTitleId();
+    const bool borrowed = isBorrowedHomebrewActive();
+    const bool fwd = isInstalledHomebrewForwarder(runningTid);
+    const bool hbl = !borrowed && !fwd && isRunningProgramHblViaPmInfo(runningTid);
+    if (outIsHbl) *outIsHbl = hbl;
+    if (outIsBorrowed) *outIsBorrowed = borrowed;
+    return borrowed || fwd || hbl;
+}
+
+static std::string resolveCachedAppName(std::uint64_t titleId, bool isHbl, bool isBorrowed) {
+    if (isBorrowed)
+        return "HBMenu / Homebrew";
+    if (isHbl) {
+        auto it = g_titleNameCache.find(titleId);
+        if (it != g_titleNameCache.end() && !it->second.empty())
+            return "HBMenu / NRO (en " + it->second + ")";
+        return "HBMenu / Aplicación NRO";
+    }
+    auto it = g_titleNameCache.find(titleId);
+    if (it != g_titleNameCache.end() && !it->second.empty())
+        return it->second;
+    if (titleId == 0x050000BADDAD0000ULL)
+        return "Tinfoil";
+    if (titleId == kXciLoaderV2ForwarderTitleId)
+        return "XCI Loader NX";
+    return "Aplicación Homebrew";
+}
+
+static bool querySystemDarkTheme() {
+    if (!g_setsysReady)
+        return true;
+    ColorSetId cs = ColorSetId_Dark;
+    if (R_SUCCEEDED(setsysGetColorSetId(&cs)))
+        return cs == ColorSetId_Dark;
+    return true;
+}
+
+static void pumpQuickHomeMessages(bool& outHomePressed, daemon::QuickHomeAction& outPowerAction) {
+    outHomePressed = false;
+    outPowerAction = daemon::QuickHomeAction::ResumeApp;
+
+    u32 msg = 0;
+    for (int i = 0; i < 16 && R_SUCCEEDED(appletGetMessage(&msg)); ++i) {
+        if (msg == 1) {
+            g_systemHasForeground = true;
+        } else if (msg == 2) {
+            g_systemHasForeground = false;
+        } else if (msg == 20) {
+            outHomePressed = true;
+        } else if (msg == 22 || msg == 29 || msg == 32) {
+            outPowerAction = daemon::QuickHomeAction::Sleep;
+        }
+    }
+
+    AppletStorage st{};
+    for (int i = 0; i < 16 && R_SUCCEEDED(appletPopFromGeneralChannel(&st)); ++i) {
+        struct SamsHeader {
+            u32 magic;
+            u32 version;
+            u32 msg;
+            u32 reserved;
+        } hdr = {};
+        s64 sz = 0;
+        appletStorageGetSize(&st, &sz);
+        if (sz >= static_cast<s64>(sizeof(hdr)))
+            appletStorageRead(&st, 0, &hdr, sizeof(hdr));
+        appletStorageClose(&st);
+
+        if (hdr.magic == 0x534D4153u) {
+            if (hdr.msg == 2) outHomePressed = true;
+            else if (hdr.msg == 3) outPowerAction = daemon::QuickHomeAction::Sleep;
+            else if (hdr.msg == 5) outPowerAction = daemon::QuickHomeAction::Shutdown;
+            else if (hdr.msg == 6) outPowerAction = daemon::QuickHomeAction::Reboot;
+        }
+    }
+}
+
+static void startPowerSequence(const char* source, smi::SystemMessage action);
 
 static void clearStratosHomeMarker() {
     std::remove(kStratosCloseOnHomeMarkerPath);
@@ -999,13 +1139,143 @@ static Result launchPendingHomeMenu() {
     const auto mode = g_pendingHomeMenuMode;
     const bool keepHomebrew = (g_cachedFrontendKind != switchu::frontend::Kind::HomeNX)
         && !g_cachedHomebrewCloseOnHome;
-    if (mode != smi::MenuStartMode::WakeUp && !keepHomebrew)
-        closeHomebrewApp("home");
 
-    // Selective clean close on HOME for our 3 StratosNX apps ONLY (XCI Loader NX V2,
-    // XCI Loader NX V1, and NX XCI Converter). All other installed 05... forwarders,
-    // borrowed homebrew, and commercial 01... games stay minimized normally.
-    // Sleep/Wake (WakeUp) keeps our apps open as well.
+    // 1. Dedicated XCI Loader NX V2 forwarder (055843494C440000): close cleanly
+    //    (0 SD I/O) before launching PhotoViewer per StratosNX rule.
+    if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
+        const std::uint64_t runningTid = daemon::app::suspendedTitleId();
+        if (!g_cachedKeepStratosAppsOnHome && runningTid == kXciLoaderV2ForwarderTitleId) {
+            switchu::FileLog::log(
+                "[home] closing Stratos app 'XCI_Loader_NX_V2_Forwarder' (tid=0x%016lX) cleanly before PhotoViewer",
+                runningTid);
+            const Result stopRc =
+                daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "home-stratos-app");
+            releaseHomebrewHost();
+            svcSleepThread(60'000'000ULL);
+            switchu::FileLog::setSdWritesPaused(false);
+            clearStratosHomeMarker();
+            switchu::FileLog::log(
+                "[home] Stratos app 'XCI_Loader_NX_V2_Forwarder' closed rc=0x%X", stopRc);
+        }
+    }
+
+    // 2. Native Zero-SD / Zero-PhotoViewer Quick-HOME for ALL Homebrew / NRO / HBMenu
+    //    sessions (05... forwarders like Tinfoil/Sphaira/DBI, borrowed-game HBMenu,
+    //    and R+game Title Override HBL detected via pm:info).
+    //    Commercial 01... games bypass this and open Full Launcher Mod in ~400 ms.
+    bool isHblOverride = false;
+    bool isBorrowedHost = false;
+    if (mode != smi::MenuStartMode::WakeUp &&
+        isRunningHomebrewSession(&isHblOverride, &isBorrowedHost)) {
+        const std::uint64_t runningTid = daemon::app::suspendedTitleId();
+
+        if (!keepHomebrew || g_cachedAutoCloseHomebrewOnHome) {
+            switchu::FileLog::log(
+                "[home] auto-closing homebrew 0x%016lX (borrowed=%d hbl=%d) before PhotoViewer",
+                runningTid, isBorrowedHost ? 1 : 0, isHblOverride ? 1 : 0);
+            daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "home-homebrew-auto");
+            releaseHomebrewHost();
+            svcSleepThread(80'000'000ULL);
+            switchu::FileLog::setSdWritesPaused(false);
+            clearStratosHomeMarker();
+        } else {
+            // Keep app alive & paused; render native Quick-HOME directly from daemon
+            // (0100000000001000) via vi:m + nvdrv:s with 0 sdmc: I/O and 0 PhotoViewer!
+            g_pendingHomeMenuLaunch = false;
+            g_pendingHomeMenuMode = smi::MenuStartMode::MainMenu;
+            g_pendingHomeMenuSource = nullptr;
+            g_pendingHomeMenuStartedAt = 0;
+
+            g_quickHomeActive = true;
+            daemon::QuickHomeContext qctx{};
+            qctx.titleId = runningTid;
+            qctx.appName = resolveCachedAppName(runningTid, isHblOverride, isBorrowedHost);
+            qctx.darkTheme = querySystemDarkTheme();
+            qctx.isHblOverride = isHblOverride;
+            qctx.isBorrowedHost = isBorrowedHost;
+            uint8_t batPct = 100;
+            PsmChargerType chg = PsmChargerType_Unconnected;
+            if (queryBatteryStatus(batPct, chg)) {
+                qctx.batteryPercent = batPct;
+                qctx.charging = (chg != PsmChargerType_Unconnected);
+            }
+
+            daemon::QuickHomeCallbacks qcb{};
+            qcb.checkAppFinished = []() { return daemon::app::checkFinished(); };
+            qcb.pumpMessages = [](bool& outHome, daemon::QuickHomeAction& outPower) {
+                pumpQuickHomeMessages(outHome, outPower);
+            };
+            qcb.queryBattery = [](uint8_t& outPct, bool& outCharging) {
+                PsmChargerType ct = PsmChargerType_Unconnected;
+                if (queryBatteryStatus(outPct, ct))
+                    outCharging = (ct != PsmChargerType_Unconnected);
+            };
+            qcb.performAppClose = []() {
+                daemon::app::terminateWithin(kHomeStratosAppGracefulExitNs, "quick-home-close");
+                releaseHomebrewHost();
+                // Allow Horizon OS fsp-srv to finish releasing exFAT handles before PhotoViewer mounts sdmc:.
+                svcSleepThread(80'000'000ULL);
+            };
+
+            bool presented = false;
+            const daemon::QuickHomeAction act =
+                daemon::QuickHomeOverlay::run(qctx, qcb, presented);
+            g_quickHomeActive = false;
+
+            if (act == daemon::QuickHomeAction::ResumeApp) {
+                Result resRc = daemon::app::resume();
+                for (int i = 0; R_FAILED(resRc) && i < 5 && daemon::app::isRunning(); ++i) {
+                    svcSleepThread(30'000'000ULL);
+                    resRc = daemon::app::resume();
+                }
+                svcSleepThread(50'000'000ULL);
+                switchu::FileLog::setSdWritesPaused(false);
+                switchu::FileLog::log("[quick-home] resumed 0x%016lX rc=0x%X presented=%d",
+                                      runningTid, resRc, presented ? 1 : 0);
+                if (R_FAILED(resRc) && !daemon::app::isRunning()) {
+                    return daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+                }
+                return resRc;
+            }
+
+            if (act == daemon::QuickHomeAction::Sleep) {
+                switchu::FileLog::setSdWritesPaused(false);
+                startPowerSequence("quick-home-sleep", smi::SystemMessage::EnterSleep);
+                return 0;
+            }
+            if (act == daemon::QuickHomeAction::Reboot) {
+                switchu::FileLog::setSdWritesPaused(false);
+                startPowerSequence("quick-home-reboot", smi::SystemMessage::Reboot);
+                return 0;
+            }
+            if (act == daemon::QuickHomeAction::Shutdown) {
+                switchu::FileLog::setSdWritesPaused(false);
+                startPowerSequence("quick-home-shutdown", smi::SystemMessage::Shutdown);
+                return 0;
+            }
+
+            // CloseAndOpenFullHome or AppExited: app is already closed & fsp-srv settled.
+            if (act == daemon::QuickHomeAction::AppExited) {
+                releaseHomebrewHost();
+            }
+            switchu::FileLog::setSdWritesPaused(false);
+            clearStratosHomeMarker();
+            refreshHomePolicyCacheFromSd();
+            appletRequestToGetForeground();
+            const Result menuRc =
+                daemon::menu_la::launch(smi::MenuStartMode::MainMenu, buildSystemStatus());
+            switchu::FileLog::log("[quick-home] opened Full Launcher Mod after close rc=0x%X", menuRc);
+            if (R_SUCCEEDED(menuRc))
+                armCatalogHold(kCatalogHoldAfterHomeNs);
+            return menuRc;
+        }
+    }
+
+    // Commercial game / WakeUp / Stratos marker fallback: safe to resume SD logging.
+    switchu::FileLog::setSdWritesPaused(false);
+
+    // Non-homebrew fallback: if XCI Loader V1 / NX XCI Converter wrote stratos_close_on_home.pid
+    // on a host without IsHbl, still honor Rule 5 cleanly.
     if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
         const std::uint64_t runningTid = daemon::app::suspendedTitleId();
         char stratosApp[64] = {};
@@ -1237,7 +1507,16 @@ static void openMenuFromHome(const char* source) {
     }
 
     if (!daemon::menu_la::isActive() && !g_foregroundAppletActive && appMayOwnScreen()) {
+        // If a Homebrew / NRO / HBMenu app is running, immediately pause daemon's
+        // FileLog SD writes BEFORE requesting foreground so daemon performs zero
+        // sdmc:/exFAT I/O while the homebrew process is suspended.
+        const bool hbRunning = isRunningHomebrewSession();
+        if (hbRunning) {
+            switchu::FileLog::setSdWritesPaused(true);
+        }
         if (!takeForegroundFromRunningApp(source)) {
+            if (hbRunning)
+                switchu::FileLog::setSdWritesPaused(false);
             switchu::FileLog::log("[%s] HOME aborted: foreground request failed", source);
             return;
         }
@@ -1619,6 +1898,10 @@ static std::vector<uint64_t> homebrewHostCandidates(uint64_t preferred) {
                 out.push_back(id);
         }
     return out;
+}
+
+static bool isBorrowedHomebrewActive() {
+    return g_homebrewHostTitleId != 0;
 }
 
 static void releaseHomebrewHost() {
@@ -2554,6 +2837,7 @@ static void mainLoop() {
             g_pendingHomeMenuSource = nullptr;
             g_pendingHomeMenuStartedAt = 0;
         }
+        switchu::FileLog::setSdWritesPaused(false);
         if (daemon::menu_la::isActive()) {
             pushNotification(smi::MenuMessage::ApplicationExited);
         } else if (wakeLockPending) {

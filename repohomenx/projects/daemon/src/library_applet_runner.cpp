@@ -98,13 +98,27 @@ Result runLibraryApplet(const LibraryAppletRequest& request,
 
         if (!exitWasRequested && exitRequested && exitRequested()) {
             exitWasRequested = true;
-            switchu::FileLog::log("[applet] %s HOME exit requested", request.name);
-            const Result exitRc = appletHolderRequestExitOrTerminate(
-                &guard.holder, 5'000'000'000ULL);
-            if (R_FAILED(exitRc)) {
-                switchu::FileLog::log("[applet] %s HOME exit FAIL: 0x%X",
-                                      request.name, exitRc);
-                rc = exitRc;
+            const bool isPhotoOrHbl = (request.id == AppletId_LibraryAppletPhotoViewer);
+            const u64 graceNs = isPhotoOrHbl ? 1'500'000'000ULL : 3'000'000'000ULL;
+            switchu::FileLog::log("[applet] %s HOME exit requested (grace=%lums)",
+                                  request.name,
+                                  static_cast<unsigned long>(graceNs / 1'000'000ULL));
+            // Bounded exit: RequestExit -> wait graceNs -> Terminate -> bounded wait.
+            // Never block indefinitely inside appletHolderRequestExitOrTerminate or
+            // appletHolderJoin if a homebrew .nro in Album/HBMenu stalls on SD I/O.
+            const Result reqRc = appletHolderRequestExit(&guard.holder);
+            Result waitRc = eventWait(&guard.holder.StateChangedEvent, graceNs);
+            if (R_FAILED(waitRc) || !appletHolderCheckFinished(&guard.holder)) {
+                switchu::FileLog::log("[applet] %s graceful exit timed out (req=0x%X wait=0x%X); forcing terminate",
+                                      request.name, reqRc, waitRc);
+                const Result termRc = appletHolderTerminate(&guard.holder);
+                if (R_FAILED(termRc)) {
+                    switchu::FileLog::log("[applet] %s force terminate FAIL: 0x%X",
+                                          request.name, termRc);
+                    rc = termRc;
+                } else {
+                    eventWait(&guard.holder.StateChangedEvent, 1'500'000'000ULL);
+                }
             }
             break;
         }
@@ -128,10 +142,24 @@ Result runLibraryApplet(const LibraryAppletRequest& request,
             wokeOnMessage = true;
     }
 
-    appletHolderJoin(&guard.holder);
-    const LibAppletExitReason exitReason = appletHolderGetExitReason(&guard.holder);
+    LibAppletExitReason exitReason = LibAppletExitReason_Canceled;
+    if (appletHolderCheckFinished(&guard.holder) ||
+        R_SUCCEEDED(eventWait(&guard.holder.StateChangedEvent, 1'500'000'000ULL))) {
+        appletHolderJoin(&guard.holder);
+        exitReason = appletHolderGetExitReason(&guard.holder);
+    } else {
+        switchu::FileLog::log("[applet] %s join wait timed out; continuing without blocking daemon",
+                              request.name);
+        exitReason = LibAppletExitReason_Unexpected;
+    }
     if (R_SUCCEEDED(rc))
         rc = exitReasonResult(exitReason);
+
+    // Let fsp-srv finish closing any sdmc:/exFAT handles owned by an exited
+    // Album/HBMenu .nro applet before relaunching PhotoViewer (HomeNX menu).
+    if (request.id == AppletId_LibraryAppletPhotoViewer) {
+        svcSleepThread(60'000'000ULL);
+    }
 
     // A canceled applet does not guarantee an output storage. Trying to pop
     // it turns a clean B/HOME return into a misleading IPC failure.
