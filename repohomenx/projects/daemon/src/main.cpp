@@ -67,7 +67,9 @@ extern "C" {
     u32 __nx_applet_type = AppletType_SystemApplet;
     u32 __nx_fs_num_sessions = 3;
 
-    size_t __nx_heap_size = 0xA00000;
+    // libstratosphere's StandardAllocator (g_amsHeap = 5 MiB in ecs.cpp) backs malloc/__libnx_alloc,
+    // so libnx's default heap only needs 4 MiB (net -3 MiB savings in Applet Pool).
+    size_t __nx_heap_size = 0x400000;
     TimeServiceType __nx_time_service_type = TimeServiceType_System;
     u32 __nx_nv_service_type = NvServiceType_System;
     u32 __nx_nv_transfermem_size = 0x40000;

@@ -652,6 +652,10 @@ QuickHomeAction QuickHomeOverlay::run(const QuickHomeContext& ctx,
 
     rc = framebufferCreate(&fb, &win, kCanvasW, kCanvasH, PIXEL_FORMAT_RGBA_4444, 2);
     if (R_FAILED(rc)) {
+        switchu::FileLog::log("[quick-home] framebufferCreate(2) FAIL: 0x%X; retrying single buffer", rc);
+        rc = framebufferCreate(&fb, &win, kCanvasW, kCanvasH, PIXEL_FORMAT_RGBA_4444, 1);
+    }
+    if (R_FAILED(rc)) {
         switchu::FileLog::log("[quick-home] framebufferCreate FAIL: 0x%X", rc);
         cleanup();
         return QuickHomeAction::ResumeApp;
