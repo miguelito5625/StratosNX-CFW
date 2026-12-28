@@ -150,8 +150,9 @@ extern "C" void __appInit(void) {
     rc = smInitialize();
     if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, 500));
 
-    // Complete AM library-applet handoff before opening fsp-srv sessions so the
-    // foreground transition (ChangeIntoBackground in qlaunch) never stalls on FS.
+    // Complete AM library-applet handoff + display layer creation BEFORE opening
+    // fsp-srv / sdmc: / ns sessions so QLaunchMod completes the foreground
+    // transition (ChangeIntoBackground in qlaunch) without ever waiting on SD I/O.
     rc = appletInitialize();
     if (R_FAILED(rc)) {
         svcOutputDebugString("[SwitchU-menu] appletInitialize FAIL", 37);
@@ -159,25 +160,29 @@ extern "C" void __appInit(void) {
     }
     svcOutputDebugString("[SwitchU-menu] appletInitialize OK", 34);
 
-    rc = fsInitialize();
-    if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, 501));
+    setsysInitialize();
+    setInitialize();
+    {
+        SetSysFirmwareVersion fw = {};
+        if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw)))
+            hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro) | BIT(31));
+    }
+
+    __nx_win_init();
+    svcOutputDebugString("[SwitchU-menu] __nx_win_init OK", 31);
 
     rc = hidInitialize();
     if (R_FAILED(rc)) svcOutputDebugString("[SwitchU-menu] hidInitialize FAIL", 33);
 
-    setsysInitialize();
-    setInitialize();
+    rc = fsInitialize();
+    if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, 501));
+
     plInitialize(PlServiceType_System);
     psmInitialize();
     lblInitialize();
     splInitialize();
     accountInitialize(AccountServiceType_System);
 
-    {
-        SetSysFirmwareVersion fw = {};
-        if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw)))
-            hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro) | BIT(31));
-    }
     // Not timeInitialize(): the time service rarely has its 6 sessions free for HOME (see switchu/time_budget.hpp).
     // ClockService tries again if it fails here.
     switchu::timebudget::poll();
@@ -200,9 +205,6 @@ extern "C" void __appInit(void) {
         DebugLog::log("[menu] nsInitialize FAILED: 0x%X", rc);
     else
         DebugLog::log("[menu] nsInitialize OK");
-
-    __nx_win_init();
-    DebugLog::log("[menu] __nx_win_init done");
 
     svcOutputDebugString("[SwitchU-menu] __appInit done", 29);
 }

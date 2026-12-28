@@ -59,54 +59,245 @@ namespace ams::mitm::fs::sdmon {
         constinit std::atomic_bool g_flag_checked{false};
         constinit std::atomic_bool g_deep_trace{false};
 
-        /* Cola FIFO justa para limitar concurrencia de operaciones microSD (evita saturar fsp-srv/exFAT). */
+        /* Cola priorizada de concurrencia microSD (intrusiva en stack, 0 allocaciones heap, imposible
+         * de bloquear permanentemente por timeouts o tickets atascados):
+         *  - Tier 0 (Critical): Horizon OS, Qlaunch, PhotoViewer (QLaunchMod), Ns, Ncm, Loader, Am,
+         *    Settings, Sdb, Glue -> 0 espera, paso directo.
+         *  - Tier 1 (Interactive): Stat/Open/OpenDir/DirRead/FreeSpace -> prioridad sobre Bulk con
+         *    limite anti-inanicion (MaxInteractiveBurst = 4).
+         *  - Tier 2 (Bulk): Read/Write/Flush/Commit/Create/Delete/Rename -> FIFO justo; max 2 ops
+         *    concurrentes en vuelo y max 1 escritura/mutacion simultanea en exFAT.
+         *  - Ventana HOME (@SdMon:home_enter / @SdMon:home_exit): drena ops activas (<=150 ms) y
+         *    pausa nuevas ops de usuario mientras QLaunchMod inicia (auto-expira tras 3.0 s).
+         *  - Proteccion de pool (MaxQueuedWaiters = 6 sobre 12 hilos): deja >=4 hilos fs.mitm
+         *    siempre disponibles para Horizon OS, daemon y QLaunchMod. */
+        constexpr u32 MaxInteractiveBurst  = 4u;
+        constexpr u64 HomePriorityMaxNs    = 3'000'000'000ULL;
+        constexpr u64 HomeDrainWaitNs      = 150'000'000ULL;
+        constexpr u64 MaxNormalWaitNs      = 2'000'000'000ULL;
+        constexpr u64 OverflowHoldNs       = 50'000'000ULL;
+
+        struct WaitNode {
+            WaitNode *prev;
+            WaitNode *next;
+            u8        tier;     /* 0 = Interactive, 1 = Bulk */
+            bool      is_write;
+            bool      in_list;
+        };
+
         constinit os::SdkMutex              g_sd_queue_lock;
         constinit os::SdkConditionVariable  g_sd_queue_cv;
         constinit u32                       g_sd_queue_active{0};
-        constinit u64                       g_sd_queue_next_ticket{0};
-        constinit u64                       g_sd_queue_serving_ticket{0};
+        constinit u32                       g_sd_queue_active_writes{0};
+        constinit WaitNode                 *g_wait_head[2] = { nullptr, nullptr };
+        constinit WaitNode                 *g_wait_tail[2] = { nullptr, nullptr };
+        constinit u32                       g_wait_count[2] = { 0, 0 };
+        constinit u32                       g_interactive_burst{0};
+
+        constinit bool                      g_home_priority_flag{false};
+        constinit u64                       g_home_priority_deadline{0};
+        constinit std::atomic<bool>         g_home_priority_atomic{false};
+
         constinit std::atomic<u32>          g_sd_queue_waiting{0};
         constinit std::atomic<u32>          g_sd_queue_peak_active{0};
         constinit std::atomic<u64>          g_sd_queue_total_throttled{0};
+        constinit std::atomic<u64>          g_sd_queue_home_holds{0};
+        constinit std::atomic<u64>          g_sd_queue_overflow_bypasses{0};
+
+        u64 NowTicks() {
+            return static_cast<u64>(os::GetSystemTick().GetInt64Value());
+        }
+
+        u64 NsToTicks(u64 ns) {
+            return static_cast<u64>(os::ConvertToTick(TimeSpan::FromNanoSeconds(static_cast<s64>(ns))).GetInt64Value());
+        }
+
+        u64 TicksToNs(u64 ticks) {
+            return static_cast<u64>(os::Tick(static_cast<s64>(ticks)).ToTimeSpan().GetNanoSeconds());
+        }
 
         bool IsPrioritySystemClient(u64 program_id) {
             return program_id == 0x0100000000001000ULL || /* Qlaunch (HomeNX daemon) */
-                   program_id == 0x010000000000100DULL || /* PhotoViewer (HomeNX menu) */
+                   program_id == 0x010000000000100DULL || /* PhotoViewer (HomeNX menu / QLaunchMod) */
                    program_id == 0x0100000000001001ULL || /* MaintenanceMenu */
                    program_id == 0x010000000000001FULL || /* Ns */
                    program_id == 0x0100000000000002ULL || /* Ncm */
                    program_id == 0x0100000000000001ULL || /* Loader */
-                   program_id == 0x010000000000001EULL;   /* Am */
+                   program_id == 0x010000000000001EULL || /* Am */
+                   program_id == 0x0100000000000013ULL || /* Settings */
+                   program_id == 0x0100000000000012ULL || /* Sdb */
+                   program_id == 0x010000000000003BULL;   /* Glue */
+        }
+
+        bool RefreshHomePriorityLocked(u64 now_tick) {
+            if (!g_home_priority_flag) {
+                return false;
+            }
+            if (now_tick >= g_home_priority_deadline) {
+                g_home_priority_flag = false;
+                g_home_priority_deadline = 0;
+                g_home_priority_atomic.store(false, std::memory_order_release);
+                g_sd_queue_cv.Broadcast();
+                return false;
+            }
+            return true;
+        }
+
+        void EnqueueWaitNodeLocked(WaitNode *node) {
+            const u8 t = node->tier;
+            node->prev = g_wait_tail[t];
+            node->next = nullptr;
+            if (g_wait_tail[t] != nullptr) {
+                g_wait_tail[t]->next = node;
+            } else {
+                g_wait_head[t] = node;
+            }
+            g_wait_tail[t] = node;
+            node->in_list = true;
+            g_wait_count[t]++;
+            g_sd_queue_waiting.store(g_wait_count[0] + g_wait_count[1], std::memory_order_relaxed);
+        }
+
+        void UnlinkWaitNodeLocked(WaitNode *node) {
+            if (!node->in_list) {
+                return;
+            }
+            const u8 t = node->tier;
+            if (node->prev != nullptr) {
+                node->prev->next = node->next;
+            } else {
+                g_wait_head[t] = node->next;
+            }
+            if (node->next != nullptr) {
+                node->next->prev = node->prev;
+            } else {
+                g_wait_tail[t] = node->prev;
+            }
+            node->prev = nullptr;
+            node->next = nullptr;
+            node->in_list = false;
+            if (g_wait_count[t] > 0) {
+                g_wait_count[t]--;
+            }
+            g_sd_queue_waiting.store(g_wait_count[0] + g_wait_count[1], std::memory_order_relaxed);
+        }
+
+        WaitNode *FirstEligibleInTierLocked(u8 tier) {
+            for (WaitNode *n = g_wait_head[tier]; n != nullptr; n = n->next) {
+                if (!n->is_write || g_sd_queue_active_writes < MaxConcurrentSdWrites) {
+                    return n;
+                }
+            }
+            return nullptr;
+        }
+
+        WaitNode *SelectNextEligibleLocked() {
+            if (g_sd_queue_active >= MaxConcurrentSdOps) {
+                return nullptr;
+            }
+            WaitNode *inter = FirstEligibleInTierLocked(0);
+            WaitNode *bulk  = FirstEligibleInTierLocked(1);
+            if (inter != nullptr && bulk != nullptr) {
+                if (g_interactive_burst >= MaxInteractiveBurst) {
+                    return bulk;
+                }
+                return inter;
+            }
+            return (inter != nullptr) ? inter : bulk;
+        }
+
+        void RecordPeakActiveLocked() {
+            u32 cur_peak = g_sd_queue_peak_active.load(std::memory_order_relaxed);
+            while (g_sd_queue_active > cur_peak &&
+                   !g_sd_queue_peak_active.compare_exchange_weak(cur_peak, g_sd_queue_active, std::memory_order_relaxed)) {}
         }
 
         class ScopedSdQueueSlot final {
             private:
                 bool m_acquired;
+                bool m_is_write;
             public:
-                explicit ScopedSdQueueSlot(u64 program_id, bool enforce_limit) : m_acquired(false) {
-                    if (!enforce_limit || IsPrioritySystemClient(program_id)) {
+                explicit ScopedSdQueueSlot(u64 program_id, bool enforce_limit,
+                                           SdPriority priority = SdPriority_Bulk,
+                                           bool is_write = false)
+                    : m_acquired(false), m_is_write(is_write)
+                {
+                    if (!enforce_limit || priority == SdPriority_Critical || IsPrioritySystemClient(program_id)) {
                         return;
                     }
+                    const u8 tier = (priority == SdPriority_Interactive) ? 0u : 1u;
+
                     std::scoped_lock lk(g_sd_queue_lock);
-                    const bool must_wait = (g_sd_queue_active >= MaxConcurrentSdOps) ||
-                                           (g_sd_queue_serving_ticket < g_sd_queue_next_ticket);
-                    if (must_wait) {
-                        const u64 my_ticket = g_sd_queue_next_ticket++;
-                        g_sd_queue_waiting.fetch_add(1, std::memory_order_relaxed);
-                        g_sd_queue_total_throttled.fetch_add(1, std::memory_order_relaxed);
-                        while (g_sd_queue_active >= MaxConcurrentSdOps || my_ticket != g_sd_queue_serving_ticket) {
-                            g_sd_queue_cv.Wait(g_sd_queue_lock);
+                    u64 now = NowTicks();
+                    bool home_prio = RefreshHomePriorityLocked(now);
+
+                    const bool slot_free = !home_prio &&
+                                           (g_sd_queue_active < MaxConcurrentSdOps) &&
+                                           (!is_write || g_sd_queue_active_writes < MaxConcurrentSdWrites) &&
+                                           (SelectNextEligibleLocked() == nullptr);
+
+                    if (!slot_free) {
+                        const u32 cur_waiters = g_wait_count[0] + g_wait_count[1];
+                        if (cur_waiters >= MaxQueuedWaiters) {
+                            /* Proteccion de pool de hilos fs.mitm: nunca agotar los 12 hilos en espera
+                             * para garantizar respuesta inmediata a Horizon OS / Qlaunch / PhotoViewer. */
+                            if (home_prio) {
+                                g_sd_queue_home_holds.fetch_add(1, std::memory_order_relaxed);
+                                g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(OverflowHoldNs)));
+                            }
+                            g_sd_queue_overflow_bypasses.fetch_add(1, std::memory_order_relaxed);
+                        } else {
+                            WaitNode node{ nullptr, nullptr, tier, is_write, false };
+                            EnqueueWaitNodeLocked(std::addressof(node));
+                            g_sd_queue_total_throttled.fetch_add(1, std::memory_order_relaxed);
+                            if (home_prio) {
+                                g_sd_queue_home_holds.fetch_add(1, std::memory_order_relaxed);
+                            }
+
+                            const u64 normal_deadline = now + NsToTicks(MaxNormalWaitNs);
+                            while (true) {
+                                now = NowTicks();
+                                home_prio = RefreshHomePriorityLocked(now);
+                                if (!home_prio && SelectNextEligibleLocked() == std::addressof(node)) {
+                                    break;
+                                }
+
+                                const u64 eff_deadline = home_prio ? g_home_priority_deadline : normal_deadline;
+                                if (now >= eff_deadline) {
+                                    if (!home_prio) {
+                                        g_sd_queue_overflow_bypasses.fetch_add(1, std::memory_order_relaxed);
+                                        break;
+                                    }
+                                    /* home_prio expiro justo ahora -> reevaluar inmediatamente */
+                                    RefreshHomePriorityLocked(NowTicks());
+                                    continue;
+                                }
+
+                                const u64 rem_ns = std::max<u64>(1'000'000ULL, TicksToNs(eff_deadline - now));
+                                const u64 step_ns = std::min<u64>(rem_ns, 100'000'000ULL);
+                                g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(step_ns)));
+                            }
+                            UnlinkWaitNodeLocked(std::addressof(node));
                         }
-                        g_sd_queue_serving_ticket++;
-                        g_sd_queue_waiting.fetch_sub(1, std::memory_order_relaxed);
                     }
+
                     g_sd_queue_active++;
-                    if (g_sd_queue_active < MaxConcurrentSdOps && g_sd_queue_serving_ticket < g_sd_queue_next_ticket) {
+                    if (is_write) {
+                        g_sd_queue_active_writes++;
+                    }
+                    if (tier == 0u) {
+                        if (g_wait_count[1] > 0) {
+                            g_interactive_burst++;
+                        } else {
+                            g_interactive_burst = 0;
+                        }
+                    } else {
+                        g_interactive_burst = 0;
+                    }
+                    RecordPeakActiveLocked();
+                    if (!g_home_priority_flag && SelectNextEligibleLocked() != nullptr) {
                         g_sd_queue_cv.Broadcast();
                     }
-                    u32 cur_peak = g_sd_queue_peak_active.load(std::memory_order_relaxed);
-                    while (g_sd_queue_active > cur_peak &&
-                           !g_sd_queue_peak_active.compare_exchange_weak(cur_peak, g_sd_queue_active, std::memory_order_relaxed)) {}
                     m_acquired = true;
                 }
                 ~ScopedSdQueueSlot() {
@@ -117,15 +308,14 @@ namespace ams::mitm::fs::sdmon {
                     if (g_sd_queue_active > 0) {
                         g_sd_queue_active--;
                     }
+                    if (m_is_write && g_sd_queue_active_writes > 0) {
+                        g_sd_queue_active_writes--;
+                    }
                     g_sd_queue_cv.Broadcast();
                 }
                 ScopedSdQueueSlot(const ScopedSdQueueSlot &) = delete;
                 ScopedSdQueueSlot &operator=(const ScopedSdQueueSlot &) = delete;
         };
-
-        u64 NowTicks() {
-            return static_cast<u64>(os::GetSystemTick().GetInt64Value());
-        }
 
         Slot *FindOrAllocSlot(u64 program_id) {
             if (program_id == 0) {
@@ -306,33 +496,75 @@ namespace ams::mitm::fs::sdmon {
                 }
             protected:
                 virtual Result DoRead(size_t *out, s64 offset, void *buffer, size_t size, const ams::fs::ReadOption &option) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, false);
                     ScopedOp op(m_slot, OpKind_Read, m_path);
                     const Result rc = m_base->Read(out, offset, buffer, size, option);
                     if (R_SUCCEEDED(rc) && out != nullptr) op.AddRead(*out);
                     R_RETURN(rc);
                 }
                 virtual Result DoGetSize(s64 *out) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     R_RETURN(m_base->GetSize(out));
                 }
                 virtual Result DoFlush() override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Commit, m_path);
                     R_RETURN(m_base->Flush());
                 }
                 virtual Result DoWrite(s64 offset, const void *buffer, size_t size, const ams::fs::WriteOption &option) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Write, m_path);
                     const Result rc = m_base->Write(offset, buffer, size, option);
                     if (R_SUCCEEDED(rc)) op.AddWrite(size);
                     R_RETURN(rc);
                 }
                 virtual Result DoSetSize(s64 size) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     R_RETURN(m_base->SetSize(size));
                 }
                 virtual Result DoOperateRange(void *dst, size_t dst_size, ams::fs::OperationId op_id, s64 offset, s64 size, const void *src, size_t src_size) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     R_RETURN(m_base->OperateRange(dst, dst_size, op_id, offset, size, src, src_size));
+                }
+        };
+
+        class MonitoredDirectory final : public ams::fs::fsa::IDirectory {
+            private:
+                std::unique_ptr<ams::fs::fsa::IDirectory> m_base;
+                Slot *m_slot;
+                u64   m_program_id;
+                bool  m_enforce_queue;
+                char  m_path[48];
+            public:
+                MonitoredDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> base, Slot *slot, u64 program_id, bool enforce_queue, const char *path)
+                    : m_base(std::move(base)), m_slot(slot), m_program_id(program_id), m_enforce_queue(enforce_queue) {
+                    m_path[0] = '\0';
+                    if (path && path[0]) {
+                        const size_t len = std::strlen(path);
+                        if (len < sizeof(m_path)) {
+                            std::memcpy(m_path, path, len + 1);
+                        } else {
+                            m_path[0] = '.';
+                            m_path[1] = '.';
+                            const size_t tail = sizeof(m_path) - 3;
+                            std::memcpy(m_path + 2, path + (len - tail), tail);
+                            m_path[sizeof(m_path) - 1] = '\0';
+                        }
+                    }
+                }
+                virtual ~MonitoredDirectory() override = default;
+                virtual sf::cmif::DomainObjectId GetDomainObjectId() const override {
+                    return sf::cmif::InvalidDomainObjectId;
+                }
+            protected:
+                virtual Result DoRead(s64 *out_count, ams::fs::DirectoryEntry *out_entries, s64 max_entries) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
+                    ScopedOp op(m_slot, OpKind_OpenDir, m_path);
+                    R_RETURN(m_base->Read(out_count, out_entries, max_entries));
+                }
+                virtual Result DoGetEntryCount(s64 *out) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
+                    R_RETURN(m_base->GetEntryCount(out));
                 }
         };
 
@@ -357,47 +589,47 @@ namespace ams::mitm::fs::sdmon {
                 }
             protected:
                 virtual Result DoCreateFile(const ams::fs::Path &path, s64 size, int flags) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Create, path.GetString());
                     R_RETURN(m_base->CreateFile(path, size, flags));
                 }
                 virtual Result DoDeleteFile(const ams::fs::Path &path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->DeleteFile(path));
                 }
                 virtual Result DoCreateDirectory(const ams::fs::Path &path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Create, path.GetString());
                     R_RETURN(m_base->CreateDirectory(path));
                 }
                 virtual Result DoDeleteDirectory(const ams::fs::Path &path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->DeleteDirectory(path));
                 }
                 virtual Result DoDeleteDirectoryRecursively(const ams::fs::Path &path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->DeleteDirectoryRecursively(path));
                 }
                 virtual Result DoRenameFile(const ams::fs::Path &old_path, const ams::fs::Path &new_path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Rename, new_path.GetString());
                     R_RETURN(m_base->RenameFile(old_path, new_path));
                 }
                 virtual Result DoRenameDirectory(const ams::fs::Path &old_path, const ams::fs::Path &new_path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Rename, new_path.GetString());
                     R_RETURN(m_base->RenameDirectory(old_path, new_path));
                 }
                 virtual Result DoGetEntryType(ams::fs::DirectoryEntryType *out, const ams::fs::Path &path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     ScopedOp op(m_slot, OpKind_Stat, path.GetString());
                     R_RETURN(m_base->GetEntryType(out, path));
                 }
                 virtual Result DoOpenFile(std::unique_ptr<ams::fs::fsa::IFile> *out_file, const ams::fs::Path &path, ams::fs::OpenMode mode) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     ScopedOp op(m_slot, OpKind_Open, path.GetString());
                     std::unique_ptr<ams::fs::fsa::IFile> inner;
                     const Result rc = m_base->OpenFile(std::addressof(inner), path, mode);
@@ -407,30 +639,39 @@ namespace ams::mitm::fs::sdmon {
                     R_RETURN(rc);
                 }
                 virtual Result DoOpenDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> *out_dir, const ams::fs::Path &path, ams::fs::OpenDirectoryMode mode) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     ScopedOp op(m_slot, OpKind_OpenDir, path.GetString());
-                    R_RETURN(m_base->OpenDirectory(out_dir, path, mode));
+                    std::unique_ptr<ams::fs::fsa::IDirectory> inner;
+                    const Result rc = m_base->OpenDirectory(std::addressof(inner), path, mode);
+                    if (R_SUCCEEDED(rc) && out_dir != nullptr) {
+                        *out_dir = std::make_unique<MonitoredDirectory>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString());
+                    }
+                    R_RETURN(rc);
                 }
                 virtual Result DoCommit() override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Commit, "/");
                     R_RETURN(m_base->Commit());
                 }
                 virtual Result DoGetFreeSpaceSize(s64 *out, const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     R_RETURN(m_base->GetFreeSpaceSize(out, path));
                 }
                 virtual Result DoGetTotalSpaceSize(s64 *out, const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     R_RETURN(m_base->GetTotalSpaceSize(out, path));
                 }
                 virtual Result DoCleanDirectoryRecursively(const ams::fs::Path &path) override {
-                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue);
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
                     R_RETURN(m_base->CleanDirectoryRecursively(path));
                 }
                 virtual Result DoGetFileTimeStampRaw(ams::fs::FileTimeStampRaw *out, const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     R_RETURN(m_base->GetFileTimeStampRaw(out, path));
                 }
                 virtual Result DoQueryEntry(char *dst, size_t dst_size, const char *src, size_t src_size, ams::fs::fsa::QueryId query, const ams::fs::Path &path) override {
+                    ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Interactive, false);
                     R_RETURN(m_base->QueryEntry(dst, dst_size, src, src_size, query, path));
                 }
         };
@@ -523,13 +764,16 @@ namespace ams::mitm::fs::sdmon {
             out.reserve(1024);
             char line[192];
             std::snprintf(line, sizeof(line),
-                          "[SDMON] deep=%u procs_sd=%u fsp_sess=%u sd_h=%u inflight=%u ops/s=%u q_wait=%u q_max=%u q_peak=%u q_throttled=%llu usb_seq=%u\n",
+                          "[SDMON] deep=%u procs_sd=%u fsp_sess=%u sd_h=%u inflight=%u ops/s=%u q_wait=%u q_max=%u q_peak=%u q_throt=%llu q_home=%llu q_byp=%llu home=%u usb_seq=%u\n",
                           snap.deep_trace_enabled, snap.active_proc_count, snap.total_fsp_sessions,
                           snap.total_sd_handles, snap.total_in_flight, snap.total_ops_per_sec,
                           g_sd_queue_waiting.load(std::memory_order_relaxed),
                           MaxConcurrentSdOps,
                           g_sd_queue_peak_active.load(std::memory_order_relaxed),
                           static_cast<unsigned long long>(g_sd_queue_total_throttled.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(g_sd_queue_home_holds.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(g_sd_queue_overflow_bypasses.load(std::memory_order_relaxed)),
+                          IsHomePriorityActive() ? 1u : 0u,
                           snap.usb_notify_seq);
             out += line;
             for (u32 i = 0; i < snap.entry_count && i < 12; i++) {
@@ -736,6 +980,42 @@ namespace ams::mitm::fs::sdmon {
         return std::make_shared<MonitoredFileSystem>(std::move(base), program_id, usb_overlay, deep_monitored, enforce_queue_limit);
     }
 
+    void BeginHomePriority() {
+        std::scoped_lock lk(g_sd_queue_lock);
+        const u64 now = NowTicks();
+        g_home_priority_flag = true;
+        g_home_priority_deadline = now + NsToTicks(HomePriorityMaxNs);
+        g_home_priority_atomic.store(true, std::memory_order_release);
+
+        /* Drenar limpiamente las 1-2 ops de usuario que ya estaban dentro de fsp-srv (max 150 ms)
+         * para que QLaunchMod arranque con acceso exclusivo y sin contencion a exFAT. */
+        const u64 drain_deadline = now + NsToTicks(HomeDrainWaitNs);
+        while (g_sd_queue_active > 0) {
+            const u64 cur = NowTicks();
+            if (cur >= drain_deadline) {
+                break;
+            }
+            const u64 rem_ns = std::max<u64>(1'000'000ULL, TicksToNs(drain_deadline - cur));
+            g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(rem_ns)));
+        }
+    }
+
+    void EndHomePriority() {
+        std::scoped_lock lk(g_sd_queue_lock);
+        g_home_priority_flag = false;
+        g_home_priority_deadline = 0;
+        g_home_priority_atomic.store(false, std::memory_order_release);
+        g_sd_queue_cv.Broadcast();
+    }
+
+    bool IsHomePriorityActive() {
+        if (!g_home_priority_atomic.load(std::memory_order_acquire)) {
+            return false;
+        }
+        std::scoped_lock lk(g_sd_queue_lock);
+        return RefreshHomePriorityLocked(NowTicks());
+    }
+
     bool IsSdMonPath(const char *path) {
         if (!path) return false;
         return std::strncmp(path, "@SdMon:", 7) == 0;
@@ -749,6 +1029,10 @@ namespace ams::mitm::fs::sdmon {
             SetDeepTraceEnabled(false);
         } else if (std::strcmp(path, "@SdMon:reset") == 0) {
             ResetCounters();
+        } else if (std::strcmp(path, "@SdMon:home_enter") == 0) {
+            BeginHomePriority();
+        } else if (std::strcmp(path, "@SdMon:home_exit") == 0) {
+            EndHomePriority();
         }
         auto vfs = std::make_shared<SdMonVirtualFileSystem>();
         R_UNLESS(vfs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());

@@ -677,13 +677,13 @@ namespace ams::mitm::fs {
             (m_client_info.program_id == ncm::SystemAppletId::Qlaunch) ||
             (m_client_info.program_id == ncm::SystemAppletId::PhotoViewer) ||
             (m_client_info.program_id == ncm::SystemAppletId::MaintenanceMenu);
-        const bool is_sd_only_manager =
+        const bool skip_usb_overlay =
             is_system_home_or_applet ||
             (cli_pid == 0x050000BADDAD0000ULL) || /* Tinfoil */
             (cli_pid == 0x055843494C440000ULL);   /* XCI Loader NX V2 forwarder */
 
         bool want_usb_overlay =
-            !is_sd_only_manager &&
+            !skip_usb_overlay &&
             vgc::usb::HasExposedUsbDirs() &&
             (m_client_info.override_status.IsHbl() ||
              ncm::IsApplicationId(m_client_info.program_id) ||
@@ -698,16 +698,18 @@ namespace ams::mitm::fs {
             }
         }
 
-        /* Cola FIFO de concurrencia microSD (max 2 ops SD simultaneas) para aplicaciones/homebrew no-sistema,
-         * evitando que multiples hilos de un NRO saturen fsp-srv/exFAT. Qlaunch, PhotoViewer y servicios
-         * del sistema mantienen paso directo prioritario sin cola. */
+        /* Cola de concurrencia microSD con prioridades (max 2 ops simultaneas, max 1 escritura/commit,
+         * ventana de prioridad HOME y reserva de hilos para Horizon OS) para TODA aplicacion o homebrew
+         * de usuario: HBMenu, Tinfoil (050000BADDAD0000), forwarders 05..., HBL por titulo prestado/R y
+         * cualquier NRO. Qlaunch, PhotoViewer (QLaunchMod) y servicios del sistema conservan paso directo
+         * prioritario (Prioridad 0) sin cola ni overlay USB. */
         const bool is_user_app_or_hbl =
             !is_system_home_or_applet &&
             !ncm::IsSystemProgramId(m_client_info.program_id) &&
             (m_client_info.override_status.IsHbl() ||
              ncm::IsApplicationId(m_client_info.program_id) ||
              ((cli_pid >> 56) == 0x05u));
-        const bool want_sd_queue = is_user_app_or_hbl && !is_sd_only_manager;
+        const bool want_sd_queue = is_user_app_or_hbl;
 
         const bool want_deep_mon =
             sdmon::IsDeepTraceEnabled() &&

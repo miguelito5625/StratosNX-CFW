@@ -29,9 +29,9 @@ struct EcsServerOptions {
 
 using EcsServerManager = ::ams::sf::hipc::ServerManager<0, EcsServerOptions, 8>;
 
-/* 5 MiB StandardAllocator heap (libstratosphere backs all daemon malloc/__libnx_alloc calls,
- * including Quick-HOME 640x420 RGBA4444 double-buffered framebuffer + linear shadow ~1.7 MiB). */
-constexpr size_t kAmsHeapSize = 5 * 1024 * 1024;
+/* 2.5 MiB StandardAllocator heap (libstratosphere backs daemon allocations; leaves
+ * extra Applet Pool headroom for QLaunchMod). */
+constexpr size_t kAmsHeapSize = 2560 * 1024;
 constexpr size_t kManagerThreadStackSize = 0x8000;
 constexpr s32 kManagerThreadPriority = 10;
 

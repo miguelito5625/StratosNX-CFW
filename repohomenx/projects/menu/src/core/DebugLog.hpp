@@ -89,7 +89,6 @@ public:
         log("[mem] %-22s total=%luK used=%luK free=%ldK", tag,
             (unsigned long)(total >> 10), (unsigned long)(used >> 10),
             (long)(((s64)total - (s64)used) >> 10));
-        fsdevCommitDevice("sdmc");
     }
 
     static std::vector<std::string> lines() {

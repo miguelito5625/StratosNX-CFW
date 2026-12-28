@@ -223,17 +223,36 @@ inline Result launch(smi::MenuStartMode mode, const smi::SystemStatus& status) {
     return startPrepared(mode, status);
 }
 
-// HomeNX: terminate() with a chosen wait for the menu to exit on its own.
+// HomeNX: terminate() with a bounded wait for the menu to exit on its own.
+// Never call appletHolderRequestExitOrTerminate() because libnx ends it with an
+// unbounded appletHolderJoin() that would hang the daemon if PhotoViewer stalls.
 inline Result terminateWithin(uint64_t timeoutNs) {
     if (!g_holderCreated)
         return cleanupHolder();
-    switchu::FileLog::log("[menu_la] terminate begin holderActive=%d",
-                          (g_active && appletHolderActive(&g_holder)) ? 1 : 0);
+    switchu::FileLog::log("[menu_la] terminate begin holderActive=%d timeout=%lums",
+                          (g_active && appletHolderActive(&g_holder)) ? 1 : 0,
+                          static_cast<unsigned long>(timeoutNs / 1'000'000ULL));
     if (g_active) {
-        Result rc = appletHolderRequestExitOrTerminate(&g_holder, timeoutNs);
-        switchu::FileLog::log("[menu_la] terminate request rc=0x%X", rc);
-        g_lastExitReason = R_SUCCEEDED(rc) ? appletHolderGetExitReason(&g_holder)
-                                           : LibAppletExitReason_Unexpected;
+        const Result reqRc = appletHolderRequestExit(&g_holder);
+        Result waitRc = eventWait(&g_holder.StateChangedEvent, timeoutNs);
+        if (R_FAILED(waitRc) || !appletHolderCheckFinished(&g_holder)) {
+            switchu::FileLog::log("[menu_la] graceful exit timed out (req=0x%X wait=0x%X); forcing terminate",
+                                  reqRc, waitRc);
+            const Result termRc = appletHolderTerminate(&g_holder);
+            if (R_FAILED(termRc)) {
+                switchu::FileLog::log("[menu_la] force terminate FAIL: 0x%X", termRc);
+            } else {
+                eventWait(&g_holder.StateChangedEvent, 1'500'000'000ULL);
+            }
+        }
+        if (appletHolderCheckFinished(&g_holder) ||
+            R_SUCCEEDED(eventWait(&g_holder.StateChangedEvent, 1'500'000'000ULL))) {
+            appletHolderJoin(&g_holder);
+            g_lastExitReason = appletHolderGetExitReason(&g_holder);
+        } else {
+            switchu::FileLog::log("[menu_la] terminate join wait timed out; cleaning up without blocking daemon");
+            g_lastExitReason = LibAppletExitReason_Unexpected;
+        }
         if (g_startedAtTick != 0)
             g_lastRuntimeNs = armTicksToNs(armGetSystemTick() - g_startedAtTick);
     }

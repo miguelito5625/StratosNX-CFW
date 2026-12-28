@@ -1739,6 +1739,9 @@ namespace ams::mitm::fs::vgc {
         if (level == 1 && !IsCriticalVgcLogFmt(fmt)) {
             return;
         }
+        if (sdmon::IsHomePriorityActive() && !IsCriticalVgcLogFmt(fmt)) {
+            return;
+        }
 
         char line[320];
         const unsigned long long tick = static_cast<unsigned long long>(os::GetSystemTick().GetInt64Value());

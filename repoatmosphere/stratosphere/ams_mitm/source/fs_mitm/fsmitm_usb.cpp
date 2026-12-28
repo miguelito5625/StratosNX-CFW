@@ -10,6 +10,7 @@
  */
 #include "fsmitm_usb.hpp"
 #include "fsmitm_vgc.hpp"
+#include "fsmitm_sdmon.hpp"
 #include "../amsmitm_fs_utils.hpp"
 #include <algorithm>
 #include <atomic>
@@ -3242,6 +3243,12 @@ namespace ams::mitm::fs::vgc::usb {
             u32 poll_ticks = 0;
 
             while (true) {
+                if (ams::mitm::fs::sdmon::IsHomePriorityActive()) {
+                    /* Defer USB hot-plug polling and vgc_usb_state/notify SD writes while QLaunchMod
+                     * is starting up on HOME (auto-expires <=3s, typically ~300-400ms until MenuReady). */
+                    os::SleepThread(TimeSpan::FromMilliSeconds(100));
+                    continue;
+                }
                 if (!g_usb_full_awake.load(std::memory_order_acquire)) {
                     /* En modo reposo o despertar silencioso (MinimumAwake, pantalla apagada):
                      * cerrar limpiamente cualquier dispositivo USB abierto sin generar notificaciones

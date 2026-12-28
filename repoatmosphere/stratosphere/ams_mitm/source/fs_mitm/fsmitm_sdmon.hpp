@@ -26,8 +26,19 @@ namespace ams::mitm::fs::sdmon {
     constexpr u8 Flag_DeepMonitored = (1u << 1);
     constexpr u8 Flag_QueueLimited  = (1u << 2);
 
-    /* Limite maximo de operaciones SD concurrentes en vuelo a traves de fs.mitm (cola FIFO). */
-    constexpr u32 MaxConcurrentSdOps = 2u;
+    /* Limites de la cola priorizada de concurrencia microSD en fs.mitm:
+     * - MaxConcurrentSdOps:    maximo 2 operaciones SD de apps/homebrew simultaneas en fsp-srv.
+     * - MaxConcurrentSdWrites: maximo 1 escritura/commit/mutacion exFAT simultanea.
+     * - MaxQueuedWaiters:      maximo 6 hilos en espera (sobre 12 hilos fs.mitm -> >=4 libres para HOS/HOME). */
+    constexpr u32 MaxConcurrentSdOps    = 2u;
+    constexpr u32 MaxConcurrentSdWrites = 1u;
+    constexpr u32 MaxQueuedWaiters      = 6u;
+
+    enum SdPriority : u8 {
+        SdPriority_Critical    = 0, /* Horizon OS / Qlaunch / PhotoViewer (QLaunchMod) / Ns / Ncm / Loader / Am */
+        SdPriority_Interactive = 1, /* Metadatos ligeros y directorios (Stat, Open, OpenDir, DirRead, FreeSpace) */
+        SdPriority_Bulk        = 2, /* Datos y mutaciones (Read, Write, Flush, Commit, Create, Delete, Rename) */
+    };
 
     #pragma pack(push, 1)
     struct ProcEntryWire {
@@ -104,7 +115,14 @@ namespace ams::mitm::fs::sdmon {
         bool deep_monitored,
         bool enforce_queue_limit = true);
 
-    /* Atiende rutas virtuales "@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset" (0 E/S microSD). */
+    /* Ventana de prioridad HOME: drena operaciones SD en vuelo de apps/homebrew (<=150 ms) y retiene
+     * nuevas ops no-sistema mientras QLaunchMod arranca (auto-expira tras 3 s por seguridad). */
+    void BeginHomePriority();
+    void EndHomePriority();
+    bool IsHomePriorityActive();
+
+    /* Atiende rutas virtuales "@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset",
+     * "@SdMon:home_enter" y "@SdMon:home_exit" (0 E/S microSD). */
     bool IsSdMonPath(const char *path);
     Result OpenSdMonFileSystem(const char *path, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
 
