@@ -71,11 +71,12 @@ namespace ams::mitm::fs::sdmon {
          *    pausa nuevas ops de usuario mientras QLaunchMod inicia (auto-expira tras 3.0 s).
          *  - Proteccion de pool (MaxQueuedWaiters = 6 sobre 12 hilos): deja >=4 hilos fs.mitm
          *    siempre disponibles para Horizon OS, daemon y QLaunchMod. */
-        constexpr u32 MaxInteractiveBurst  = 4u;
-        constexpr u64 HomePriorityMaxNs    = 3'000'000'000ULL;
-        constexpr u64 HomeDrainWaitNs      = 150'000'000ULL;
-        constexpr u64 MaxNormalWaitNs      = 2'000'000'000ULL;
-        constexpr u64 OverflowHoldNs       = 50'000'000ULL;
+        constexpr u32 MaxInteractiveBurst   = 4u;
+        constexpr u64 HomePriorityMaxNs     = 3'000'000'000ULL;
+        constexpr u64 MaxNormalWaitNs       = 2'000'000'000ULL;
+        constexpr u64 HomeOverflowHoldMaxNs = 400'000'000ULL;
+        constexpr u64 OverflowStepNs        = 50'000'000ULL;
+        constexpr u64 NormalOverflowYieldNs = 15'000'000ULL;
 
         struct WaitNode {
             WaitNode *prev;
@@ -97,12 +98,29 @@ namespace ams::mitm::fs::sdmon {
         constinit bool                      g_home_priority_flag{false};
         constinit u64                       g_home_priority_deadline{0};
         constinit std::atomic<bool>         g_home_priority_atomic{false};
+        constinit std::atomic<u64>          g_stratos_marker_tid{0};
 
         constinit std::atomic<u32>          g_sd_queue_waiting{0};
         constinit std::atomic<u32>          g_sd_queue_peak_active{0};
         constinit std::atomic<u64>          g_sd_queue_total_throttled{0};
         constinit std::atomic<u64>          g_sd_queue_home_holds{0};
+        constinit std::atomic<u64>          g_sd_queue_home_enters{0};
         constinit std::atomic<u64>          g_sd_queue_overflow_bypasses{0};
+
+        bool IsStratosHomeMarkerPath(const char *path) {
+            if (!path || path[0] == '\0') return false;
+            const char *p = path;
+            if (std::strncmp(p, "sdmc:", 5) == 0) p += 5;
+            while (*p == '/') p++;
+            /* Comparacion insensible a mayusculas para FAT/exFAT: config/SwitchU/stratos_close_on_home.pid */
+            static constexpr const char kTarget[] = "config/switchu/stratos_close_on_home.pid";
+            for (size_t i = 0; kTarget[i] != '\0'; i++) {
+                char c = p[i];
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+                if (c != kTarget[i]) return false;
+            }
+            return p[sizeof(kTarget) - 1] == '\0';
+        }
 
         u64 NowTicks() {
             return static_cast<u64>(os::GetSystemTick().GetInt64Value());
@@ -239,11 +257,22 @@ namespace ams::mitm::fs::sdmon {
                     if (!slot_free) {
                         const u32 cur_waiters = g_wait_count[0] + g_wait_count[1];
                         if (cur_waiters >= MaxQueuedWaiters) {
-                            /* Proteccion de pool de hilos fs.mitm: nunca agotar los 12 hilos en espera
-                             * para garantizar respuesta inmediata a Horizon OS / Qlaunch / PhotoViewer. */
+                            /* Proteccion de pool de hilos fs.mitm (16 hilos, max 8 en espera -> >=6 libres
+                             * siempre para Horizon OS / daemon / QLaunchMod): durante HOME retiene en
+                             * cortes cortos hasta <=400 ms (cubre arranque de QLaunchMod sin saturar fsp-srv);
+                             * fuera de HOME cede brevemente para evitar rafagas simultaneas. */
                             if (home_prio) {
                                 g_sd_queue_home_holds.fetch_add(1, std::memory_order_relaxed);
-                                g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(OverflowHoldNs)));
+                                const u64 hold_end = now + NsToTicks(HomeOverflowHoldMaxNs);
+                                while (RefreshHomePriorityLocked(NowTicks())) {
+                                    const u64 cur = NowTicks();
+                                    if (cur >= hold_end) break;
+                                    const u64 rem_ns = std::max<u64>(1'000'000ULL, TicksToNs(hold_end - cur));
+                                    const u64 step_ns = std::min<u64>(rem_ns, OverflowStepNs);
+                                    g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(step_ns)));
+                                }
+                            } else if (g_sd_queue_active >= MaxConcurrentSdOps) {
+                                g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(NormalOverflowYieldNs)));
                             }
                             g_sd_queue_overflow_bypasses.fetch_add(1, std::memory_order_relaxed);
                         } else {
@@ -591,12 +620,23 @@ namespace ams::mitm::fs::sdmon {
                 virtual Result DoCreateFile(const ams::fs::Path &path, s64 size, int flags) override {
                     ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Create, path.GetString());
-                    R_RETURN(m_base->CreateFile(path, size, flags));
+                    const Result rc = m_base->CreateFile(path, size, flags);
+                    if (R_SUCCEEDED(rc) && IsStratosHomeMarkerPath(path.GetString())) {
+                        g_stratos_marker_tid.store(m_program_id, std::memory_order_release);
+                    }
+                    R_RETURN(rc);
                 }
                 virtual Result DoDeleteFile(const ams::fs::Path &path) override {
                     ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
                     ScopedOp op(m_slot, OpKind_Delete, path.GetString());
-                    R_RETURN(m_base->DeleteFile(path));
+                    const Result rc = m_base->DeleteFile(path);
+                    if (IsStratosHomeMarkerPath(path.GetString())) {
+                        u64 cur = m_program_id;
+                        if (!g_stratos_marker_tid.compare_exchange_strong(cur, 0, std::memory_order_acq_rel)) {
+                            g_stratos_marker_tid.store(0, std::memory_order_release);
+                        }
+                    }
+                    R_RETURN(rc);
                 }
                 virtual Result DoCreateDirectory(const ams::fs::Path &path) override {
                     ScopedSdQueueSlot qslot(m_program_id, m_enforce_queue, SdPriority_Bulk, true);
@@ -633,8 +673,14 @@ namespace ams::mitm::fs::sdmon {
                     ScopedOp op(m_slot, OpKind_Open, path.GetString());
                     std::unique_ptr<ams::fs::fsa::IFile> inner;
                     const Result rc = m_base->OpenFile(std::addressof(inner), path, mode);
-                    if (R_SUCCEEDED(rc) && out_file != nullptr) {
-                        *out_file = std::make_unique<MonitoredFile>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString());
+                    if (R_SUCCEEDED(rc)) {
+                        if ((static_cast<u32>(mode) & static_cast<u32>(ams::fs::OpenMode_Write)) != 0 &&
+                            IsStratosHomeMarkerPath(path.GetString())) {
+                            g_stratos_marker_tid.store(m_program_id, std::memory_order_release);
+                        }
+                        if (out_file != nullptr) {
+                            *out_file = std::make_unique<MonitoredFile>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString());
+                        }
                     }
                     R_RETURN(rc);
                 }
@@ -764,7 +810,7 @@ namespace ams::mitm::fs::sdmon {
             out.reserve(1024);
             char line[192];
             std::snprintf(line, sizeof(line),
-                          "[SDMON] deep=%u procs_sd=%u fsp_sess=%u sd_h=%u inflight=%u ops/s=%u q_wait=%u q_max=%u q_peak=%u q_throt=%llu q_home=%llu q_byp=%llu home=%u usb_seq=%u\n",
+                          "[SDMON] deep=%u procs_sd=%u fsp_sess=%u sd_h=%u inflight=%u ops/s=%u q_wait=%u q_max=%u q_peak=%u q_throt=%llu q_home=%llu q_hent=%llu q_byp=%llu home=%u usb_seq=%u\n",
                           snap.deep_trace_enabled, snap.active_proc_count, snap.total_fsp_sessions,
                           snap.total_sd_handles, snap.total_in_flight, snap.total_ops_per_sec,
                           g_sd_queue_waiting.load(std::memory_order_relaxed),
@@ -772,6 +818,7 @@ namespace ams::mitm::fs::sdmon {
                           g_sd_queue_peak_active.load(std::memory_order_relaxed),
                           static_cast<unsigned long long>(g_sd_queue_total_throttled.load(std::memory_order_relaxed)),
                           static_cast<unsigned long long>(g_sd_queue_home_holds.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(g_sd_queue_home_enters.load(std::memory_order_relaxed)),
                           static_cast<unsigned long long>(g_sd_queue_overflow_bypasses.load(std::memory_order_relaxed)),
                           IsHomePriorityActive() ? 1u : 0u,
                           snap.usb_notify_seq);
@@ -928,6 +975,10 @@ namespace ams::mitm::fs::sdmon {
         if (Slot *s = FindOrAllocSlot(program_id)) {
             u32 prev = s->active_fsp_sessions.load(std::memory_order_relaxed);
             while (prev > 0 && !s->active_fsp_sessions.compare_exchange_weak(prev, prev - 1, std::memory_order_relaxed)) {}
+            if (prev <= 1 && program_id != 0) {
+                u64 expected = program_id;
+                g_stratos_marker_tid.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+            }
         }
     }
 
@@ -981,23 +1032,16 @@ namespace ams::mitm::fs::sdmon {
     }
 
     void BeginHomePriority() {
+        /* 100% no bloqueante (0 ms): activa inmediatamente la ventana de prioridad HOME en RAM
+         * sin retener al hilo principal del daemon esperando drenaje de apps de usuario. Las 1-2
+         * ops ya dentro de fsp-srv terminan solas en milisegundos mientras ninguna nueva op de
+         * app/USB/VGC entra durante el arranque de QLaunchMod (auto-expira <= 3 s). */
         std::scoped_lock lk(g_sd_queue_lock);
         const u64 now = NowTicks();
         g_home_priority_flag = true;
         g_home_priority_deadline = now + NsToTicks(HomePriorityMaxNs);
         g_home_priority_atomic.store(true, std::memory_order_release);
-
-        /* Drenar limpiamente las 1-2 ops de usuario que ya estaban dentro de fsp-srv (max 150 ms)
-         * para que QLaunchMod arranque con acceso exclusivo y sin contencion a exFAT. */
-        const u64 drain_deadline = now + NsToTicks(HomeDrainWaitNs);
-        while (g_sd_queue_active > 0) {
-            const u64 cur = NowTicks();
-            if (cur >= drain_deadline) {
-                break;
-            }
-            const u64 rem_ns = std::max<u64>(1'000'000ULL, TicksToNs(drain_deadline - cur));
-            g_sd_queue_cv.TimedWait(g_sd_queue_lock, TimeSpan::FromNanoSeconds(static_cast<s64>(rem_ns)));
-        }
+        g_sd_queue_home_enters.fetch_add(1, std::memory_order_relaxed);
     }
 
     void EndHomePriority() {
@@ -1014,6 +1058,34 @@ namespace ams::mitm::fs::sdmon {
         }
         std::scoped_lock lk(g_sd_queue_lock);
         return RefreshHomePriorityLocked(NowTicks());
+    }
+
+    bool IsStratosMarkerActiveForTid(u64 program_id) {
+        if (program_id == 0) return false;
+        return g_stratos_marker_tid.load(std::memory_order_acquire) == program_id;
+    }
+
+    void ClearStratosMarker() {
+        g_stratos_marker_tid.store(0, std::memory_order_release);
+    }
+
+    bool TryHandleControlPath(const char *path, u64 program_id, Result *out_rc) {
+        if (!path || !out_rc) return false;
+        if (std::strcmp(path, "@SdMon:home_enter") == 0) {
+            BeginHomePriority();
+            if (IsStratosMarkerActiveForTid(program_id)) {
+                *out_rc = ams::fs::ResultPathAlreadyExists();
+            } else {
+                *out_rc = ams::fs::ResultPathNotFound();
+            }
+            return true;
+        }
+        if (std::strcmp(path, "@SdMon:home_exit") == 0) {
+            EndHomePriority();
+            *out_rc = ams::fs::ResultPathNotFound();
+            return true;
+        }
+        return false;
     }
 
     bool IsSdMonPath(const char *path) {

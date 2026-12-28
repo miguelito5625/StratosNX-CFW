@@ -29,10 +29,10 @@ namespace ams::mitm::fs::sdmon {
     /* Limites de la cola priorizada de concurrencia microSD en fs.mitm:
      * - MaxConcurrentSdOps:    maximo 2 operaciones SD de apps/homebrew simultaneas en fsp-srv.
      * - MaxConcurrentSdWrites: maximo 1 escritura/commit/mutacion exFAT simultanea.
-     * - MaxQueuedWaiters:      maximo 6 hilos en espera (sobre 12 hilos fs.mitm -> >=4 libres para HOS/HOME). */
+     * - MaxQueuedWaiters:      maximo 8 hilos en espera (sobre 16 hilos fs.mitm -> >=6 libres para HOS/HOME). */
     constexpr u32 MaxConcurrentSdOps    = 2u;
     constexpr u32 MaxConcurrentSdWrites = 1u;
-    constexpr u32 MaxQueuedWaiters      = 6u;
+    constexpr u32 MaxQueuedWaiters      = 8u;
 
     enum SdPriority : u8 {
         SdPriority_Critical    = 0, /* Horizon OS / Qlaunch / PhotoViewer (QLaunchMod) / Ns / Ncm / Loader / Am */
@@ -115,14 +115,20 @@ namespace ams::mitm::fs::sdmon {
         bool deep_monitored,
         bool enforce_queue_limit = true);
 
-    /* Ventana de prioridad HOME: drena operaciones SD en vuelo de apps/homebrew (<=150 ms) y retiene
-     * nuevas ops no-sistema mientras QLaunchMod arranca (auto-expira tras 3 s por seguridad). */
+    /* Ventana de prioridad HOME: no bloqueante (0 ms), activa/desactiva en RAM la prioridad
+     * para QLaunchMod (auto-expira tras 3 s por seguridad) y rastrea en RAM el marcador
+     * /config/SwitchU/stratos_close_on_home.pid para 0 E/S SD en HOME. */
     void BeginHomePriority();
     void EndHomePriority();
     bool IsHomePriorityActive();
+    bool IsStratosMarkerActiveForTid(u64 program_id);
+    void ClearStratosMarker();
 
-    /* Atiende rutas virtuales "@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset",
-     * "@SdMon:home_enter" y "@SdMon:home_exit" (0 E/S microSD). */
+    /* Atiende rutas de control rapidas sin asignar VFS ni DomainObjectId ("@SdMon:home_enter" /
+     * "@SdMon:home_exit") devolviendo true si la ruta fue consumida. */
+    bool TryHandleControlPath(const char *path, u64 program_id, Result *out_rc);
+
+    /* Atiende rutas virtuales "@SdMon:/", "@SdMon:on", "@SdMon:off", "@SdMon:reset" (0 E/S microSD). */
     bool IsSdMonPath(const char *path);
     Result OpenSdMonFileSystem(const char *path, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
 

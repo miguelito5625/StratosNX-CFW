@@ -512,10 +512,20 @@ namespace ams::mitm::fs {
             out.SetValue(MakeSharedStorageForBatchRead(std::move(vst)));
         }
 
+        /* Solo titulos comerciales reales (01..., no HBL, no forwarders 05..., no applets del sistema)
+         * pueden residir en un XCI montado. Evita que Tinfoil, HBMenu, Qlaunch o PhotoViewer toquen
+         * g_nca_index_lock / g_xci_meta_lock / USB al abrir su propio RomFS. */
+        bool CanClientProgramLiveInMountedXci(const sm::MitmProcessInfo &client_info) {
+            const u64 pid = client_info.program_id.value;
+            if (client_info.override_status.IsHbl()) return false;
+            if ((pid >> 56) == 0x05u) return false;
+            return ncm::IsApplicationId(client_info.program_id);
+        }
+
     }
 
     Result FsMitmService::OpenDataFileSystemByCurrentProcess(sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> out) {
-        if (!m_client_info.override_status.IsHbl()) {
+        if (CanClientProgramLiveInMountedXci(m_client_info)) {
             char gc_path[0x100];
             if (vgc::FindNcaInMountedXci(m_client_info.program_id.value, fssystem::NcaHeader::ContentType::Program, gc_path, sizeof(gc_path))) {
                 std::shared_ptr<fs::fsa::IFileSystem> nca_fs;
@@ -614,6 +624,10 @@ namespace ams::mitm::fs {
             R_THROW(ams::fs::ResultPathNotFound());
         }
         if (sdmon::IsSdMonPath(path.str)) {
+            Result ctrl_rc = ResultSuccess();
+            if (sdmon::TryHandleControlPath(path.str, program_id.value, std::addressof(ctrl_rc))) {
+                R_RETURN(ctrl_rc);
+            }
             std::shared_ptr<fs::fsa::IFileSystem> mon_fs;
             R_TRY(sdmon::OpenSdMonFileSystem(path.str, std::addressof(mon_fs)));
             SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(mon_fs), true);
@@ -997,7 +1011,7 @@ namespace ams::mitm::fs {
 
     Result FsMitmService::OpenDataStorageByCurrentProcess(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorage>> out) {
         /* Ruta VGC: servir RomFS directamente desde el Program NCA (combinando Base + Patch BKTR si es Super-XCI). */
-        if (!m_client_info.override_status.IsHbl()) {
+        if (CanClientProgramLiveInMountedXci(m_client_info)) {
             char base_path[0x100] = {};
             char patch_path[0x100] = {};
             if (vgc::FindProgramNcaPairInMountedXci(m_client_info.program_id.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
@@ -1121,27 +1135,29 @@ namespace ams::mitm::fs {
     }
 
     Result FsMitmService::OpenDataFileSystemWithProgramIndex(sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> out, u8 program_index) {
-        ncm::ProgramId target_pid = g_program_index_map_info_manager.GetProgramId(m_client_info.program_id, program_index);
-        if (target_pid == ncm::InvalidProgramId && program_index == 0) {
-            target_pid = m_client_info.program_id;
-        }
-        char base_path[0x100] = {};
-        char patch_path[0x100] = {};
-        if (target_pid != ncm::InvalidProgramId && vgc::FindProgramNcaPairInMountedXci(target_pid.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
-            std::shared_ptr<fs::fsa::IFileSystem> nca_fs;
-            const Result rc = vgc::OpenVirtualNcaFileSystemWithOptionalPatch(base_path, patch_path, 1 /* Rom */, std::addressof(nca_fs));
-            vgc::VgcLog("[mitm] fsp-srv 204 OpenDataFileSystemWithProgramIndex(cli=0x%016llX, idx=%u, pid=0x%016llX) -> rc=0x%X (VGC-NATIVE)",
-                        static_cast<unsigned long long>(m_client_info.program_id.value), static_cast<unsigned>(program_index),
-                        static_cast<unsigned long long>(target_pid.value), rc.GetValue());
-            R_TRY(rc);
-            SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(nca_fs), !ncm::IsSystemProgramId(m_client_info.program_id));
-            R_SUCCEED();
+        if (CanClientProgramLiveInMountedXci(m_client_info)) {
+            ncm::ProgramId target_pid = g_program_index_map_info_manager.GetProgramId(m_client_info.program_id, program_index);
+            if (target_pid == ncm::InvalidProgramId && program_index == 0) {
+                target_pid = m_client_info.program_id;
+            }
+            char base_path[0x100] = {};
+            char patch_path[0x100] = {};
+            if (target_pid != ncm::InvalidProgramId && vgc::FindProgramNcaPairInMountedXci(target_pid.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
+                std::shared_ptr<fs::fsa::IFileSystem> nca_fs;
+                const Result rc = vgc::OpenVirtualNcaFileSystemWithOptionalPatch(base_path, patch_path, 1 /* Rom */, std::addressof(nca_fs));
+                vgc::VgcLog("[mitm] fsp-srv 204 OpenDataFileSystemWithProgramIndex(cli=0x%016llX, idx=%u, pid=0x%016llX) -> rc=0x%X (VGC-NATIVE)",
+                            static_cast<unsigned long long>(m_client_info.program_id.value), static_cast<unsigned>(program_index),
+                            static_cast<unsigned long long>(target_pid.value), rc.GetValue());
+                R_TRY(rc);
+                SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(nca_fs), !ncm::IsSystemProgramId(m_client_info.program_id));
+                R_SUCCEED();
+            }
         }
         R_RETURN(sm::mitm::ResultShouldForwardToSession());
     }
 
     Result FsMitmService::OpenDataStorageWithProgramIndex(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorage>> out, u8 program_index) {
-        {
+        if (CanClientProgramLiveInMountedXci(m_client_info)) {
             ncm::ProgramId target_pid = g_program_index_map_info_manager.GetProgramId(m_client_info.program_id, program_index);
             if (target_pid == ncm::InvalidProgramId && program_index == 0) {
                 target_pid = m_client_info.program_id;
@@ -1210,7 +1226,7 @@ namespace ams::mitm::fs {
     }
     
     Result FsMitmService::OpenDataStorageByCurrentProcessForBatchRead(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorageForBatchRead>> out) {
-        if (!m_client_info.override_status.IsHbl()) {
+        if (CanClientProgramLiveInMountedXci(m_client_info)) {
             char base_path[0x100] = {};
             char patch_path[0x100] = {};
             if (vgc::FindProgramNcaPairInMountedXci(m_client_info.program_id.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
@@ -1283,7 +1299,7 @@ namespace ams::mitm::fs {
     }
     
     Result FsMitmService::OpenDataStorageWithProgramIndexForBatchRead(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorageForBatchRead>> out, u8 program_index) {
-        {
+        if (CanClientProgramLiveInMountedXci(m_client_info)) {
             ncm::ProgramId target_pid = g_program_index_map_info_manager.GetProgramId(m_client_info.program_id, program_index);
             if (target_pid == ncm::InvalidProgramId && program_index == 0) {
                 target_pid = m_client_info.program_id;

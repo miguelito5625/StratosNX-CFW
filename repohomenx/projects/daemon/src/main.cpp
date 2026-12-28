@@ -934,26 +934,55 @@ static void refreshHomePolicyCacheFromSd() {
         std::filesystem::exists(kKeepStratosAppsOnHomeFlag, ec);
 }
 
-/* Signals fs.mitm's priority SD I/O queue (0 microSD I/O — pure RAM IPC via cmd 10):
- *  - enter=true:  sets auto-expiring HOME priority window and drains any 1-2 in-flight
- *                 user-app SD ops (<=150 ms) so QLaunchMod (PhotoViewer) boots with
- *                 exclusive, contention-free access to fsp-srv / exFAT.
+/* Signals fs.mitm's priority SD I/O queue (0 microSD I/O, 0 wait, 0 virtual objects):
+ *  - enter=true:  arms auto-expiring HOME priority window (<=3s) instantaneously in RAM
+ *                 and checks whether runningTid owns the Stratos close-on-home marker in RAM:
+ *                   MAKERESULT(2, 2) (0x402, PathAlreadyExists) -> HOME armed + Stratos marker active
+ *                   MAKERESULT(2, 1) (0x202, PathNotFound)      -> HOME armed + normal app (keep suspended)
  *  - enter=false: releases queued user-app SD ops cleanly without errors or dropped reads. */
-static void setFsMitmHomePriority(bool enter) {
-    if (enter == g_homePriorityArmed)
+static void setFsMitmHomePriority(bool enter,
+                                  std::uint64_t runningTid = 0,
+                                  bool* outIsStratosMarker = nullptr,
+                                  bool* outAnswered = nullptr) {
+    if (outIsStratosMarker) *outIsStratosMarker = false;
+    if (outAnswered) *outAnswered = false;
+    if (enter == g_homePriorityArmed && !outIsStratosMarker && !outAnswered)
         return;
     g_homePriorityArmed = enter;
+
+    const uint64_t startedAt = armGetSystemTick();
     FsFileSystem monFs{};
     const char* path = enter ? "@SdMon:home_enter" : "@SdMon:home_exit";
-    if (R_SUCCEEDED(fsOpenFileSystemWithId(&monFs, 0, FsFileSystemType_ContentData,
-                                           path, FsContentAttributes_None))) {
+    const Result rc = fsOpenFileSystemWithId(&monFs, enter ? runningTid : 0,
+                                             FsFileSystemType_ContentData,
+                                             path, FsContentAttributes_None);
+    if (R_SUCCEEDED(rc)) {
+        // Backwards compatibility with older fs.mitm builds that returned an empty VFS.
         fsFsClose(&monFs);
+    } else if (enter) {
+        // Module 2 (FS): desc 2 = PathAlreadyExists (0x402), desc 1 = PathNotFound (0x202).
+        if (rc == MAKERESULT(2, 2)) {
+            if (outIsStratosMarker) *outIsStratosMarker = true;
+            if (outAnswered) *outAnswered = true;
+        } else if (rc == MAKERESULT(2, 1)) {
+            if (outIsStratosMarker) *outIsStratosMarker = false;
+            if (outAnswered) *outAnswered = true;
+        }
+    }
+    const unsigned long elapsedMs = static_cast<unsigned long>(
+        armTicksToNs(armGetSystemTick() - startedAt) / 1'000'000ULL);
+    if (enter || elapsedMs >= 10) {
+        switchu::FileLog::log("[home] fs.mitm %s rc=0x%X elapsed=%lums marker=%d ram=%d",
+                              enter ? "enter" : "exit", rc, elapsedMs,
+                              (outIsStratosMarker && *outIsStratosMarker) ? 1 : 0,
+                              (outAnswered && *outAnswered) ? 1 : 0);
     }
 }
 
 static void releaseHomeTransitionGuards() {
-    setFsMitmHomePriority(false);
+    // Always unpause FileLog BEFORE issuing fs.mitm IPC so no IPC hiccup can hide logs.
     switchu::FileLog::setSdWritesPaused(false);
+    setFsMitmHomePriority(false);
 }
 
 static void clearStratosHomeMarker() {
@@ -1014,24 +1043,40 @@ static Result launchPendingHomeMenu() {
         return 0;
 
     const auto mode = g_pendingHomeMenuMode;
+    const std::uint64_t runningTid = daemon::app::isRunning() ? daemon::app::suspendedTitleId() : 0;
+    bool stratosMarkerInRam = false;
+    bool fsMitmAnsweredMarker = false;
 
     // Arm fs.mitm's HOME priority window AFTER ChangeIntoForeground has arrived
-    // (the running app is already paused by AM) and BEFORE PhotoViewer boots:
-    // drains any 1-2 in-flight user-app SD ops cleanly (<=150 ms) and holds new
-    // non-system app SD ops & USB watcher SD writes until MenuReady (3s auto-expire).
+    // (0 ms non-blocking RAM flag in fs.mitm; auto-expires <=3s) and query in RAM
+    // whether runningTid owns the Stratos close-on-home marker (0 SD I/O on HOME!).
     if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning()) {
-        switchu::FileLog::setSdWritesPaused(true);
-        setFsMitmHomePriority(true);
+        switchu::FileLog::setSdWritesPaused(true, 1500);
+        setFsMitmHomePriority(true, runningTid, &stratosMarkerInRam, &fsMitmAnsweredMarker);
     }
 
     // Rule 5 (StratosNX): only our 3 StratosNX XCI utility apps close cleanly on HOME
     // (unless keep_stratos_apps_on_home exists). HBMenu, Tinfoil, Sphaira, all other
     // 05... forwarders, borrowed-game homebrew, any .nro, and all games stay suspended!
+    // Uses 0 microSD I/O via forwarder TitleID fast-path + fs.mitm RAM marker tracking.
     if (mode != smi::MenuStartMode::WakeUp && daemon::app::isRunning() &&
         !g_cachedKeepStratosAppsOnHome) {
-        const std::uint64_t runningTid = daemon::app::suspendedTitleId();
         char stratosApp[64] = {};
-        if (shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp))) {
+        bool shouldClose = false;
+        if (runningTid == kXciLoaderV2ForwarderTitleId) {
+            std::snprintf(stratosApp, sizeof(stratosApp), "%s", "XCI_Loader_NX_V2_Forwarder");
+            shouldClose = true;
+        } else if (fsMitmAnsweredMarker) {
+            if (stratosMarkerInRam) {
+                std::snprintf(stratosApp, sizeof(stratosApp), "%s", "StratosXciUtility");
+                shouldClose = true;
+            }
+        } else {
+            // Fallback only when running without Stratos fs.mitm.
+            shouldClose = shouldCloseStratosAppOnHome(runningTid, stratosApp, sizeof(stratosApp));
+        }
+
+        if (shouldClose) {
             switchu::FileLog::log(
                 "[home] closing Stratos app '%s' (tid=0x%016lX) cleanly before PhotoViewer",
                 stratosApp, runningTid);
@@ -1263,8 +1308,10 @@ static void openMenuFromHome(const char* source) {
 
     if (!daemon::menu_la::isActive() && !g_foregroundAppletActive && appMayOwnScreen()) {
         // Pause daemon's own FileLog SD writes during the HOME foreground handoff
-        // so daemon never writes to exFAT while AM suspends the app and boots QLaunchMod.
-        switchu::FileLog::setSdWritesPaused(true);
+        // with a 1500 ms auto-expiry so normal returns (~350 ms) do 0 log SD I/O
+        // while any unexpected stall still flushes exact stage breadcrumbs to disk.
+        switchu::FileLog::setSdWritesPaused(true, 1500);
+        switchu::FileLog::log("[%s] HOME requesting foreground", source);
         if (!takeForegroundFromRunningApp(source)) {
             releaseHomeTransitionGuards();
             switchu::FileLog::log("[%s] HOME aborted: foreground request failed", source);

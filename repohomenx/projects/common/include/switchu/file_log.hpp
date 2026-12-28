@@ -80,23 +80,33 @@ public:
 
     static void close() {
         auto& self = inst();
-        self.m_sdWritesPaused.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> queueLock(self.m_queueMutex);
+            self.m_sdWritesPaused.store(false, std::memory_order_release);
+            self.m_sdPauseDeadline = {};
+        }
         stop_writer(self);
         std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
         close_current_file(self);
     }
 
-    // Temporarily buffer log lines in RAM without issuing sdmc: writes
-    // (used by daemon while a Homebrew/.nro process is suspended on HOME so
-    // daemon never contends with exFAT/fsp-srv during Quick-HOME).
-    static void setSdWritesPaused(bool paused) {
+    // Temporarily buffer log lines in RAM without issuing sdmc: writes during a
+    // HOME transition. When paused=true with maxPauseMs > 0 (default 1500 ms),
+    // the background writer auto-resumes if the main thread ever stalls longer
+    // than maxPauseMs so every breadcrumb line up to the stall still reaches disk.
+    static void setSdWritesPaused(bool paused, uint64_t maxPauseMs = 1500) {
         auto& self = inst();
         {
             std::lock_guard<std::mutex> queueLock(self.m_queueMutex);
             self.m_sdWritesPaused.store(paused, std::memory_order_release);
+            if (paused && maxPauseMs > 0) {
+                self.m_sdPauseDeadline =
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(maxPauseMs);
+            } else {
+                self.m_sdPauseDeadline = {};
+            }
         }
-        if (!paused)
-            self.m_queueCv.notify_all();
+        self.m_queueCv.notify_all();
     }
 
     static bool isSdWritesPaused() {
@@ -380,11 +390,30 @@ private:
             size_t droppedLines = 0;
             {
                 std::unique_lock<std::mutex> queueLock(self.m_queueMutex);
-                self.m_queueCv.wait(queueLock, [&self]() {
-                    return self.m_stop ||
-                           (!self.m_sdWritesPaused.load(std::memory_order_acquire) &&
-                            !self.m_pendingLines.empty());
-                });
+                for (;;) {
+                    if (self.m_stop)
+                        break;
+                    const bool paused = self.m_sdWritesPaused.load(std::memory_order_acquire);
+                    if (!paused) {
+                        if (!self.m_pendingLines.empty())
+                            break;
+                        self.m_queueCv.wait(queueLock);
+                        continue;
+                    }
+                    // Paused: auto-expire on deadline so a stalled main thread never hides logs.
+                    if (self.m_sdPauseDeadline != std::chrono::steady_clock::time_point{}) {
+                        if (std::chrono::steady_clock::now() >= self.m_sdPauseDeadline) {
+                            self.m_sdWritesPaused.store(false, std::memory_order_release);
+                            self.m_sdPauseDeadline = {};
+                            if (!self.m_pendingLines.empty())
+                                break;
+                            continue;
+                        }
+                        self.m_queueCv.wait_until(queueLock, self.m_sdPauseDeadline);
+                    } else {
+                        self.m_queueCv.wait(queueLock);
+                    }
+                }
                 if (self.m_pendingLines.empty() && self.m_stop)
                     break;
                 if (self.m_sdWritesPaused.load(std::memory_order_acquire) && !self.m_stop)
@@ -458,6 +487,7 @@ private:
     std::atomic<int> m_logLevel{1};
     std::atomic<bool> m_logEnabled{true};
     std::atomic<bool> m_sdWritesPaused{false};
+    std::chrono::steady_clock::time_point m_sdPauseDeadline{};
     bool m_iniLoaded = false;
     bool m_stop = true;
     bool m_acceptLogs = false;

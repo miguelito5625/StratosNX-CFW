@@ -65,7 +65,7 @@ namespace ams::mitm::fs {
             }
         }
 
-        constexpr size_t TotalThreads = 12;
+        constexpr size_t TotalThreads = 16;
         static_assert(TotalThreads >= 1, "TotalThreads");
         constexpr size_t NumExtraThreads = TotalThreads - 1;
         constexpr size_t ThreadStackSize = mitm::ModuleTraits<fs::MitmModule>::StackSize;

@@ -2326,15 +2326,20 @@ namespace ams::mitm::fs::vgc {
             UpdateMountedStateCache(false, nullptr);
 
             while (true) {
-                /* Espera dirigida por evento (@VgcPoke:/) con respaldo lento de 500 ms en reposo (2 Hz en lugar de 40 Hz),
+                /* Espera dirigida por evento (@VgcPoke:/) con respaldo lento de 1000 ms en reposo,
                  * manteniendo 25 ms unicamente durante expulsion activa o ventana de rafaga tras un cambio VGC. */
                 const bool fast_poll = g_vgc_eject_pending.load(std::memory_order_acquire) ||
                                        (g_vgc_burst_ticks.load(std::memory_order_acquire) > 0);
                 const bool poked = g_vgc_reload_event.TimedWait(
-                    fast_poll ? TimeSpan::FromMilliSeconds(25) : TimeSpan::FromMilliSeconds(500));
+                    fast_poll ? TimeSpan::FromMilliSeconds(25) : TimeSpan::FromMilliSeconds(1000));
                 if (poked) {
                     g_vgc_burst_ticks.store(60u, std::memory_order_release); /* ~1.5 s de seguimiento rapido */
                 } else {
+                    if (sdmon::IsHomePriorityActive()) {
+                        /* Evitar lecturas SD de /atmosphere/vgc_mounted.bin mientras QLaunchMod arranca en HOME. */
+                        os::SleepThread(TimeSpan::FromMilliSeconds(50));
+                        continue;
+                    }
                     u32 bt = g_vgc_burst_ticks.load(std::memory_order_relaxed);
                     if (bt > 0) g_vgc_burst_ticks.store(bt - 1u, std::memory_order_relaxed);
                 }
