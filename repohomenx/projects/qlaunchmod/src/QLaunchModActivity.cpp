@@ -849,10 +849,12 @@ void QLaunchModActivity::prefetchArt() {
         if (!list.empty()) {
             m_artCache.prefetch(list, activeSel(), activeArtStyle());
         }
-        // 1b. Also keep the currently mounted cartridge's Cartridge art warm for top-right eject animations
-        if (const cards::Game* mc = findMountedCartridge()) {
-            m_artCache.prefetchRange({*mc}, 0, 1, 0, xciflow::ArtStyle::Cartridge);
-        }
+    }
+    // 1b. Always keep the single currently mounted cartridge's Cartridge art loaded so the
+    // persistent top-right virtual slot displays its cover immediately on HOME (even before
+    // pressing Y to open the full overlay) without preloading the rest of the catalog.
+    if (const cards::Game* mc = findMountedCartridge()) {
+        m_artCache.prefetchRange({*mc}, 0, 1, 0, xciflow::ArtStyle::Cartridge);
     }
     // 2. Prefetch square icons for visible tiles on the classic Switch HOME row
     if (!m_homeTiles.empty()) {
@@ -3004,12 +3006,19 @@ void QLaunchModActivity::onUpdate(float dt) {
         }
         rebuildFilteredInstalled();
         prefetchArt();
+        const cards::Game* mountedCart = findMountedCartridge();
         for (const std::uint64_t refreshedTid : loaded.refreshedIconIds) {
             for (const auto& g : m_lists[1]) {
                 if (g.id == refreshedTid) {
                     m_artCache.requeueItem(g, xciflow::ArtStyle::SquareIcon);
                     break;
                 }
+            }
+            if (mountedCart != nullptr &&
+                (mountedCart->id == refreshedTid ||
+                 (mountedCart->xciTitleId != 0 &&
+                  (mountedCart->xciTitleId & ~0xFFFULL) == (refreshedTid & ~0xFFFULL)))) {
+                m_artCache.requeueItem(*mountedCart, xciflow::ArtStyle::Cartridge);
             }
         }
         app().requestRedraw();
