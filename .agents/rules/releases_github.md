@@ -9,8 +9,8 @@
 > Mantener esta sección siempre actualizada.
 
 - **Versión actual del proyecto:** `2.17.5`
-- **Último release publicado en GitHub:** `2.17.2` (2026-12-26)
-- **Último commit incluido en el último release:** `e09ac2a4a79f8872d1d3660024021818f8803cdf` (`e09ac2a`)
+- **Último release publicado en GitHub:** `2.17.5` (2026-12-29)
+- **Último commit incluido en el último release:** `cbf3629e68a0dd44b9ed948cf49ae72cb582880e` (`cbf3629`)
 - **Repositorio destino:** `miguelito5625/StratosNX-CFW` (rama `master`)
 - **Assets por release (a partir de la siguiente publicación):**
   - `StratosNX-CFW.rar` — Paquete completo (`SD_card_root/`).
@@ -38,6 +38,7 @@
 | `2.16.0` | `v2.16.0` | `2026-12-25` | `b708003` | `StratosNX-CFW.rar` |
 | `2.17.0` | `v2.17.0` | `2026-12-25` | `1ab9221` | `StratosNX-CFW.rar` |
 | `2.17.2` | `v2.17.2` | `2026-12-26` | `e09ac2a` | `StratosNX-CFW.rar`, `StratosNX-XCI-Loader-Lite.rar` |
+| `2.17.5` | `v2.17.5` | `2026-12-29` | `cbf3629` | `StratosNX-CFW.rar`, `StratosNX-XCI-Loader-Lite.rar` |
 
 ---
 
