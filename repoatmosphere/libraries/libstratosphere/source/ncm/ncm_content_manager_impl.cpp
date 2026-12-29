@@ -24,6 +24,7 @@
 namespace ams::fs {
     Result GetGameCardHandleViaFreshFsp(GameCardHandle *out);
     Result MountGameCardPartitionViaFreshFsp(const char *name, GameCardHandle handle, GameCardPartition partition);
+    void   CloseFreshFspService();
     namespace impl {
         void VgcNcmDiagLog(const char *fmt, ...);
     }
@@ -292,6 +293,9 @@ namespace ams::ncm {
                         fs::impl::VgcNcmDiagLog("[ncm][DIAG] InactivateContentStorage(GameCard) unmounting '%s'", root.mount_name);
                     }
                     fs::Unmount(root.mount_name);
+                    if (root.storage_id == StorageId::GameCard) {
+                        fs::CloseFreshFspService();
+                    }
                 }
             }
         }

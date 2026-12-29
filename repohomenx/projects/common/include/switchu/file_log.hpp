@@ -8,12 +8,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <fcntl.h>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 #include <switchu/log_utils.hpp>
 #include <switch.h>
@@ -84,6 +85,8 @@ public:
             std::lock_guard<std::mutex> queueLock(self.m_queueMutex);
             self.m_sdWritesPaused.store(false, std::memory_order_release);
             self.m_sdPauseDeadline = {};
+            self.m_stallFsyncActive = false;
+            self.m_stallFsyncUntil = {};
         }
         stop_writer(self);
         std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
@@ -93,7 +96,8 @@ public:
     // Temporarily buffer log lines in RAM without issuing sdmc: writes during a
     // HOME transition. When paused=true with maxPauseMs > 0 (default 1500 ms),
     // the background writer auto-resumes if the main thread ever stalls longer
-    // than maxPauseMs so every breadcrumb line up to the stall still reaches disk.
+    // than maxPauseMs and enables per-batch fsync (fsFileFlush, never fsdevCommitDevice)
+    // so every breadcrumb line up to the stall survives a hard power-off.
     static void setSdWritesPaused(bool paused, uint64_t maxPauseMs = 1500) {
         auto& self = inst();
         {
@@ -104,6 +108,10 @@ public:
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(maxPauseMs);
             } else {
                 self.m_sdPauseDeadline = {};
+                if (!paused) {
+                    self.m_stallFsyncActive = false;
+                    self.m_stallFsyncUntil = {};
+                }
             }
         }
         self.m_queueCv.notify_all();
@@ -147,9 +155,14 @@ public:
 private:
     static FileLog& inst() { static FileLog s; return s; }
 
-    static std::ios::openmode canTruncateMode(bool canTruncate) {
-        return canTruncate ? std::ios::out | std::ios::trunc
-                           : std::ios::out | std::ios::app;
+    static void write_all(int fd, const char* data, size_t len) {
+        if (fd < 0 || !data || len == 0) return;
+        size_t off = 0;
+        while (off < len) {
+            const ssize_t w = ::write(fd, data + off, len - off);
+            if (w <= 0) break;
+            off += static_cast<size_t>(w);
+        }
     }
 
     static bool strEqCI(const char* a, const char* b) {
@@ -310,22 +323,25 @@ private:
             log_detail::ensure_log_dir(LOG_DIR);
             can_truncate = log_detail::rotate_current_log(
                 LOG_DIR, tag, LOG_EXTENSION, MAX_ARCHIVED_LOGS);
-            self.m_file.open(path, canTruncateMode(can_truncate));
+            const int flags = O_WRONLY | O_CREAT | (can_truncate ? O_TRUNC : O_APPEND);
+            self.m_fd = ::open(path, flags, 0644);
         } else {
             // Fast path for HOME returns: append directly when directory exists.
-            self.m_file.open(path, std::ios::out | std::ios::app);
-            if (!self.m_file.is_open()) {
+            self.m_fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (self.m_fd < 0) {
                 log_detail::ensure_log_dir(LOG_DIR);
-                self.m_file.clear();
-                self.m_file.open(path, std::ios::out | std::ios::app);
+                self.m_fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
             }
         }
 
-        if (self.m_file.is_open()) {
+        if (self.m_fd >= 0) {
             char timestamp[32];
             log_detail::format_line_timestamp(timestamp, sizeof(timestamp));
-            self.m_file << '[' << timestamp << "] === " << tag << " log start ===\n";
-            self.m_file.flush();
+            char hdr[128];
+            const int n = std::snprintf(hdr, sizeof(hdr), "[%s] === %s log start ===\n", timestamp, tag ? tag : "");
+            if (n > 0) {
+                write_all(self.m_fd, hdr, static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof(hdr) - 1))));
+            }
         }
     }
 
@@ -352,9 +368,7 @@ public:
         std::unique_lock<std::mutex> fileLock(self.m_fileMutex, std::try_to_lock);
         if (!fileLock.owns_lock())
             return false;
-        if (self.m_file.is_open())
-            self.m_file.flush();
-        return true;
+        return self.m_fd >= 0;
     }
 
 private:
@@ -386,8 +400,10 @@ private:
         }
 
         std::vector<std::string> batch;
+        std::string chunk;
         for (;;) {
             size_t droppedLines = 0;
+            bool doFsync = false;
             {
                 std::unique_lock<std::mutex> queueLock(self.m_queueMutex);
                 for (;;) {
@@ -402,12 +418,17 @@ private:
                     }
                     // Paused: auto-expire on deadline so a stalled main thread never hides logs.
                     if (self.m_sdPauseDeadline != std::chrono::steady_clock::time_point{}) {
-                        if (std::chrono::steady_clock::now() >= self.m_sdPauseDeadline) {
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now >= self.m_sdPauseDeadline) {
                             self.m_sdWritesPaused.store(false, std::memory_order_release);
                             self.m_sdPauseDeadline = {};
-                            if (!self.m_pendingLines.empty())
-                                break;
-                            continue;
+                            self.m_stallFsyncActive = true;
+                            self.m_stallFsyncUntil = now + std::chrono::seconds(10);
+                            char ts[32];
+                            log_detail::format_line_timestamp(ts, sizeof(ts));
+                            self.m_pendingLines.emplace_front(
+                                std::string("[") + ts + "] [log] sd-pause auto-expired (1500ms); flushing breadcrumbs via fsync");
+                            break;
                         }
                         self.m_queueCv.wait_until(queueLock, self.m_sdPauseDeadline);
                     } else {
@@ -419,6 +440,15 @@ private:
                 if (self.m_sdWritesPaused.load(std::memory_order_acquire) && !self.m_stop)
                     continue;
 
+                if (self.m_stallFsyncActive) {
+                    if (std::chrono::steady_clock::now() < self.m_stallFsyncUntil) {
+                        doFsync = true;
+                    } else {
+                        self.m_stallFsyncActive = false;
+                        self.m_stallFsyncUntil = {};
+                    }
+                }
+
                 self.m_writerBusy = true;
                 droppedLines = self.m_droppedLines;
                 self.m_droppedLines = 0;
@@ -429,15 +459,26 @@ private:
                 }
             }
 
+            chunk.clear();
+            if (droppedLines) {
+                char dropBuf[96];
+                const int dn = std::snprintf(dropBuf, sizeof(dropBuf), "[log] dropped %zu pending lines while SD was busy\n", droppedLines);
+                if (dn > 0) chunk.append(dropBuf, static_cast<size_t>(dn));
+            }
+            for (const auto& line : batch) {
+                chunk.append(line);
+                chunk.push_back('\n');
+            }
+
             {
                 std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
-                if (self.m_file.is_open()) {
-                    if (droppedLines)
-                        self.m_file << "[log] dropped " << droppedLines
-                                    << " pending lines while SD was busy\n";
-                    for (const auto& line : batch)
-                        self.m_file << line << '\n';
-                    self.m_file.flush();
+                if (self.m_fd >= 0 && !chunk.empty()) {
+                    write_all(self.m_fd, chunk.data(), chunk.size());
+                    if (doFsync) {
+                        // Stall-only fsFileFlush on this log handle (never fsdevCommitDevice,
+                        // never on normal HOME transitions, always off the main thread).
+                        ::fsync(self.m_fd);
+                    }
                 }
             }
             batch.clear();
@@ -469,13 +510,18 @@ private:
     }
 
     static void close_current_file(FileLog& self) {
-        if (!self.m_file.is_open())
+        if (self.m_fd < 0)
             return;
 
         char timestamp[32];
         log_detail::format_line_timestamp(timestamp, sizeof(timestamp));
-        self.m_file << '[' << timestamp << "] === log end ===\n";
-        self.m_file.close();
+        char footer[96];
+        const int n = std::snprintf(footer, sizeof(footer), "[%s] === log end ===\n", timestamp);
+        if (n > 0) {
+            write_all(self.m_fd, footer, static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof(footer) - 1))));
+        }
+        ::close(self.m_fd);
+        self.m_fd = -1;
     }
 
     std::mutex m_queueMutex;
@@ -488,6 +534,8 @@ private:
     std::atomic<bool> m_logEnabled{true};
     std::atomic<bool> m_sdWritesPaused{false};
     std::chrono::steady_clock::time_point m_sdPauseDeadline{};
+    bool m_stallFsyncActive = false;
+    std::chrono::steady_clock::time_point m_stallFsyncUntil{};
     bool m_iniLoaded = false;
     bool m_stop = true;
     bool m_acceptLogs = false;
@@ -497,7 +545,7 @@ private:
     bool m_pendingAllowRotate = true;
     std::string m_pendingTag;
     size_t m_droppedLines = 0;
-    std::ofstream m_file;
+    int m_fd = -1;
 };
 
 }

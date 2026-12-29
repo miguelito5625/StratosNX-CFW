@@ -107,20 +107,23 @@ namespace ams::mitm::fs::sdmon {
     void RecordInternalSdOp(OpKind op, const char *path, u64 read_bytes = 0, u64 write_bytes = 0);
 
     /* Envuelve un IFileSystem para contabilizar handles activos, limitar concurrencia en cola FIFO,
-     * medir in_flight, ops/s y ultima ruta en RAM. */
+     * medir in_flight, ops/s y ultima ruta en RAM. Mantiene viva fwd_keepalive hasta cerrar el FS. */
     std::shared_ptr<ams::fs::fsa::IFileSystem> CreateMonitoredFileSystem(
         std::shared_ptr<ams::fs::fsa::IFileSystem> base,
         u64 program_id,
         bool usb_overlay,
         bool deep_monitored,
-        bool enforce_queue_limit = true);
+        bool enforce_queue_limit = true,
+        std::shared_ptr<::Service> fwd_keepalive = nullptr);
 
     /* Ventana de prioridad HOME: no bloqueante (0 ms), activa/desactiva en RAM la prioridad
      * para QLaunchMod (auto-expira tras 3 s por seguridad) y rastrea en RAM el marcador
      * /config/SwitchU/stratos_close_on_home.pid para 0 E/S SD en HOME. */
-    void BeginHomePriority();
+    void BeginHomePriority(u64 running_tid = 0);
     void EndHomePriority();
     bool IsHomePriorityActive();
+    void PollHomePriorityStallDiag();
+    void SetVirtualDomainCounters(const std::atomic<u32> *vgc_active, const std::atomic<u32> *sdq_active);
     bool IsStratosMarkerActiveForTid(u64 program_id);
     void ClearStratosMarker();
 

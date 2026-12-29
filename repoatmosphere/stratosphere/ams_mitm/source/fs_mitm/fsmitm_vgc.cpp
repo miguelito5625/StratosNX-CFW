@@ -2336,7 +2336,10 @@ namespace ams::mitm::fs::vgc {
                     g_vgc_burst_ticks.store(60u, std::memory_order_release); /* ~1.5 s de seguimiento rapido */
                 } else {
                     if (sdmon::IsHomePriorityActive()) {
-                        /* Evitar lecturas SD de /atmosphere/vgc_mounted.bin mientras QLaunchMod arranca en HOME. */
+                        /* Evitar lecturas SD de /atmosphere/vgc_mounted.bin mientras QLaunchMod arranca en HOME.
+                         * Si la ventana HOME queda atascada >= 1500 ms sin @SdMon:home_exit, volcar 1 sola vez
+                         * un diagnostico forense [ERR] con FsWriteOption_Flush a vgc_debug.log. */
+                        sdmon::PollHomePriorityStallDiag();
                         os::SleepThread(TimeSpan::FromMilliSeconds(50));
                         continue;
                     }

@@ -183,21 +183,60 @@ namespace ams::mitm::fs {
 
     namespace {
 
-        /* Pool dedicado de DomainObjectId altos (0x3800..0x3FFF < MaxDomainObjects=0x4000) para TODOS los objetos
-         * virtuales VGC (IFileSystem, IFile, IDirectory, IStorage, IStorageForBatchRead) en cualquier cliente.
-         * Evita colisiones con IDs bajos asignados por el servicio fs real y elimina llamadas ancla a fs real. */
+        /* Dos pools completamente aislados de DomainObjectId altos (0x3800..0x3FFF < MaxDomainObjects=0x4000):
+         *  - Pool VGC/NCA/USB: 0x3800..0x3BFF (1024 IDs, mutex independiente)
+         *  - Pool Cola SD:     0x3C00..0x3FFF (1024 IDs, mutex independiente)
+         * Ambos quedan >= 0x3800 para que EntryManager::FreeEntry nunca los cruce con IDs bajos de fs real ni Ns,
+         * mientras evitan contencion o comparticion de bitmap entre montajes XCI/VGC y handles SD de apps/homebrew. */
         constexpr u32 VgcVirtualDomainIdBase  = 0x3800;
-        constexpr u32 VgcVirtualDomainIdCount = 2048;
+        constexpr u32 VgcVirtualDomainIdCount = 1024;
+        constexpr u32 SdqVirtualDomainIdBase  = 0x3C00;
+        constexpr u32 SdqVirtualDomainIdCount = 1024;
         static_assert(VgcVirtualDomainIdCount % 64 == 0);
-        static_assert(VgcVirtualDomainIdBase + VgcVirtualDomainIdCount <= 0x4000);
-        constinit os::SdkMutex g_vgc_dom_id_lock;
-        constinit u64 g_vgc_dom_id_bitmap[VgcVirtualDomainIdCount / 64] = {};
-        constinit u32 g_vgc_dom_id_cursor = 0;
+        static_assert(SdqVirtualDomainIdCount % 64 == 0);
+        static_assert(VgcVirtualDomainIdBase + VgcVirtualDomainIdCount == SdqVirtualDomainIdBase);
+        static_assert(SdqVirtualDomainIdBase + SdqVirtualDomainIdCount <= 0x4000);
+
+        constinit os::SdkMutex     g_vgc_dom_id_lock;
+        constinit u64              g_vgc_dom_id_bitmap[VgcVirtualDomainIdCount / 64] = {};
+        constinit u32              g_vgc_dom_id_cursor = 0;
+        constinit std::atomic<u32> g_vgc_dom_id_active{0};
+
+        constinit os::SdkMutex     g_sdq_dom_id_lock;
+        constinit u64              g_sdq_dom_id_bitmap[SdqVirtualDomainIdCount / 64] = {};
+        constinit u32              g_sdq_dom_id_cursor = 0;
+        constinit std::atomic<u32> g_sdq_dom_id_active{0};
+        constinit std::atomic_bool g_dom_counters_registered{false};
 
         constinit std::atomic<u32> g_gcfs_ns_last_handle{0};
         constinit std::atomic<u32> g_gcfs_ns_open_seq{0};
 
-        u32 AllocateVgcVirtualDomainId() {
+        void EnsureVirtualDomainCountersRegistered() {
+            if (AMS_UNLIKELY(!g_dom_counters_registered.load(std::memory_order_acquire))) {
+                bool expected = false;
+                if (g_dom_counters_registered.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                    sdmon::SetVirtualDomainCounters(std::addressof(g_vgc_dom_id_active), std::addressof(g_sdq_dom_id_active));
+                }
+            }
+        }
+
+        u32 AllocateVirtualDomainId(bool use_sdq_pool) {
+            EnsureVirtualDomainCountersRegistered();
+            if (use_sdq_pool) {
+                std::scoped_lock lk(g_sdq_dom_id_lock);
+                for (u32 n = 0; n < SdqVirtualDomainIdCount; n++) {
+                    const u32 slot = (g_sdq_dom_id_cursor + n) % SdqVirtualDomainIdCount;
+                    const u32 word = slot / 64;
+                    const u64 mask = 1ULL << (slot % 64);
+                    if ((g_sdq_dom_id_bitmap[word] & mask) == 0) {
+                        g_sdq_dom_id_bitmap[word] |= mask;
+                        g_sdq_dom_id_cursor = (slot + 1) % SdqVirtualDomainIdCount;
+                        g_sdq_dom_id_active.fetch_add(1, std::memory_order_relaxed);
+                        return SdqVirtualDomainIdBase + slot;
+                    }
+                }
+                return 0;
+            }
             std::scoped_lock lk(g_vgc_dom_id_lock);
             for (u32 n = 0; n < VgcVirtualDomainIdCount; n++) {
                 const u32 slot = (g_vgc_dom_id_cursor + n) % VgcVirtualDomainIdCount;
@@ -206,19 +245,41 @@ namespace ams::mitm::fs {
                 if ((g_vgc_dom_id_bitmap[word] & mask) == 0) {
                     g_vgc_dom_id_bitmap[word] |= mask;
                     g_vgc_dom_id_cursor = (slot + 1) % VgcVirtualDomainIdCount;
+                    g_vgc_dom_id_active.fetch_add(1, std::memory_order_relaxed);
                     return VgcVirtualDomainIdBase + slot;
                 }
             }
             return 0;
         }
 
-        void FreeVgcVirtualDomainId(u32 id) {
-            if (id < VgcVirtualDomainIdBase || id >= VgcVirtualDomainIdBase + VgcVirtualDomainIdCount) {
+        void FreeVirtualDomainId(u32 id) {
+            if (id >= SdqVirtualDomainIdBase && id < SdqVirtualDomainIdBase + SdqVirtualDomainIdCount) {
+                const u32 slot = id - SdqVirtualDomainIdBase;
+                std::scoped_lock lk(g_sdq_dom_id_lock);
+                const u64 mask = 1ULL << (slot % 64);
+                if ((g_sdq_dom_id_bitmap[slot / 64] & mask) != 0) {
+                    g_sdq_dom_id_bitmap[slot / 64] &= ~mask;
+                    g_sdq_dom_id_active.fetch_sub(1, std::memory_order_relaxed);
+                }
                 return;
             }
-            const u32 slot = id - VgcVirtualDomainIdBase;
-            std::scoped_lock lk(g_vgc_dom_id_lock);
-            g_vgc_dom_id_bitmap[slot / 64] &= ~(1ULL << (slot % 64));
+            if (id >= VgcVirtualDomainIdBase && id < VgcVirtualDomainIdBase + VgcVirtualDomainIdCount) {
+                const u32 slot = id - VgcVirtualDomainIdBase;
+                std::scoped_lock lk(g_vgc_dom_id_lock);
+                const u64 mask = 1ULL << (slot % 64);
+                if ((g_vgc_dom_id_bitmap[slot / 64] & mask) != 0) {
+                    g_vgc_dom_id_bitmap[slot / 64] &= ~mask;
+                    g_vgc_dom_id_active.fetch_sub(1, std::memory_order_relaxed);
+                }
+            }
+        }
+
+        u32 AllocateVgcVirtualDomainId() {
+            return AllocateVirtualDomainId(false);
+        }
+
+        void FreeVgcVirtualDomainId(u32 id) {
+            FreeVirtualDomainId(id);
         }
 
         /* Wrapper de IFile / IDirectory / IFileSystem que asigna DomainObjectId altos (0x3800..0x3FFF) a cada
@@ -234,8 +295,8 @@ namespace ams::mitm::fs {
                 u32 m_read_logs;
                 char m_path[96];
             public:
-                VgcVirtualDomainFile(std::unique_ptr<ams::fs::fsa::IFile> base, u32 trace_mode, u64 cli_pid, const char *path, std::shared_ptr<::Service> fwd_keepalive = nullptr)
-                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_vid(AllocateVgcVirtualDomainId()), m_trace_mode(trace_mode), m_cli_pid(cli_pid), m_read_logs(0) {
+                VgcVirtualDomainFile(std::unique_ptr<ams::fs::fsa::IFile> base, u32 trace_mode, u64 cli_pid, const char *path, std::shared_ptr<::Service> fwd_keepalive = nullptr, bool use_sdq_pool = false)
+                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_vid(AllocateVirtualDomainId(use_sdq_pool)), m_trace_mode(trace_mode), m_cli_pid(cli_pid), m_read_logs(0) {
                     std::strncpy(m_path, path ? path : "", sizeof(m_path) - 1);
                     m_path[sizeof(m_path) - 1] = '\0';
                 }
@@ -305,8 +366,8 @@ namespace ams::mitm::fs {
                 u64 m_cli_pid;
                 char m_path[96];
             public:
-                VgcVirtualDomainDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> base, u32 trace_mode, u64 cli_pid, const char *path, std::shared_ptr<::Service> fwd_keepalive = nullptr)
-                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_vid(AllocateVgcVirtualDomainId()), m_trace_mode(trace_mode), m_cli_pid(cli_pid) {
+                VgcVirtualDomainDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> base, u32 trace_mode, u64 cli_pid, const char *path, std::shared_ptr<::Service> fwd_keepalive = nullptr, bool use_sdq_pool = false)
+                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_vid(AllocateVirtualDomainId(use_sdq_pool)), m_trace_mode(trace_mode), m_cli_pid(cli_pid) {
                     std::strncpy(m_path, path ? path : "", sizeof(m_path) - 1);
                     m_path[sizeof(m_path) - 1] = '\0';
                 }
@@ -349,9 +410,10 @@ namespace ams::mitm::fs {
                 std::shared_ptr<ams::fs::fsa::IFileSystem> m_base;
                 u32 m_trace_mode;
                 u64 m_cli_pid;
+                bool m_use_sdq_pool;
             public:
-                VgcVirtualDomainFileSystem(std::shared_ptr<ams::fs::fsa::IFileSystem> base, u32 trace_mode, u64 cli_pid, std::shared_ptr<::Service> fwd_keepalive = nullptr)
-                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_trace_mode(trace_mode), m_cli_pid(cli_pid) {}
+                VgcVirtualDomainFileSystem(std::shared_ptr<ams::fs::fsa::IFileSystem> base, u32 trace_mode, u64 cli_pid, std::shared_ptr<::Service> fwd_keepalive = nullptr, bool use_sdq_pool = false)
+                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_trace_mode(trace_mode), m_cli_pid(cli_pid), m_use_sdq_pool(use_sdq_pool) {}
             private:
                 virtual Result DoCreateFile(const ams::fs::Path &path, s64 size, int flags) override {
                     R_RETURN(m_base->CreateFile(path, size, flags));
@@ -392,7 +454,7 @@ namespace ams::mitm::fs {
                                     static_cast<unsigned>(mode), rc.GetValue());
                     }
                     if (R_SUCCEEDED(rc) && out_file != nullptr) {
-                        *out_file = std::make_unique<VgcVirtualDomainFile>(std::move(inner), m_trace_mode, m_cli_pid, path.GetString(), m_fwd_keepalive);
+                        *out_file = std::make_unique<VgcVirtualDomainFile>(std::move(inner), m_trace_mode, m_cli_pid, path.GetString(), m_fwd_keepalive, m_use_sdq_pool);
                     }
                     R_RETURN(rc);
                 }
@@ -405,7 +467,7 @@ namespace ams::mitm::fs {
                                     static_cast<unsigned>(mode), rc.GetValue());
                     }
                     if (R_SUCCEEDED(rc) && out_dir != nullptr) {
-                        *out_dir = std::make_unique<VgcVirtualDomainDirectory>(std::move(inner), m_trace_mode, m_cli_pid, path.GetString(), m_fwd_keepalive);
+                        *out_dir = std::make_unique<VgcVirtualDomainDirectory>(std::move(inner), m_trace_mode, m_cli_pid, path.GetString(), m_fwd_keepalive, m_use_sdq_pool);
                     }
                     R_RETURN(rc);
                 }
@@ -455,18 +517,20 @@ namespace ams::mitm::fs {
             u32 close_handle,
             u32 close_partition,
             u32 trace_mode = 0,
-            std::shared_ptr<::Service> fwd_keepalive = nullptr)
+            std::shared_ptr<::Service> fwd_keepalive = nullptr,
+            bool use_sdq_pool = false)
         {
             AMS_UNUSED(fwd, prefer_virtual_id);
             /* Envolver SIEMPRE con VgcVirtualDomainFileSystem para que IFile/IDirectory hijos reciban IDs altos
-             * (0x3800..0x3FFF) mediante m_is_mitm_interface=true y jamas colisionen con fs real ni disparen ReserveIds(). */
+             * (VGC: 0x3800..0x3BFF, Cola SD: 0x3C00..0x3FFF) mediante m_is_mitm_interface=true y jamas colisionen
+             * con fs real ni disparen ReserveIds(). */
             std::shared_ptr<fs::fsa::IFileSystem> dom_vfs =
-                std::make_shared<VgcVirtualDomainFileSystem>(std::move(vfs), trace_mode, close_cli_pid, std::move(fwd_keepalive));
-            const u32 vid = AllocateVgcVirtualDomainId();
+                std::make_shared<VgcVirtualDomainFileSystem>(std::move(vfs), trace_mode, close_cli_pid, std::move(fwd_keepalive), use_sdq_pool);
+            const u32 vid = AllocateVirtualDomainId(use_sdq_pool);
             if (vid != 0) {
                 const sf::cmif::DomainObjectId target_object_id{vid};
                 auto attached = AttachRemoteAnchor(std::move(dom_vfs), [vid, close_cli_pid, close_handle, close_partition]() {
-                    FreeVgcVirtualDomainId(vid);
+                    FreeVirtualDomainId(vid);
                     if (close_handle != 0) {
                         vgc::NotifyGameCardFileSystemClosed(close_cli_pid, close_handle, close_partition);
                     }
@@ -484,8 +548,8 @@ namespace ams::mitm::fs {
             out.SetValue(MakeSharedFileSystem(std::move(dom_vfs), false, true));
         }
 
-        void SetAnchoredVirtualFileSystem(sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> &out, Service *fwd, std::shared_ptr<fs::fsa::IFileSystem> vfs, bool prefer_virtual_id = false, std::shared_ptr<::Service> fwd_keepalive = nullptr) {
-            SetAnchoredVirtualFileSystemWithCloseHook(out, fwd, std::move(vfs), prefer_virtual_id, 0, 0, 0, 0, std::move(fwd_keepalive));
+        void SetAnchoredVirtualFileSystem(sf::Out<sf::SharedPointer<ams::fssrv::sf::IFileSystem>> &out, Service *fwd, std::shared_ptr<fs::fsa::IFileSystem> vfs, bool prefer_virtual_id = false, std::shared_ptr<::Service> fwd_keepalive = nullptr, bool use_sdq_pool = false) {
+            SetAnchoredVirtualFileSystemWithCloseHook(out, fwd, std::move(vfs), prefer_virtual_id, 0, 0, 0, 0, std::move(fwd_keepalive), use_sdq_pool);
         }
 
         void SetAnchoredVirtualStorage(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorage>> &out, Service *fwd, std::shared_ptr<fs::IStorage> vst, bool prefer_virtual_id = false) {
@@ -754,11 +818,12 @@ namespace ams::mitm::fs {
         }
         R_UNLESS(target_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
 
-        /* Monitorear y encolar (max 2 ops concurrentes en FIFO) todos los handles SD de apps/homebrew. */
-        target_fs = sdmon::CreateMonitoredFileSystem(std::move(target_fs), cli_pid, want_usb_overlay, want_deep_mon, want_sd_queue);
+        /* Monitorear y encolar (max 2 ops concurrentes en FIFO) todos los handles SD de apps/homebrew,
+         * usando el pool de IDs virtuales dedicado de Cola SD (0x3C00..0x3FFF, aislado de VGC/XCI). */
+        target_fs = sdmon::CreateMonitoredFileSystem(std::move(target_fs), cli_pid, want_usb_overlay, want_deep_mon, want_sd_queue, fwd_keepalive);
         R_UNLESS(target_fs != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
 
-        SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(target_fs), true, std::move(fwd_keepalive));
+        SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(target_fs), true, std::move(fwd_keepalive), true /* use_sdq_pool */);
         R_SUCCEED();
     }
 

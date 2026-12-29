@@ -16,6 +16,7 @@
 #include <stratosphere.hpp>
 #include <cstdarg>
 #include <cstdio>
+#include <memory>
 #include "fsa/fs_mount_utils.hpp"
 #include "impl/fs_file_system_proxy_service_object.hpp"
 #include "impl/fs_file_system_service_object_adapter.hpp"
@@ -175,8 +176,140 @@ namespace ams::fs {
         constinit std::atomic<bool> g_ncm_log_cfg_loaded{false};
         constinit std::atomic<u8>   g_ncm_log_level{1};        /* Default sin archivo: 1 = solo errores criticos */
         constinit std::atomic<bool> g_ncm_log_enabled{true};
-        constinit bool g_fresh_fsp_ready = false;
-        ::Service g_fresh_fsp_service{};
+        std::shared_ptr<::Service>  g_fresh_fsp_service;
+
+        class OwnedFreshFspFile final : public fsa::IFile, public impl::Newable {
+            NON_COPYABLE(OwnedFreshFspFile);
+            NON_MOVEABLE(OwnedFreshFspFile);
+            private:
+                /* Declarar m_session ANTES que m_base garantiza que m_base cierre el sub-objeto
+                 * CMIF remoto antes de que serviceClose cierre la sesion fsp-srv padre. */
+                std::shared_ptr<::Service> m_session;
+                std::unique_ptr<fsa::IFile> m_base;
+            public:
+                OwnedFreshFspFile(std::shared_ptr<::Service> session, std::unique_ptr<fsa::IFile> base)
+                    : m_session(std::move(session)), m_base(std::move(base)) {}
+                virtual ~OwnedFreshFspFile() override = default;
+            public:
+                virtual sf::cmif::DomainObjectId GetDomainObjectId() const override final {
+                    return m_base->GetDomainObjectId();
+                }
+            private:
+                virtual Result DoRead(size_t *out, s64 offset, void *buffer, size_t size, const fs::ReadOption &option) override final {
+                    R_RETURN(m_base->Read(out, offset, buffer, size, option));
+                }
+                virtual Result DoGetSize(s64 *out) override final {
+                    R_RETURN(m_base->GetSize(out));
+                }
+                virtual Result DoFlush() override final {
+                    R_RETURN(m_base->Flush());
+                }
+                virtual Result DoWrite(s64 offset, const void *buffer, size_t size, const fs::WriteOption &option) override final {
+                    R_RETURN(m_base->Write(offset, buffer, size, option));
+                }
+                virtual Result DoSetSize(s64 size) override final {
+                    R_RETURN(m_base->SetSize(size));
+                }
+                virtual Result DoOperateRange(void *dst, size_t dst_size, fs::OperationId op_id, s64 offset, s64 size, const void *src, size_t src_size) override final {
+                    R_RETURN(m_base->OperateRange(dst, dst_size, op_id, offset, size, src, src_size));
+                }
+        };
+
+        class OwnedFreshFspDirectory final : public fsa::IDirectory, public impl::Newable {
+            NON_COPYABLE(OwnedFreshFspDirectory);
+            NON_MOVEABLE(OwnedFreshFspDirectory);
+            private:
+                std::shared_ptr<::Service> m_session;
+                std::unique_ptr<fsa::IDirectory> m_base;
+            public:
+                OwnedFreshFspDirectory(std::shared_ptr<::Service> session, std::unique_ptr<fsa::IDirectory> base)
+                    : m_session(std::move(session)), m_base(std::move(base)) {}
+                virtual ~OwnedFreshFspDirectory() override = default;
+            public:
+                virtual sf::cmif::DomainObjectId GetDomainObjectId() const override final {
+                    return m_base->GetDomainObjectId();
+                }
+            private:
+                virtual Result DoRead(s64 *out_count, DirectoryEntry *out_entries, s64 max_entries) override final {
+                    R_RETURN(m_base->Read(out_count, out_entries, max_entries));
+                }
+                virtual Result DoGetEntryCount(s64 *out) override final {
+                    R_RETURN(m_base->GetEntryCount(out));
+                }
+        };
+
+        class OwnedFreshFspFileSystem final : public fsa::IFileSystem, public impl::Newable {
+            NON_COPYABLE(OwnedFreshFspFileSystem);
+            NON_MOVEABLE(OwnedFreshFspFileSystem);
+            private:
+                /* Orden critico de miembros: m_base se destruye PRIMERO (cierra FsFileSystem
+                 * en el dominio) y m_session se destruye DESPUES (cierra fsp-srv). */
+                std::shared_ptr<::Service> m_session;
+                std::unique_ptr<fsa::IFileSystem> m_base;
+            public:
+                OwnedFreshFspFileSystem(std::shared_ptr<::Service> session, std::unique_ptr<fsa::IFileSystem> base)
+                    : m_session(std::move(session)), m_base(std::move(base)) {}
+                virtual ~OwnedFreshFspFileSystem() override = default;
+            private:
+                virtual Result DoCreateFile(const fs::Path &path, s64 size, int flags) override final {
+                    R_RETURN(m_base->CreateFile(path, size, flags));
+                }
+                virtual Result DoDeleteFile(const fs::Path &path) override final {
+                    R_RETURN(m_base->DeleteFile(path));
+                }
+                virtual Result DoCreateDirectory(const fs::Path &path) override final {
+                    R_RETURN(m_base->CreateDirectory(path));
+                }
+                virtual Result DoDeleteDirectory(const fs::Path &path) override final {
+                    R_RETURN(m_base->DeleteDirectory(path));
+                }
+                virtual Result DoDeleteDirectoryRecursively(const fs::Path &path) override final {
+                    R_RETURN(m_base->DeleteDirectoryRecursively(path));
+                }
+                virtual Result DoRenameFile(const fs::Path &old_path, const fs::Path &new_path) override final {
+                    R_RETURN(m_base->RenameFile(old_path, new_path));
+                }
+                virtual Result DoRenameDirectory(const fs::Path &old_path, const fs::Path &new_path) override final {
+                    R_RETURN(m_base->RenameDirectory(old_path, new_path));
+                }
+                virtual Result DoGetEntryType(DirectoryEntryType *out, const fs::Path &path) override final {
+                    R_RETURN(m_base->GetEntryType(out, path));
+                }
+                virtual Result DoOpenFile(std::unique_ptr<fsa::IFile> *out_file, const fs::Path &path, OpenMode mode) override final {
+                    std::unique_ptr<fsa::IFile> inner;
+                    R_TRY(m_base->OpenFile(std::addressof(inner), path, mode));
+                    auto wrapped = std::make_unique<OwnedFreshFspFile>(m_session, std::move(inner));
+                    R_UNLESS(wrapped != nullptr, fs::ResultAllocationMemoryFailedNew());
+                    *out_file = std::move(wrapped);
+                    R_SUCCEED();
+                }
+                virtual Result DoOpenDirectory(std::unique_ptr<fsa::IDirectory> *out_dir, const fs::Path &path, OpenDirectoryMode mode) override final {
+                    std::unique_ptr<fsa::IDirectory> inner;
+                    R_TRY(m_base->OpenDirectory(std::addressof(inner), path, mode));
+                    auto wrapped = std::make_unique<OwnedFreshFspDirectory>(m_session, std::move(inner));
+                    R_UNLESS(wrapped != nullptr, fs::ResultAllocationMemoryFailedNew());
+                    *out_dir = std::move(wrapped);
+                    R_SUCCEED();
+                }
+                virtual Result DoCommit() override final {
+                    R_RETURN(m_base->Commit());
+                }
+                virtual Result DoGetFreeSpaceSize(s64 *out, const fs::Path &path) override final {
+                    R_RETURN(m_base->GetFreeSpaceSize(out, path));
+                }
+                virtual Result DoGetTotalSpaceSize(s64 *out, const fs::Path &path) override final {
+                    R_RETURN(m_base->GetTotalSpaceSize(out, path));
+                }
+                virtual Result DoCleanDirectoryRecursively(const fs::Path &path) override final {
+                    R_RETURN(m_base->CleanDirectoryRecursively(path));
+                }
+                virtual Result DoGetFileTimeStampRaw(FileTimeStampRaw *out, const fs::Path &path) override final {
+                    R_RETURN(m_base->GetFileTimeStampRaw(out, path));
+                }
+                virtual Result DoQueryEntry(char *dst, size_t dst_size, const char *src, size_t src_size, fsa::QueryId query, const fs::Path &path) override final {
+                    R_RETURN(m_base->QueryEntry(dst, dst_size, src, src_size, query, path));
+                }
+        };
 
         bool NcmStrEqCI(const char *a, const char *b) {
             if (!a || !b) return false;
@@ -366,36 +499,70 @@ namespace ams::fs {
             va_end(args);
         }
 
-        Result EnsureFreshFspService() {
-            if (g_fresh_fsp_ready) {
-                R_SUCCEED();
-            }
-            ::Service s{};
-            const Result sm_rc = ::smGetService(std::addressof(s), "fsp-srv");
+        Result CreateScopedFreshFspService(std::shared_ptr<::Service> *out, const char *tag) {
+            auto *raw = new (std::nothrow) ::Service{};
+            R_UNLESS(raw != nullptr, fs::ResultAllocationMemoryFailedNew());
+            std::shared_ptr<::Service> sess(raw, [](::Service *p) {
+                if (p != nullptr) {
+                    if (::serviceIsActive(p)) {
+                        ::serviceClose(p);
+                    }
+                    delete p;
+                }
+            });
+
+            const Result sm_rc = ::smGetService(sess.get(), "fsp-srv");
             if (R_FAILED(sm_rc)) {
-                NcmDiagLog("[ncm][DIAG] EnsureFreshFspService smGetService FAILED rc=0x%X", sm_rc.GetValue());
+                NcmDiagLog("[%s][DIAG] CreateScopedFreshFspService smGetService FAILED rc=0x%X", tag, sm_rc.GetValue());
                 R_RETURN(sm_rc);
             }
-            const Result dom_rc = ::serviceConvertToDomain(std::addressof(s));
+            const Result dom_rc = ::serviceConvertToDomain(sess.get());
             if (R_FAILED(dom_rc)) {
-                NcmDiagLog("[ncm][DIAG] EnsureFreshFspService ConvertToDomain FAILED rc=0x%X", dom_rc.GetValue());
-                ::serviceClose(std::addressof(s));
+                NcmDiagLog("[%s][DIAG] CreateScopedFreshFspService ConvertToDomain FAILED rc=0x%X", tag, dom_rc.GetValue());
                 R_RETURN(dom_rc);
             }
             const u64 pid_placeholder = 0;
-            const Result scp_rc = serviceDispatchIn(std::addressof(s), 1, pid_placeholder, .in_send_pid = true);
+            const Result scp_rc = serviceDispatchIn(sess.get(), 1, pid_placeholder, .in_send_pid = true);
             if (R_FAILED(scp_rc)) {
-                NcmDiagLog("[ncm][DIAG] EnsureFreshFspService SetCurrentProcess FAILED rc=0x%X", scp_rc.GetValue());
-                ::serviceClose(std::addressof(s));
+                NcmDiagLog("[%s][DIAG] CreateScopedFreshFspService SetCurrentProcess FAILED rc=0x%X", tag, scp_rc.GetValue());
                 R_RETURN(scp_rc);
             }
-            g_fresh_fsp_service = s;
-            g_fresh_fsp_ready   = true;
-            NcmDiagLog("[ncm][DIAG] EnsureFreshFspService OK (obj_id=%u)", s.object_id);
+            *out = std::move(sess);
+            R_SUCCEED();
+        }
+
+        Result EnsureFreshFspService() {
+            if (g_fresh_fsp_service != nullptr) {
+                R_SUCCEED();
+            }
+            std::shared_ptr<::Service> sess;
+            R_TRY(CreateScopedFreshFspService(std::addressof(sess), "ncm"));
+            const u32 oid = sess->object_id;
+            g_fresh_fsp_service = std::move(sess);
+            NcmDiagLog("[ncm][DIAG] EnsureFreshFspService OK (obj_id=%u)", oid);
             R_SUCCEED();
         }
         #endif
 
+    }
+
+    void CloseFreshFspService() {
+        #if defined(ATMOSPHERE_OS_HORIZON)
+        std::shared_ptr<::Service> old_sess;
+        u32 oid = 0;
+        {
+            std::scoped_lock lk(g_fresh_fsp_lock);
+            if (g_fresh_fsp_service != nullptr) {
+                oid = g_fresh_fsp_service->object_id;
+                old_sess = std::move(g_fresh_fsp_service);
+            }
+        }
+        if (old_sess != nullptr) {
+            const long remaining = old_sess.use_count() - 1;
+            old_sess.reset();
+            NcmDiagLog("[ncm][DIAG] CloseFreshFspService OK (obj_id=%u, remaining_refs=%ld)", oid, remaining);
+        }
+        #endif
     }
 
     Result GetGameCardHandleViaFreshFsp(GameCardHandle *out) {
@@ -404,7 +571,7 @@ namespace ams::fs {
         const Result ensure_rc = EnsureFreshFspService();
         if (R_SUCCEEDED(ensure_rc)) {
             ::FsDeviceOperator dev_op{};
-            Result rc = serviceDispatch(std::addressof(g_fresh_fsp_service), 400,
+            Result rc = serviceDispatch(g_fresh_fsp_service.get(), 400,
                 .out_num_objects = 1,
                 .out_objects     = std::addressof(dev_op.s),
             );
@@ -433,6 +600,7 @@ namespace ams::fs {
             R_TRY(impl::CheckMountNameAllowingReserved(name));
 
             ::FsFileSystem raw_fs{};
+            std::shared_ptr<::Service> sess_ref;
             {
                 std::scoped_lock lk(g_fresh_fsp_lock);
                 R_TRY(EnsureFreshFspService());
@@ -440,20 +608,26 @@ namespace ams::fs {
                     u32 handle;
                     u32 partition;
                 } in = { static_cast<u32>(handle), static_cast<u32>(partition) };
-                const Result open_rc = serviceDispatchIn(std::addressof(g_fresh_fsp_service), 31, in,
+                const Result open_rc = serviceDispatchIn(g_fresh_fsp_service.get(), 31, in,
                     .out_num_objects = 1,
                     .out_objects     = std::addressof(raw_fs.s),
                 );
                 NcmDiagLog("[ncm][DIAG] MountGameCardPartitionViaFreshFsp cmd31(h=0x%08X, p=%u) rc=0x%X",
                            static_cast<u32>(handle), static_cast<u32>(partition), open_rc.GetValue());
                 R_TRY(open_rc);
+                sess_ref = g_fresh_fsp_service;
             }
 
+            auto raw_guard = SCOPE_GUARD { ::fsFsClose(std::addressof(raw_fs)); };
             using ObjectFactory = fssrv::impl::FileSystemObjectFactory;
             auto sf_fs = ObjectFactory::CreateSharedEmplaced<fssrv::sf::IFileSystem, fssrv::impl::RemoteFileSystem>(raw_fs);
             R_UNLESS(sf_fs != nullptr, fs::ResultAllocationMemoryFailedInGameCardC());
+            raw_guard.Cancel();
 
-            auto fsa = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            auto adapter = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            R_UNLESS(adapter != nullptr, fs::ResultAllocationMemoryFailedInGameCardC());
+
+            auto fsa = std::make_unique<OwnedFreshFspFileSystem>(std::move(sess_ref), std::move(adapter));
             R_UNLESS(fsa != nullptr, fs::ResultAllocationMemoryFailedInGameCardC());
 
             auto generator = std::make_unique<GameCardCommonMountNameGenerator>(handle, partition);
@@ -489,7 +663,7 @@ namespace ams::fs {
             } out_raw{};
             static_assert(sizeof(out_raw) == 0x18);
 
-            const Result rc = serviceDispatchInOut(std::addressof(g_fresh_fsp_service), 610, in_attr, out_raw,
+            const Result rc = serviceDispatchInOut(g_fresh_fsp_service.get(), 610, in_attr, out_raw,
                 .buffer_attrs = { SfBufferAttr_In | SfBufferAttr_HipcPointer | SfBufferAttr_FixedSize },
                 .buffers      = { { path_buf, FS_MAX_PATH } },
             );
@@ -514,7 +688,7 @@ namespace ams::fs {
         if (R_SUCCEEDED(EnsureFreshFspService())) {
             const u8 in_attr = static_cast<u8>(attr);
             u64 pid = 0;
-            const Result rc = serviceDispatchInOut(std::addressof(g_fresh_fsp_service), 618, in_attr, pid,
+            const Result rc = serviceDispatchInOut(g_fresh_fsp_service.get(), 618, in_attr, pid,
                 .buffer_attrs = { SfBufferAttr_In | SfBufferAttr_HipcPointer | SfBufferAttr_FixedSize },
                 .buffers      = { { path_buf, FS_MAX_PATH } },
             );
@@ -548,6 +722,7 @@ namespace ams::fs {
             }
 
             ::FsFileSystem raw_fs{};
+            std::shared_ptr<::Service> sess_ref;
             {
                 std::scoped_lock lk(g_fresh_fsp_lock);
                 R_TRY(EnsureFreshFspService());
@@ -558,7 +733,7 @@ namespace ams::fs {
                     u64 program_id;
                 } in = { static_cast<u8>(attr), {0, 0, 0}, fs_type, ncm::InvalidProgramId.value };
 
-                const Result open_rc = serviceDispatchIn(std::addressof(g_fresh_fsp_service), 10, in,
+                const Result open_rc = serviceDispatchIn(g_fresh_fsp_service.get(), 10, in,
                     .buffer_attrs    = { SfBufferAttr_In | SfBufferAttr_HipcPointer | SfBufferAttr_FixedSize },
                     .buffers         = { { path_buf, FS_MAX_PATH } },
                     .out_num_objects = 1,
@@ -566,13 +741,19 @@ namespace ams::fs {
                 );
                 NcmDiagLog("[ncm][DIAG] MountContentViaFreshFsp cmd10('%s', type=%u) rc=0x%X", path, fs_type, open_rc.GetValue());
                 R_TRY(open_rc);
+                sess_ref = g_fresh_fsp_service;
             }
 
+            auto raw_guard = SCOPE_GUARD { ::fsFsClose(std::addressof(raw_fs)); };
             using ObjectFactory = fssrv::impl::FileSystemObjectFactory;
             auto sf_fs = ObjectFactory::CreateSharedEmplaced<fssrv::sf::IFileSystem, fssrv::impl::RemoteFileSystem>(raw_fs);
             R_UNLESS(sf_fs != nullptr, fs::ResultAllocationMemoryFailedInContentA());
+            raw_guard.Cancel();
 
-            auto fsa = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            auto adapter = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            R_UNLESS(adapter != nullptr, fs::ResultAllocationMemoryFailedInContentA());
+
+            auto fsa = std::make_unique<OwnedFreshFspFileSystem>(std::move(sess_ref), std::move(adapter));
             R_UNLESS(fsa != nullptr, fs::ResultAllocationMemoryFailedInContentA());
 
             R_RETURN(fsa::Register(name, std::move(fsa)));
@@ -618,10 +799,13 @@ namespace ams::fs {
             char path_buf[FS_MAX_PATH] = {};
             std::strncpy(path_buf, path, FS_MAX_PATH - 1);
 
+            /* Sesion temporal por montaje: se cierra automaticamente en cuanto ScopedCodeMount termina,
+             * sin retener ninguna sesion fsp-srv MITM permanente dentro de loader tras lanzar un XCI. */
+            std::shared_ptr<::Service> scoped_sess;
+            R_TRY(CreateScopedFreshFspService(std::addressof(scoped_sess), "ldr"));
+
             ::FsFileSystem raw_fs{};
             {
-                std::scoped_lock lk(g_fresh_fsp_lock);
-                R_TRY(EnsureFreshFspService());
                 const struct {
                     u8  attributes;
                     u8  pad[3];
@@ -629,22 +813,27 @@ namespace ams::fs {
                     u64 program_id;
                 } in = { static_cast<u8>(attr), {0, 0, 0}, 0u /* FileSystemProxyType_Code */, program_id };
 
-                const Result open_rc = serviceDispatchIn(std::addressof(g_fresh_fsp_service), 10, in,
+                const Result open_rc = serviceDispatchIn(scoped_sess.get(), 10, in,
                     .buffer_attrs    = { SfBufferAttr_In | SfBufferAttr_HipcPointer | SfBufferAttr_FixedSize },
                     .buffers         = { { path_buf, FS_MAX_PATH } },
                     .out_num_objects = 1,
                     .out_objects     = std::addressof(raw_fs.s),
                 );
-                NcmDiagLog("[ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('%s', pid=0x%016llX) rc=0x%X",
-                           path, static_cast<unsigned long long>(program_id), open_rc.GetValue());
+                NcmDiagLog("[ldr][VGC] OpenCodeFileSystemViaFreshFsp cmd10('%s', pid=0x%016llX, scoped_oid=%u) rc=0x%X",
+                           path, static_cast<unsigned long long>(program_id), scoped_sess->object_id, open_rc.GetValue());
                 R_TRY(open_rc);
             }
 
+            auto raw_guard = SCOPE_GUARD { ::fsFsClose(std::addressof(raw_fs)); };
             using ObjectFactory = fssrv::impl::FileSystemObjectFactory;
             auto sf_fs = ObjectFactory::CreateSharedEmplaced<fssrv::sf::IFileSystem, fssrv::impl::RemoteFileSystem>(raw_fs);
             R_UNLESS(sf_fs != nullptr, fs::ResultAllocationMemoryFailedInCodeA());
+            raw_guard.Cancel();
 
-            auto fsa = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            auto adapter = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            R_UNLESS(adapter != nullptr, fs::ResultAllocationMemoryFailedInCodeA());
+
+            auto fsa = std::make_unique<OwnedFreshFspFileSystem>(std::move(scoped_sess), std::move(adapter));
             R_UNLESS(fsa != nullptr, fs::ResultAllocationMemoryFailedInCodeA());
 
             *out = std::move(fsa);
@@ -679,30 +868,36 @@ namespace ams::fs {
                 R_UNLESS(vgc_active, fs::ResultTargetNotFound());
             }
 
+            std::shared_ptr<::Service> scoped_sess;
+            R_TRY(CreateScopedFreshFspService(std::addressof(scoped_sess), "ldr"));
+
             ::FsFileSystem raw_fs{};
             {
-                std::scoped_lock lk(g_fresh_fsp_lock);
-                R_TRY(EnsureFreshFspService());
                 const struct {
                     u32 fs_type;
                     u32 pad;
                     u64 program_id;
                 } in = { 0u /* FileSystemProxyType_Code */, 0u, program_id };
 
-                const Result open_rc = serviceDispatchIn(std::addressof(g_fresh_fsp_service), 7, in,
+                const Result open_rc = serviceDispatchIn(scoped_sess.get(), 7, in,
                     .out_num_objects = 1,
                     .out_objects     = std::addressof(raw_fs.s),
                 );
-                NcmDiagLog("[ldr][VGC] OpenCodeFileSystemWithPatchViaFreshFsp cmd7(pid=0x%016llX, type=0) rc=0x%X",
-                           static_cast<unsigned long long>(program_id), open_rc.GetValue());
+                NcmDiagLog("[ldr][VGC] OpenCodeFileSystemWithPatchViaFreshFsp cmd7(pid=0x%016llX, type=0, scoped_oid=%u) rc=0x%X",
+                           static_cast<unsigned long long>(program_id), scoped_sess->object_id, open_rc.GetValue());
                 R_TRY(open_rc);
             }
 
+            auto raw_guard = SCOPE_GUARD { ::fsFsClose(std::addressof(raw_fs)); };
             using ObjectFactory = fssrv::impl::FileSystemObjectFactory;
             auto sf_fs = ObjectFactory::CreateSharedEmplaced<fssrv::sf::IFileSystem, fssrv::impl::RemoteFileSystem>(raw_fs);
             R_UNLESS(sf_fs != nullptr, fs::ResultAllocationMemoryFailedInCodeA());
+            raw_guard.Cancel();
 
-            auto fsa = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            auto adapter = std::make_unique<impl::FileSystemServiceObjectAdapter>(std::move(sf_fs));
+            R_UNLESS(adapter != nullptr, fs::ResultAllocationMemoryFailedInCodeA());
+
+            auto fsa = std::make_unique<OwnedFreshFspFileSystem>(std::move(scoped_sess), std::move(adapter));
             R_UNLESS(fsa != nullptr, fs::ResultAllocationMemoryFailedInCodeA());
 
             *out = std::move(fsa);

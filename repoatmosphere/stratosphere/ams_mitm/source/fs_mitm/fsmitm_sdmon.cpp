@@ -18,6 +18,7 @@
  */
 #include "fsmitm_sdmon.hpp"
 #include "fsmitm_usb.hpp"
+#include "fsmitm_vgc.hpp"
 #include "../amsmitm_fs_utils.hpp"
 #include <algorithm>
 #include <atomic>
@@ -73,8 +74,9 @@ namespace ams::mitm::fs::sdmon {
          *    siempre disponibles para Horizon OS, daemon y QLaunchMod. */
         constexpr u32 MaxInteractiveBurst   = 4u;
         constexpr u64 HomePriorityMaxNs     = 3'000'000'000ULL;
+        constexpr u64 HomeStallDiagNs       = 1'500'000'000ULL;
         constexpr u64 MaxNormalWaitNs       = 2'000'000'000ULL;
-        constexpr u64 HomeOverflowHoldMaxNs = 400'000'000ULL;
+        constexpr u64 HomeOverflowHoldMaxNs = 150'000'000ULL;
         constexpr u64 OverflowStepNs        = 50'000'000ULL;
         constexpr u64 NormalOverflowYieldNs = 15'000'000ULL;
 
@@ -97,8 +99,13 @@ namespace ams::mitm::fs::sdmon {
 
         constinit bool                      g_home_priority_flag{false};
         constinit u64                       g_home_priority_deadline{0};
+        constinit u64                       g_home_enter_tick{0};
+        constinit u64                       g_home_enter_tid{0};
+        constinit bool                      g_home_stall_logged{false};
         constinit std::atomic<bool>         g_home_priority_atomic{false};
         constinit std::atomic<u64>          g_stratos_marker_tid{0};
+        constinit std::atomic<const std::atomic<u32> *> g_vgc_dom_active_ptr{nullptr};
+        constinit std::atomic<const std::atomic<u32> *> g_sdq_dom_active_ptr{nullptr};
 
         constinit std::atomic<u32>          g_sd_queue_waiting{0};
         constinit std::atomic<u32>          g_sd_queue_peak_active{0};
@@ -497,14 +504,15 @@ namespace ams::mitm::fs::sdmon {
 
         class MonitoredFile final : public ams::fs::fsa::IFile {
             private:
+                std::shared_ptr<::Service> m_fwd_keepalive;
                 std::unique_ptr<ams::fs::fsa::IFile> m_base;
                 Slot *m_slot;
                 u64   m_program_id;
                 bool  m_enforce_queue;
                 char  m_path[48];
             public:
-                MonitoredFile(std::unique_ptr<ams::fs::fsa::IFile> base, Slot *slot, u64 program_id, bool enforce_queue, const char *path)
-                    : m_base(std::move(base)), m_slot(slot), m_program_id(program_id), m_enforce_queue(enforce_queue) {
+                MonitoredFile(std::unique_ptr<ams::fs::fsa::IFile> base, Slot *slot, u64 program_id, bool enforce_queue, const char *path, std::shared_ptr<::Service> fwd_keepalive = nullptr)
+                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_slot(slot), m_program_id(program_id), m_enforce_queue(enforce_queue) {
                     m_path[0] = '\0';
                     if (path && path[0]) {
                         const size_t len = std::strlen(path);
@@ -559,14 +567,15 @@ namespace ams::mitm::fs::sdmon {
 
         class MonitoredDirectory final : public ams::fs::fsa::IDirectory {
             private:
+                std::shared_ptr<::Service> m_fwd_keepalive;
                 std::unique_ptr<ams::fs::fsa::IDirectory> m_base;
                 Slot *m_slot;
                 u64   m_program_id;
                 bool  m_enforce_queue;
                 char  m_path[48];
             public:
-                MonitoredDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> base, Slot *slot, u64 program_id, bool enforce_queue, const char *path)
-                    : m_base(std::move(base)), m_slot(slot), m_program_id(program_id), m_enforce_queue(enforce_queue) {
+                MonitoredDirectory(std::unique_ptr<ams::fs::fsa::IDirectory> base, Slot *slot, u64 program_id, bool enforce_queue, const char *path, std::shared_ptr<::Service> fwd_keepalive = nullptr)
+                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_slot(slot), m_program_id(program_id), m_enforce_queue(enforce_queue) {
                     m_path[0] = '\0';
                     if (path && path[0]) {
                         const size_t len = std::strlen(path);
@@ -599,13 +608,14 @@ namespace ams::mitm::fs::sdmon {
 
         class MonitoredFileSystem final : public ams::fs::fsa::IFileSystem {
             private:
+                std::shared_ptr<::Service> m_fwd_keepalive;
                 std::shared_ptr<ams::fs::fsa::IFileSystem> m_base;
                 Slot *m_slot;
                 u64   m_program_id;
                 bool  m_enforce_queue;
             public:
-                MonitoredFileSystem(std::shared_ptr<ams::fs::fsa::IFileSystem> base, u64 program_id, bool usb_overlay, bool deep_monitored, bool enforce_queue)
-                    : m_base(std::move(base)), m_slot(FindOrAllocSlot(program_id)), m_program_id(program_id), m_enforce_queue(enforce_queue) {
+                MonitoredFileSystem(std::shared_ptr<ams::fs::fsa::IFileSystem> base, u64 program_id, bool usb_overlay, bool deep_monitored, bool enforce_queue, std::shared_ptr<::Service> fwd_keepalive = nullptr)
+                    : m_fwd_keepalive(std::move(fwd_keepalive)), m_base(std::move(base)), m_slot(FindOrAllocSlot(program_id)), m_program_id(program_id), m_enforce_queue(enforce_queue) {
                     RecordSdHandleOpen(program_id, usb_overlay, deep_monitored);
                     if (m_slot && enforce_queue) {
                         u8 fl = m_slot->flags.load(std::memory_order_relaxed);
@@ -614,6 +624,7 @@ namespace ams::mitm::fs::sdmon {
                 }
                 virtual ~MonitoredFileSystem() override {
                     m_base.reset();
+                    m_fwd_keepalive.reset();
                     RecordSdHandleClose(m_program_id);
                 }
             protected:
@@ -679,7 +690,7 @@ namespace ams::mitm::fs::sdmon {
                             g_stratos_marker_tid.store(m_program_id, std::memory_order_release);
                         }
                         if (out_file != nullptr) {
-                            *out_file = std::make_unique<MonitoredFile>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString());
+                            *out_file = std::make_unique<MonitoredFile>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString(), m_fwd_keepalive);
                         }
                     }
                     R_RETURN(rc);
@@ -690,7 +701,7 @@ namespace ams::mitm::fs::sdmon {
                     std::unique_ptr<ams::fs::fsa::IDirectory> inner;
                     const Result rc = m_base->OpenDirectory(std::addressof(inner), path, mode);
                     if (R_SUCCEEDED(rc) && out_dir != nullptr) {
-                        *out_dir = std::make_unique<MonitoredDirectory>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString());
+                        *out_dir = std::make_unique<MonitoredDirectory>(std::move(inner), m_slot, m_program_id, m_enforce_queue, path.GetString(), m_fwd_keepalive);
                     }
                     R_RETURN(rc);
                 }
@@ -1026,12 +1037,13 @@ namespace ams::mitm::fs::sdmon {
         u64 program_id,
         bool usb_overlay,
         bool deep_monitored,
-        bool enforce_queue_limit)
+        bool enforce_queue_limit,
+        std::shared_ptr<::Service> fwd_keepalive)
     {
-        return std::make_shared<MonitoredFileSystem>(std::move(base), program_id, usb_overlay, deep_monitored, enforce_queue_limit);
+        return std::make_shared<MonitoredFileSystem>(std::move(base), program_id, usb_overlay, deep_monitored, enforce_queue_limit, std::move(fwd_keepalive));
     }
 
-    void BeginHomePriority() {
+    void BeginHomePriority(u64 running_tid) {
         /* 100% no bloqueante (0 ms): activa inmediatamente la ventana de prioridad HOME en RAM
          * sin retener al hilo principal del daemon esperando drenaje de apps de usuario. Las 1-2
          * ops ya dentro de fsp-srv terminan solas en milisegundos mientras ninguna nueva op de
@@ -1040,6 +1052,9 @@ namespace ams::mitm::fs::sdmon {
         const u64 now = NowTicks();
         g_home_priority_flag = true;
         g_home_priority_deadline = now + NsToTicks(HomePriorityMaxNs);
+        g_home_enter_tick = now;
+        g_home_enter_tid = running_tid;
+        g_home_stall_logged = false;
         g_home_priority_atomic.store(true, std::memory_order_release);
         g_sd_queue_home_enters.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1048,6 +1063,9 @@ namespace ams::mitm::fs::sdmon {
         std::scoped_lock lk(g_sd_queue_lock);
         g_home_priority_flag = false;
         g_home_priority_deadline = 0;
+        g_home_enter_tick = 0;
+        g_home_enter_tid = 0;
+        g_home_stall_logged = false;
         g_home_priority_atomic.store(false, std::memory_order_release);
         g_sd_queue_cv.Broadcast();
     }
@@ -1058,6 +1076,60 @@ namespace ams::mitm::fs::sdmon {
         }
         std::scoped_lock lk(g_sd_queue_lock);
         return RefreshHomePriorityLocked(NowTicks());
+    }
+
+    void SetVirtualDomainCounters(const std::atomic<u32> *vgc_active, const std::atomic<u32> *sdq_active) {
+        g_vgc_dom_active_ptr.store(vgc_active, std::memory_order_release);
+        g_sdq_dom_active_ptr.store(sdq_active, std::memory_order_release);
+    }
+
+    void PollHomePriorityStallDiag() {
+        if (!g_home_priority_atomic.load(std::memory_order_acquire)) {
+            return;
+        }
+        u64 elapsed_ms = 0;
+        u64 tid = 0;
+        u32 q_act = 0;
+        u32 q_wr = 0;
+        u32 q_wait = 0;
+        {
+            std::scoped_lock lk(g_sd_queue_lock);
+            const u64 now = NowTicks();
+            if (!g_home_priority_flag || g_home_stall_logged || g_home_enter_tick == 0) {
+                return;
+            }
+            const u64 elapsed_ns = (now > g_home_enter_tick) ? TicksToNs(now - g_home_enter_tick) : 0;
+            if (elapsed_ns < HomeStallDiagNs) {
+                return;
+            }
+            g_home_stall_logged = true;
+            elapsed_ms = elapsed_ns / 1'000'000ULL;
+            tid = g_home_enter_tid;
+            q_act = g_sd_queue_active;
+            q_wr = g_sd_queue_active_writes;
+            q_wait = g_wait_count[0] + g_wait_count[1];
+        }
+
+        SnapshotWire snap{};
+        BuildSnapshot(snap);
+        const auto *vgc_ptr = g_vgc_dom_active_ptr.load(std::memory_order_acquire);
+        const auto *sdq_ptr = g_sdq_dom_active_ptr.load(std::memory_order_acquire);
+        const u32 vgc_ids = vgc_ptr ? vgc_ptr->load(std::memory_order_relaxed) : 0u;
+        const u32 sdq_ids = sdq_ptr ? sdq_ptr->load(std::memory_order_relaxed) : 0u;
+
+        vgc::VgcLog("[mitm][SDMON][ERR] HOME stall %llums tid=0x%016llX fsp=%u sdh=%u infl=%u q_act=%u q_wr=%u q_w=%u vgc_id=%u sdq_id=%u",
+                    static_cast<unsigned long long>(elapsed_ms),
+                    static_cast<unsigned long long>(tid),
+                    snap.total_fsp_sessions, snap.total_sd_handles, snap.total_in_flight,
+                    q_act, q_wr, q_wait, vgc_ids, sdq_ids);
+        for (u32 i = 0; i < snap.entry_count && i < 4u; i++) {
+            const auto &e = snap.entries[i];
+            vgc::VgcLog("[mitm][SDMON][ERR]   #%u pid=0x%016llX S=%u H=%u IF=%u O/s=%u op=%s %s",
+                        i,
+                        static_cast<unsigned long long>(e.program_id),
+                        e.active_fsp_sessions, e.active_sd_handles, e.in_flight_ops, e.ops_per_sec,
+                        OpNameShort(e.last_op), e.last_path[0] ? e.last_path : "-");
+        }
     }
 
     bool IsStratosMarkerActiveForTid(u64 program_id) {
@@ -1072,7 +1144,7 @@ namespace ams::mitm::fs::sdmon {
     bool TryHandleControlPath(const char *path, u64 program_id, Result *out_rc) {
         if (!path || !out_rc) return false;
         if (std::strcmp(path, "@SdMon:home_enter") == 0) {
-            BeginHomePriority();
+            BeginHomePriority(program_id);
             if (IsStratosMarkerActiveForTid(program_id)) {
                 *out_rc = ams::fs::ResultPathAlreadyExists();
             } else {

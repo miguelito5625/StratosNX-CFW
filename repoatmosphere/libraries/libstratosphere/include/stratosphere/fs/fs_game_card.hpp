@@ -91,6 +91,7 @@ namespace ams::fs {
     Result MountGameCardPartitionViaFreshFsp(const char *name, GameCardHandle handle, GameCardPartition partition);
     Result GetRightsIdViaFreshFsp(RightsId *out, u8 *out_key_generation, const char *path, ContentAttributes attr);
     Result GetProgramIdViaFreshFsp(u64 *out_program_id, const char *path, ContentAttributes attr);
+    void   CloseFreshFspService();
 
     Result GetGameCardCid(void *dst, size_t size);
     Result GetGameCardDeviceId(void *dst, size_t size);
