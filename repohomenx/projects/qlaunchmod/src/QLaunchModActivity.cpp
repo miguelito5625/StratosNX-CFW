@@ -854,9 +854,9 @@ void QLaunchModActivity::maintainFontCaches(bool force) {
 }
 
 void QLaunchModActivity::loadNextendoDiskCache() {
-    std::map<std::uint64_t, int> cached;
+    cards::OnlineCountsSnapshot cached;
     std::uint64_t savedEpoch = 0;
-    if (!cards::loadNextendoCache(cached, savedEpoch)) return;
+    if (!cards::loadOnlineCache(cached, savedEpoch) || cached.empty()) return;
     std::uint64_t nowEpoch = 0;
 #ifdef __SWITCH__
     u64 ts = 0;
@@ -870,7 +870,7 @@ void QLaunchModActivity::loadNextendoDiskCache() {
     const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
         ? (nowEpoch - savedEpoch) : 0ULL;
     if (age <= 900ULL) {
-        m_nextendoPlayers = std::move(cached);
+        m_nextendoPlayers = std::move(cached.titles);
         m_nextendoHasData = true;
         m_nextendoNextPollAt = (age < 120ULL)
             ? std::max(8.f, 150.f - static_cast<float>(age))
@@ -891,7 +891,7 @@ void QLaunchModActivity::startNextendoPoll() {
         pinWorkerCore();
         NextendoBatchResult res;
         if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
-            res.ok = cards::nextendoOnline(res.counts, &m_nextendoStop);
+            res.ok = cards::fetchOnlinePlayers(res.snap, &m_nextendoStop);
         }
         cards::threadDone();
         return res;
@@ -903,9 +903,9 @@ void QLaunchModActivity::updateNextendoPolling() {
         m_nextendoJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         NextendoBatchResult res = m_nextendoJob.get();
         if (res.ok) {
-            m_nextendoPlayers = std::move(res.counts);
+            cards::saveOnlineCache(res.snap);
+            m_nextendoPlayers = std::move(res.snap.titles);
             m_nextendoHasData = true;
-            cards::saveNextendoCache(m_nextendoPlayers);
             m_nextendoNextPollAt = m_time + 150.f;
             app().requestRedraw();
         } else {
@@ -2012,7 +2012,7 @@ void QLaunchModActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
         openQuickMenu(row, false);
     }, false, true, m_cartridgeSoundsEnabled});
 
-    m_modalItems.push_back({"Jugadores Nextendo", [this]() {
+    m_modalItems.push_back({"Jugadores online (OpenPak/Pando)", [this]() {
         const int row = m_modalSel;
         m_nextendoEnabled = !m_nextendoEnabled;
         if (m_nextendoEnabled && m_sysStatus.wifiConnected) m_nextendoNextPollAt = m_time + 0.3f;
@@ -3577,6 +3577,7 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     bg.mountedCartName = mountedCart ? mountedCart->name : std::string();
     bg.insertedBubbleAlpha = (m_overlayAnim <= 0.05f && !launchFrame.active) ? bubbleAlpha : 0.f;
     bg.hiddenTileIndex = launchFrame.active ? m_launchAnim.hiddenTileIndex : -1;
+    bg.onlinePlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
     m_backdrop.draw(r, m_homeTiles, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, bg);
 
     // 2. Animated Minimalist Arched Cartridge Overlay (strictly available cartridges)

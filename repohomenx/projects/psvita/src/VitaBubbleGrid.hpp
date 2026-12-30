@@ -57,8 +57,8 @@ public:
         // Optional USB enter progress (0..1 per lowercase xciPath) and exiting USB bubbles
         const std::unordered_map<std::string, float>* usbEnterProgress = nullptr;
         const std::vector<UsbExitBubble>* usbExiting = nullptr;
-        // Optional Nextendo active player counts indexed by 64-bit Title ID
-        const std::map<std::uint64_t, int>* nextendoPlayers = nullptr;
+        // Optional OpenPak + Pando active player counts indexed by 64-bit Title ID
+        const cards::OnlineCountsMap* nextendoPlayers = nullptr;
     };
 
     static int totalPages(int itemCount);

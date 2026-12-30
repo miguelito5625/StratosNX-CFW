@@ -62,6 +62,7 @@
 #include "navigation/MenuNavigator.hpp"
 #include "services/ClockService.hpp"
 #include "services/AutoThemeService.hpp"
+#include "Library.hpp"
 #ifdef SWITCHU_DEBUG_UI
 #include "debug/DebugImGuiOverlay.hpp"
 #endif
@@ -845,6 +846,9 @@ private:
     bool m_leaveMotionFrozen = false;
     bool m_idleMotionFrozen = false; // deep idle (onIdleDeep); either one stops the motion
     void applyMotionPaused();
+    void updateOnlinePlayers(float dt);
+    void applyOnlineCountsToGrid();
+    void drawFocusedOnlinePill(nxui::Renderer& ren);
     std::string m_shownClock, m_shownDate; // the clock as last drawn (a new minute: drawn again)
     bool m_leaveMotionFreezePending = false;
     static constexpr float kLeaveSplashHoldDur = 0.06f;
@@ -885,4 +889,18 @@ private:
     std::string m_hintSignature;
     static constexpr float kReturnFadeInDur = 0.22f;
     static constexpr float kTutorialStartupFadeDur = 0.34f;
+
+    // OpenPak + Pando Network live online player counts (async, non-blocking, shared disk cache)
+    struct OnlinePollResult {
+        bool ok = false;
+        cards::OnlineCountsSnapshot snap;
+    };
+    cards::OnlineCountsMap m_onlinePlayers;
+    std::future<OnlinePollResult> m_onlineJob;
+    std::atomic<bool> m_onlineStop{false};
+    bool m_onlineCacheLoaded = false;
+    bool m_onlineHasData = false;
+    bool m_onlineNifmReady = false;
+    float m_onlineTime = 0.f;
+    float m_onlineNextPollAt = 6.0f;
 };

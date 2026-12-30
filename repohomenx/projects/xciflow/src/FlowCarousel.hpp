@@ -46,7 +46,7 @@ public:
         const SlotParticlePool* particles = nullptr;
         const std::vector<float>* enterProgress = nullptr;      // Optional per-item 0..1 enter progress
         const std::vector<ExitingItem>* exitingItems = nullptr; // Optional disconnecting USB ghost cartridges
-        const std::map<std::uint64_t, int>* nextendoPlayers = nullptr; // Optional Nextendo counts by Title ID
+        const cards::OnlineCountsMap* nextendoPlayers = nullptr; // Optional OpenPak + Pando counts by Title ID
     };
 
     // Single source of truth for resolution-proportional CoverFlow slot layout

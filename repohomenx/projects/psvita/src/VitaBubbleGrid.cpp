@@ -515,12 +515,13 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                                    badgeFont, nxui::Color(0.10f, 0.06f, 0.02f, ba), sc);
                     }
 
-                    // Discrete Nextendo online players pill (top-left rim of bubble, only when > 0 active)
+                    // Discrete OpenPak + Pando online players pill (top-left rim of bubble, only when > 0 active)
                     if (params.nextendoPlayers && !params.nextendoPlayers->empty()) {
                         const std::uint64_t nxTid = cards::nextendoTitleId(g);
-                        int onlineCount = 0;
-                        if (nxTid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, nxTid, onlineCount)
-                            && onlineCount > 0) {
+                        cards::OnlineTitleCounts oc{};
+                        if (nxTid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc)
+                            && oc.total() > 0) {
+                            const int onlineCount = oc.total();
                             const std::string countTxt = (onlineCount > 999) ? "999+" : std::to_string(onlineCount);
                             const float sc = 0.60f;
                             const nxui::Vec2 csz = badgeFont->measure(countTxt);

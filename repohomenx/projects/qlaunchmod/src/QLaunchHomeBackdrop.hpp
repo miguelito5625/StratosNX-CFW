@@ -57,6 +57,7 @@ public:
         std::string mountedCartName;
         float insertedBubbleAlpha = 0.f;
         int hiddenTileIndex = -1;
+        const cards::OnlineCountsMap* onlinePlayers = nullptr;
     };
 
     struct LoadedActionIcon {
@@ -91,7 +92,7 @@ private:
                     const DrawParams& p) const;
     void drawGameRow(nxui::Renderer& r, const std::vector<HomeTileEntry>& tiles,
                      xciflow::CartridgeArtCache& artCache, nxui::Font* titleFont,
-                     nxui::Font* subFont, const DrawParams& p) const;
+                     nxui::Font* subFont, nxui::Font* badgeFont, const DrawParams& p) const;
     void drawActionBar(nxui::Renderer& r, nxui::Font* subFont, nxui::Font* badgeFont,
                        const DrawParams& p) const;
     void drawBottomBar(nxui::Renderer& r, nxui::Font* subFont, nxui::Font* badgeFont,

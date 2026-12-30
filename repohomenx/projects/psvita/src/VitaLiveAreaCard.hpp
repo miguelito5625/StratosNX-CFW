@@ -52,6 +52,7 @@ public:
         bool hasData = false;
         bool supported = false;
         int players = -1;
+        cards::OnlineTitleCounts counts{};
         float updatedAgoSec = -1.f;
     };
 

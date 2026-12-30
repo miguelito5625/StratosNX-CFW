@@ -504,6 +504,7 @@ void WiiUMenuApp::saveCustomNames() const {
 
 void WiiUMenuApp::leaveThen(std::function<void()> fn) {
     m_discord.beginShutdown(); // closes during the fade (reopening the panel restarts it)
+    m_onlineStop.store(true, std::memory_order_relaxed);
     scheduleLeaveCapture([this, fn = std::move(fn)]() mutable {
         fadeOutThen([this, fn = std::move(fn)]() {
             waitLeaveFrameWrite();
@@ -1215,6 +1216,15 @@ void WiiUMenuApp::onDestroy() {
     if (m_steamGridDbBrowseFuture.valid()) m_steamGridDbBrowseFuture.wait();
     if (m_steamGridDbApplyFuture.valid()) m_steamGridDbApplyFuture.wait();
     if (m_steamGridDbPicker) m_steamGridDbPicker->wait();
+    // Stop OpenPak + Pando online player poll before tearing down HTTP sockets
+    m_onlineStop.store(true, std::memory_order_relaxed);
+    if (m_onlineJob.valid()) {
+        try { m_onlineJob.get(); } catch (...) {}
+    }
+    if (m_onlineNifmReady) {
+        nifmExit();
+        m_onlineNifmReady = false;
+    }
     // Discord's threads use the sockets: stop them before the sockets go away
     // (closing the menu for a game crashed in the Discord connection).
     m_discord.shutdown();
@@ -4686,6 +4696,12 @@ std::shared_ptr<GlossyIcon> WiiUMenuApp::makeIcon(const AppEntry& entry) {
     icon->setFont(&m_fontNormal);
     icon->setTitle(entry.title);
     icon->setTitleId(entry.titleId);
+    if (!m_onlinePlayers.empty() && entry.titleId != 0 && (entry.titleId >> 56) < 0xFDULL) {
+        cards::OnlineTitleCounts oc{};
+        if (cards::findOnlineCounts(m_onlinePlayers, entry.titleId, oc)) {
+            icon->setOnlinePlayers(oc.total());
+        }
+    }
     icon->setAccessibilityLabel(entry.title);
     auto& i18n = nxui::I18n::instance();
     icon->setAccessibilityRole(entry.isGameCard()
@@ -6035,6 +6051,7 @@ void WiiUMenuApp::onUpdateAwake(float dt) {
     noteWork(WorkPictures, picturesStart);
     syncFolderHeader();
     updateHomeExtras();
+    updateOnlinePlayers(dt);
 
 #ifdef NXUI_BACKEND_DEKO3D
     // Text is cached as GPU textures. Keep a reserved image-memory margin for
@@ -7906,6 +7923,7 @@ void WiiUMenuApp::onRender(nxui::Renderer& ren) {
     }
 
     renderPageArrows(ren);
+    drawFocusedOnlinePill(ren);
     if (m_config.actionHintStyle == "panel")
         renderActionHintPanel(ren);
     else
@@ -7919,4 +7937,139 @@ void WiiUMenuApp::onRender(nxui::Renderer& ren) {
         m_debugOverlay->render(ren, app().input(), m_showDebugOverlay);
     }
 #endif
+}
+
+void WiiUMenuApp::applyOnlineCountsToGrid() {
+    if (!m_grid) return;
+    for (const auto& icon : m_grid->allIcons()) {
+        if (!icon || icon->entryKind() != GridEntryKind::Application) continue;
+        const std::uint64_t tid = icon->titleId();
+        cards::OnlineTitleCounts oc{};
+        if (tid != 0 && (tid >> 56) < 0xFDULL && cards::findOnlineCounts(m_onlinePlayers, tid, oc)) {
+            icon->setOnlinePlayers(oc.total());
+        } else {
+            icon->setOnlinePlayers(0);
+        }
+    }
+}
+
+void WiiUMenuApp::updateOnlinePlayers(float dt) {
+    m_onlineTime += dt;
+
+    if (m_onlineJob.valid() &&
+        m_onlineJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        OnlinePollResult res{};
+        try { res = m_onlineJob.get(); } catch (...) {}
+        if (res.ok) {
+            cards::saveOnlineCache(res.snap);
+            m_onlinePlayers = std::move(res.snap.titles);
+            m_onlineHasData = true;
+            applyOnlineCountsToGrid();
+            app().requestRedraw();
+            m_onlineNextPollAt = m_onlineTime + 150.f;
+        } else {
+            m_onlineNextPollAt = m_onlineTime + 45.f;
+        }
+    }
+
+    if (!m_onlineCacheLoaded && m_onlineTime >= 0.5f) {
+        m_onlineCacheLoaded = true;
+        cards::OnlineCountsSnapshot cached;
+        std::uint64_t savedEpoch = 0;
+        if (cards::loadOnlineCache(cached, savedEpoch) && !cached.empty()) {
+            u64 nowEpoch = 0;
+            if (R_FAILED(timeGetCurrentTime(TimeType_Default, &nowEpoch)) || nowEpoch == 0) {
+                const std::time_t t = std::time(nullptr);
+                if (t > 0) nowEpoch = static_cast<u64>(t);
+            }
+            const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
+                ? (nowEpoch - savedEpoch) : 0ULL;
+            if (age <= 900ULL) {
+                m_onlinePlayers = std::move(cached.titles);
+                m_onlineHasData = true;
+                applyOnlineCountsToGrid();
+                app().requestRedraw();
+                m_onlineNextPollAt = (age < 120ULL)
+                    ? std::max(8.f, 150.f - static_cast<float>(age))
+                    : 4.5f;
+            }
+        }
+    }
+
+    if (m_onlineStop.load(std::memory_order_relaxed) || m_onlineJob.valid() || m_fade > 0.01f) {
+        return;
+    }
+    if (m_onlineTime < m_onlineNextPollAt) return;
+
+    if (!m_onlineNifmReady) {
+        if (R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
+            m_onlineNifmReady = true;
+        } else {
+            m_onlineNextPollAt = m_onlineTime + 45.f;
+            return;
+        }
+    }
+    NifmInternetConnectionType connType = NifmInternetConnectionType_WiFi;
+    u32 strength = 0;
+    NifmInternetConnectionStatus connStatus = NifmInternetConnectionStatus_ConnectingUnknown1;
+    if (R_FAILED(nifmGetInternetConnectionStatus(&connType, &strength, &connStatus)) ||
+        connStatus != NifmInternetConnectionStatus_Connected) {
+        m_onlineNextPollAt = m_onlineTime + 15.f;
+        return;
+    }
+
+    m_onlineJob = std::async(std::launch::async, [this]() {
+        OnlinePollResult res{};
+        if (!m_onlineStop.load(std::memory_order_relaxed) && cards::startNetwork()) {
+            res.ok = cards::fetchOnlinePlayers(res.snap, &m_onlineStop);
+        }
+        cards::threadDone();
+        return res;
+    });
+}
+
+void WiiUMenuApp::drawFocusedOnlinePill(nxui::Renderer& ren) {
+    if (m_editMode || !m_grid || !m_titlePill || !m_titlePill->isVisible() || m_onlinePlayers.empty()) {
+        return;
+    }
+    if ((m_settings && m_settings->isActive()) || (m_themeShop && m_themeShop->isActive())) {
+        return;
+    }
+    const int idx = m_grid->focusedGlobalIndex();
+    if (idx < 0 || idx >= m_model.count()) return;
+    const auto& entry = m_model.at(idx);
+    if (!entry.isApplication() || entry.titleId == 0 || (entry.titleId >> 56) >= 0xFDULL) return;
+
+    cards::OnlineTitleCounts oc{};
+    if (!cards::findOnlineCounts(m_onlinePlayers, entry.titleId, oc)) return;
+
+    const std::string lbl = cards::formatOnlinePlayersLabel(oc);
+    constexpr float sc = 0.72f;
+    const nxui::Vec2 tsz = m_fontSmall.measure(lbl);
+    const float ph = 24.f;
+    const float pw = std::min(380.f, 22.f + tsz.x * sc + 14.f);
+    const nxui::Rect tp = m_titlePill->rect();
+    float px = tp.right() + 10.f;
+    float py = tp.y + (tp.height - ph) * 0.5f;
+    if (px + pw > 1248.f) {
+        px = std::clamp((1280.f - pw) * 0.5f, 32.f, 1248.f - pw);
+        py = tp.y - ph - 6.f;
+    }
+    const bool active = (oc.total() > 0);
+    const nxui::Rect rc{px, py, pw, ph};
+    ren.drawRoundedRect(rc,
+                        active ? nxui::Color(0.05f, 0.20f, 0.14f, 0.90f)
+                               : nxui::Color(0.10f, 0.14f, 0.20f, 0.86f),
+                        ph * 0.5f);
+    ren.drawRoundedRectOutline(rc,
+                               active ? nxui::Color(0.28f, 0.94f, 0.58f, 0.86f)
+                                      : nxui::Color(0.46f, 0.62f, 0.72f, 0.68f),
+                               ph * 0.5f, 1.2f);
+    const nxui::Vec2 dc{rc.x + 11.f, rc.y + ph * 0.5f};
+    ren.drawCircle(dc, 3.4f,
+                   active ? nxui::Color(0.24f, 0.98f, 0.58f, 1.f)
+                          : nxui::Color(0.56f, 0.72f, 0.84f, 0.9f),
+                   14);
+    ren.drawText(lbl, {rc.x + 19.f, rc.y + (ph - tsz.y * sc) * 0.5f - 0.5f},
+                 &m_fontSmall, nxui::Color(0.96f, 1.f, 0.98f, 1.f), sc);
 }

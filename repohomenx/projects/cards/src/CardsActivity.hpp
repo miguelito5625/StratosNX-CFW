@@ -695,8 +695,10 @@ private:
     void startSdTest();
     bool m_statusFresh = false;
     int m_unread = 0;
-    std::map<std::uint64_t, int> m_players; // Nextendo, by title
-    int m_playersTotal = -1;                 // -1: not known yet
+    std::map<std::uint64_t, OnlineTitleCounts> m_players; // OpenPak + Pando, by title
+    int m_playersTotal = -1;                              // -1: not known yet
+    int m_openpakTotal = 0;
+    int m_pandoTotal = 0;
     nxui::Rect m_userHit{}, m_playersHit{};  // in the pill, for touch
     std::future<bool> m_browserJob;          // BrowseNX downloading
 
@@ -872,7 +874,7 @@ private:
     std::condition_variable m_cv;
     std::deque<Job> m_jobs;
     std::vector<Done> m_done;
-    std::map<std::uint64_t, int> m_playersIn;
+    OnlineCountsSnapshot m_playersIn;
     bool m_playersFresh = false;
     bool m_quit = false;
     // The console sleeps (set under m_mu, then m_cv told): the workers stop

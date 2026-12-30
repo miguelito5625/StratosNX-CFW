@@ -693,11 +693,12 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
                              rimCol, 2.8f);
             }
 
-            // 5. Nextendo online player badge on upper-right of cartridge (if available)
+            // 5. OpenPak + Pando online player badge on upper-right of cartridge (if available)
             if (params.nextendoPlayers && !params.nextendoPlayers->empty() && pose.alpha > 0.35f) {
                 const std::uint64_t nxTid = cards::nextendoTitleId(g);
-                int nxCount = 0;
-                if (nxTid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, nxTid, nxCount) && nxCount > 0) {
+                cards::OnlineTitleCounts oc{};
+                if (nxTid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc) && oc.total() > 0) {
+                    const int nxCount = oc.total();
                     int bw = 0, bh = 0;
                     if (const nxui::Texture* bTex = artCache.getNextendoBadge(r.gpu(), r, nxCount, bw, bh)) {
                         const float bHalfW = bw * 0.25f;

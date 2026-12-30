@@ -283,20 +283,56 @@ void forgetPicture(std::uint64_t id, bool background); // that one comes again
 bool keptBack(std::uint64_t id, const char* ext);      // the one put aside by forgetArt, back in the cache
 
 
-// Players online in Nextendo (nextendo.network) by title, as its site counts them.
+// Active players per title across OpenPak (openpak.org) and Pando Network (pandoproject.net).
+struct OnlineTitleCounts {
+    int openpak = -1; // -1 = not listed on OpenPak, >= 0 = active count (0 = supported, empty)
+    int pando   = -1; // -1 = not listed on Pando Network, >= 0 = active count (0 = supported, empty)
+
+    int total() const {
+        return (openpak > 0 ? openpak : 0) + (pando > 0 ? pando : 0);
+    }
+    bool supported() const { return openpak >= 0 || pando >= 0; }
+    bool hasOpenPak() const { return openpak >= 0; }
+    bool hasPando() const { return pando >= 0; }
+};
+
+using OnlineCountsMap = std::map<std::uint64_t, OnlineTitleCounts>;
+
+struct OnlineCountsSnapshot {
+    OnlineCountsMap titles;
+    int openpakTotal = 0; // sum of active players across OpenPak Switch titles
+    int pandoTotal   = 0; // sum of active players across Pando Network Switch titles
+    bool openpakOk   = false;
+    bool pandoOk     = false;
+
+    int totalPlayers() const { return openpakTotal + pandoTotal; }
+    bool empty() const { return titles.empty(); }
+};
+
+// Queries OpenPak (/api/v1/switch/home, fallback /api/v1/status) and Pando Network
+// (/api/online-games, fallback /api/online-counts) in 2 lightweight HTTPS GETs.
+bool fetchOnlinePlayers(OnlineCountsSnapshot& out, const std::atomic<bool>* stop = nullptr);
+// Shared disk cache (sdmc:/config/SwitchU/online_counts.json) shared with XCI Loader NX V2.
+bool loadOnlineCache(OnlineCountsSnapshot& out, std::uint64_t& savedEpochSec);
+void saveOnlineCache(const OnlineCountsSnapshot& snap);
+
+// Formats a human-readable Spanish status string showing active players and network breakdown.
+// Examples:
+//   "29 activos · OpenPak 4 · Pando 25"
+//   "5 jugadores activos en OpenPak"
+//   "1 jugador activo en Pando"
+//   "0 activos (OpenPak / Pando)"
+std::string formatOnlinePlayersLabel(const OnlineTitleCounts& c);
+
+// Compatibility wrappers backed by OpenPak + Pando Network.
 bool nextendoOnline(std::map<std::uint64_t, int>& out);
-// Abortable variant with shorter timeouts for fast HOME exit / game launch.
 bool nextendoOnline(std::map<std::uint64_t, int>& out, const std::atomic<bool>* stop);
-// Fast single-title query for LiveArea periodic refresh (1-2 HTTP GETs instead of all 8).
-// Returns true if the network query succeeded; outSupported indicates whether the title
-// exists on Nextendo, and outCount holds active players (>= 0) when supported.
 bool nextendoOnlineForTitle(std::uint64_t titleId, int& outCount, bool& outSupported,
                             const std::atomic<bool>* stop = nullptr);
-// Shared disk cache (sdmc:/config/SwitchU/nextendo_counts.json) for instant restore after game exit.
 bool loadNextendoCache(std::map<std::uint64_t, int>& out, std::uint64_t& savedEpochSec);
 void saveNextendoCache(const std::map<std::uint64_t, int>& counts);
 
-// Resolves the real Nintendo Switch Title ID for Nextendo lookups (0 for homebrew/system entries).
+// Resolves the real Nintendo Switch Title ID for online player lookups (0 for homebrew/system entries).
 inline std::uint64_t nextendoTitleId(const Game& g) {
     if (!g.path.empty() || !g.action.empty()) return 0;
     const std::uint64_t tid = g.isXci() ? g.xciTitleId : g.id;
@@ -304,7 +340,24 @@ inline std::uint64_t nextendoTitleId(const Game& g) {
     return tid;
 }
 
-// Looks up a Title ID in Nextendo counts (exact match, then same base Title ID range).
+// Looks up a Title ID in OnlineCountsMap (exact match, then same base Title ID range).
+inline bool findOnlineCounts(const OnlineCountsMap& counts,
+                             std::uint64_t titleId, OnlineTitleCounts& out) {
+    if (titleId == 0 || counts.empty()) return false;
+    if (auto it = counts.find(titleId); it != counts.end()) {
+        out = it->second;
+        return out.supported();
+    }
+    const std::uint64_t base = titleId & ~0xFFFULL;
+    auto it = counts.lower_bound(base);
+    if (it != counts.end() && (it->first & ~0xFFFULL) == base) {
+        out = it->second;
+        return out.supported();
+    }
+    return false;
+}
+
+// Looks up a Title ID in flat counts map (exact match, then same base Title ID range).
 inline bool findNextendoPlayers(const std::map<std::uint64_t, int>& counts,
                                 std::uint64_t titleId, int& outCount) {
     if (titleId == 0 || counts.empty()) return false;

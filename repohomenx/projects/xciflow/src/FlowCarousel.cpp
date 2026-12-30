@@ -844,12 +844,13 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
         }
 
-        // Perspective-locked Nextendo active players pill in the top-right corner of the cartridge header
+        // Perspective-locked OpenPak + Pando active players pill in the top-right corner of the cartridge header
         if (params.nextendoPlayers && !params.nextendoPlayers->empty()) {
             const std::uint64_t nxTid = cards::nextendoTitleId(item);
-            int onlineCount = 0;
-            if (nxTid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, nxTid, onlineCount)
-                && onlineCount > 0) {
+            cards::OnlineTitleCounts oc{};
+            if (nxTid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc)
+                && oc.total() > 0) {
+                const int onlineCount = oc.total();
                 int bw = 0, bh = 0;
                 if (const nxui::Texture* badgeTex = artCache.getNextendoBadge(r.gpu(), r, onlineCount, bw, bh);
                     badgeTex && bw > 0 && bh > 0) {

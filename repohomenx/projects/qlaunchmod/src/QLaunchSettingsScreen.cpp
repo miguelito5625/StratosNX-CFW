@@ -215,7 +215,7 @@ void QLaunchSettingsScreen::rebuildCategories() {
         {
             Row r;
             r.type = RowType::Toggle;
-            r.label = "Jugadores en linea (Nextendo)";
+            r.label = "Jugadores online (OpenPak / Pando)";
             r.description = "Muestra el contador de jugadores activos sobre los cartuchos compatibles.";
             r.boolVal = m_host.isNextendoEnabled ? m_host.isNextendoEnabled() : true;
             r.onChange = [this](Row& self) {

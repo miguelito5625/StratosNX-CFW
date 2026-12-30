@@ -78,7 +78,7 @@ public:
         cards::XciStorageSummary storage{};
         TopCategoryBar::ClockState clock{};
         TopCategoryBar::SystemStatus sysStatus{};
-        const std::map<std::uint64_t, int>* nextendoPlayers = nullptr;
+        const cards::OnlineCountsMap* nextendoPlayers = nullptr;
         bool nextendoEnabled = true;
         float nowSec = 0.f;
         float viewMix = 1.f;       // 0..1 transition blend from dark carousel -> Wii Channels

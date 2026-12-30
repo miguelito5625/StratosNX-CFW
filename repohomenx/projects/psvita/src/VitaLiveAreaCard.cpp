@@ -660,8 +660,11 @@ void VitaLiveAreaCard::drawLiveAreaSheet(nxui::Renderer& r,
             bool pulseDot = false;
 
             if (m_nextendo.supported && m_nextendo.players >= 0) {
-                if (m_nextendo.players == 1) mainTxt = "1 jugador activo en Nextendo";
-                else mainTxt = std::to_string(m_nextendo.players) + " jugadores activos en Nextendo";
+                mainTxt = m_nextendo.counts.supported()
+                    ? cards::formatOnlinePlayersLabel(m_nextendo.counts)
+                    : ((m_nextendo.players == 1)
+                        ? std::string("1 jugador activo online")
+                        : (std::to_string(m_nextendo.players) + " jugadores activos online"));
                 if (m_nextendo.players > 0) {
                     pillBg  = {0.03f, 0.19f, 0.16f, 0.88f};
                     pillRim = {0.34f, 0.96f, 0.66f, 0.86f};
@@ -681,17 +684,17 @@ void VitaLiveAreaCard::drawLiveAreaSheet(nxui::Renderer& r,
                     else metaTxt = "Hace " + std::to_string(sec / 60) + " min";
                 }
             } else if (m_nextendo.fetching) {
-                mainTxt = "Consultando jugadores en Nextendo...";
+                mainTxt = "Consultando OpenPak y Pando...";
                 pillBg  = {0.05f, 0.15f, 0.26f, 0.80f};
                 pillRim = {0.42f, 0.82f, 1.f, 0.62f};
                 dotCol  = {0.38f, 0.86f, 1.f, 1.f};
                 pulseDot = true;
             } else if (!m_nextendo.wifiConnected) {
-                mainTxt = "Nextendo: sin conexion a Internet";
+                mainTxt = "OpenPak / Pando: sin conexion a Internet";
             } else if (m_nextendo.hasData) {
-                mainTxt = "Nextendo: titulo sin soporte online";
+                mainTxt = "OpenPak / Pando: sin jugadores ni soporte";
             } else {
-                mainTxt = "Nextendo: esperando sincronizacion...";
+                mainTxt = "OpenPak / Pando: esperando sincronizacion...";
             }
 
             const float sc = 0.74f * scale;

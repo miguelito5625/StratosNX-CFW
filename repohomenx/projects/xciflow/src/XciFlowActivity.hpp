@@ -94,7 +94,7 @@ private:
 
     struct NextendoBatchResult {
         bool ok = false;
-        std::map<std::uint64_t, int> counts;
+        cards::OnlineCountsSnapshot snap;
     };
 
     struct UsbEnterAnim {
@@ -375,10 +375,10 @@ private:
     AccountUid m_selectedUid{};
     std::string m_selectedUserName;
 
-    // Nextendo online player counts & per-cartridge navigation sound preference
+    // OpenPak + Pando Network online player counts & per-cartridge navigation sound preference
     bool m_nextendoEnabled = true;
     bool m_cartridgeSoundsEnabled = true;
-    std::map<std::uint64_t, int> m_nextendoPlayers;
+    cards::OnlineCountsMap m_nextendoPlayers;
     bool m_nextendoHasData = false;
     float m_nextendoNextPollAt = 6.0f;
     bool m_wasWifiConnected = false;

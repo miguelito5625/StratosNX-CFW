@@ -62,7 +62,8 @@ public:
         bool isRunning = false;
         bool isMounted = false;        // Shows "● INSERTADO" pill in hero mode when recessed slot is hidden
         bool hasNextendo = false;
-        int nextendoPlayers = 0;       // >= 0 when hasNextendo is true
+        int nextendoPlayers = 0;       // >= 0 when hasNextendo is true (OpenPak + Pando total)
+        cards::OnlineTitleCounts onlineCounts{}; // Per-network breakdown (OpenPak & Pando)
         std::string statusNote;        // transient status (e.g. "Montando cartucho virtual...")
     };
 

@@ -1,8 +1,9 @@
 /*
- * vgc_v2_nextendo.h — Cliente asincrono no bloqueante de jugadores conectados a Nextendo
- * (https://nextendo.network) para StratosNX XCI Loader NX.
+ * vgc_v2_nextendo.h — Cliente asincrono no bloqueante de jugadores conectados en
+ * OpenPak (https://openpak.org) y Pando Network (https://pandoproject.net)
+ * para StratosNX XCI Loader NX.
  *
- * Comparte la cache en disco con XCI Flow / CardsNX (sdmc:/config/SwitchU/nextendo_counts.json)
+ * Comparte la cache en disco con HomeNX (sdmc:/config/SwitchU/online_counts.json)
  * para restauracion instantanea sin bloquear el renderizado a 60 FPS.
  */
 #ifndef VGC_V2_NEXTENDO_H
@@ -10,6 +11,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include "vgc_v2_data.h"
 
 #ifdef __SWITCH__
@@ -17,11 +19,13 @@
 #endif
 
 #define VGC_V2_NEXTENDO_MAX_ENTRIES 1024
-#define VGC_V2_NEXTENDO_CACHE_PATH  "sdmc:/config/SwitchU/nextendo_counts.json"
+#define VGC_V2_NEXTENDO_CACHE_PATH  "sdmc:/config/SwitchU/online_counts.json"
 
 typedef struct {
     uint64_t title_id;
-    int      players;
+    int      players;          /* Total combinado: max(0, openpak) + max(0, pando) */
+    int      openpak_players;  /* -1 si no figura en OpenPak, >= 0 si figura */
+    int      pando_players;    /* -1 si no figura en Pando Network, >= 0 si figura */
 } VgcV2NextendoEntry;
 
 typedef struct {
@@ -47,8 +51,10 @@ typedef struct {
     bool               was_wifi_connected;
     float              wifi_check_acc;
     float              next_poll_at;
-    char               cached_cert_path[192];
-    bool               cert_fallback_insecure;
+    char               cached_cert_openpak[192];
+    char               cached_cert_pando[192];
+    bool               cert_fallback_openpak;
+    bool               cert_fallback_pando;
 } VgcV2NextendoClient;
 
 /* Inicializa el cliente, carga cache compartida en disco y programa el primer sondeo */
@@ -66,10 +72,18 @@ void vgcV2NextendoShutdown(VgcV2NextendoClient *cli);
 /* Busca un Title ID (coincidencia exacta o mismo Base Title ID) en la tabla */
 bool vgcV2NextendoLookup(const VgcV2NextendoTable *tbl, uint64_t title_id, int *out_players);
 
-/* Aplica los conteos actuales de Nextendo a todas las entradas del catalogo */
+/* Busca un Title ID devolviendo desglose OpenPak + Pando + total */
+bool vgcV2OnlineLookupBreakdown(const VgcV2NextendoTable *tbl, uint64_t title_id,
+                                int *out_openpak, int *out_pando, int *out_total);
+
+/* Aplica los conteos actuales de OpenPak + Pando a todas las entradas del catalogo */
 void vgcV2NextendoApplyToCatalog(const VgcV2NextendoTable *tbl, VgcV2Catalog *cat);
 
-/* Inicializacion/cierre seguro compartido de red (sockets + libcurl) entre Nextendo y Jingles */
+/* Formatea etiqueta legible en espanol con desglose de redes activas */
+void vgcV2FormatOnlineLabel(int openpak_players, int pando_players, int total_players,
+                            char *out, size_t out_sz);
+
+/* Inicializacion/cierre seguro compartido de red (sockets + libcurl) entre Online y Jingles */
 bool vgcV2NetEnsureInit(void);
 void vgcV2NetShutdown(void);
 

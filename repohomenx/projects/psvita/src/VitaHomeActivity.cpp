@@ -637,9 +637,9 @@ void VitaHomeActivity::startStorageRefresh() {
 }
 
 void VitaHomeActivity::loadNextendoDiskCache() {
-    std::map<std::uint64_t, int> cached;
+    cards::OnlineCountsSnapshot cached;
     std::uint64_t savedEpoch = 0;
-    if (!cards::loadNextendoCache(cached, savedEpoch) || cached.empty()) {
+    if (!cards::loadOnlineCache(cached, savedEpoch) || cached.empty()) {
         m_nextendoNextGridPollAt = m_atBoot ? 6.0f : 3.5f;
         return;
     }
@@ -658,7 +658,7 @@ void VitaHomeActivity::loadNextendoDiskCache() {
     const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
         ? (nowEpoch - savedEpoch) : 0ULL;
     if (age <= 900ULL) { // accept cached counts up to 15 min old for immediate display
-        m_nextendoPlayers = std::move(cached);
+        m_nextendoPlayers = std::move(cached.titles);
         m_nextendoHasData = true;
         m_nextendoLastUpdateTime = m_time - static_cast<float>(age);
         m_nextendoNextGridPollAt = (age < 120ULL)
@@ -684,7 +684,7 @@ void VitaHomeActivity::startNextendoGridPoll() {
         pinWorkerCore();
         NextendoBatchResult res;
         if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
-            res.ok = cards::nextendoOnline(res.counts, &m_nextendoStop);
+            res.ok = cards::fetchOnlinePlayers(res.snap, &m_nextendoStop);
         }
         cards::threadDone();
         return res;
@@ -701,7 +701,7 @@ void VitaHomeActivity::startNextendoLivePoll(std::uint64_t titleId) {
         NextendoSingleResult res;
         res.titleId = titleId;
         if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
-            res.ok = cards::nextendoOnlineForTitle(titleId, res.players, res.supported, &m_nextendoStop);
+            res.ok = cards::fetchOnlinePlayers(res.snap, &m_nextendoStop);
         }
         cards::threadDone();
         return res;
@@ -713,7 +713,8 @@ void VitaHomeActivity::updateNextendoPolling() {
         m_nextendoGridJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         NextendoBatchResult res = m_nextendoGridJob.get();
         if (res.ok) {
-            m_nextendoPlayers = std::move(res.counts);
+            cards::saveOnlineCache(res.snap);
+            m_nextendoPlayers = std::move(res.snap.titles);
             m_nextendoHasData = true;
             m_nextendoLastUpdateTime = m_time;
             if (m_liveArea.isOpen()) {
@@ -723,7 +724,6 @@ void VitaHomeActivity::updateNextendoPolling() {
                     m_nextendoLiveLastUpdateTime = m_time;
                 }
             }
-            cards::saveNextendoCache(m_nextendoPlayers);
             m_nextendoNextGridPollAt = m_time + 150.f;
         } else {
             m_nextendoNextGridPollAt = m_time + 45.f;
@@ -732,26 +732,18 @@ void VitaHomeActivity::updateNextendoPolling() {
 
     if (m_nextendoLiveJob.valid() &&
         m_nextendoLiveJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        const NextendoSingleResult res = m_nextendoLiveJob.get();
+        NextendoSingleResult res = m_nextendoLiveJob.get();
         if (res.ok && res.titleId != 0) {
-            if (res.supported && res.players >= 0) {
-                const std::uint64_t base = res.titleId & ~0xFFFULL;
-                bool updatedExisting = false;
-                for (auto& [k, v] : m_nextendoPlayers) {
-                    if (k == res.titleId || (k & ~0xFFFULL) == base) {
-                        v = res.players;
-                        updatedExisting = true;
-                    }
-                }
-                if (!updatedExisting) m_nextendoPlayers[res.titleId] = res.players;
-                m_nextendoHasData = true;
-                cards::saveNextendoCache(m_nextendoPlayers);
-            }
+            cards::saveOnlineCache(res.snap);
+            m_nextendoPlayers = std::move(res.snap.titles);
+            m_nextendoHasData = true;
+            m_nextendoLastUpdateTime = m_time;
             m_nextendoLiveLastTid = res.titleId;
             m_nextendoLiveLastUpdateTime = m_time;
-            m_nextendoNextLivePollAt = m_time + 30.f;
+            m_nextendoNextLivePollAt = m_time + 45.f;
+            m_nextendoNextGridPollAt = m_time + 150.f;
         } else {
-            m_nextendoNextLivePollAt = m_time + 20.f;
+            m_nextendoNextLivePollAt = m_time + 30.f;
         }
     }
 
@@ -785,10 +777,11 @@ VitaLiveAreaCard::NextendoStatus VitaHomeActivity::buildLiveAreaNextendoStatus(c
     st.hasData = m_nextendoHasData;
     const std::uint64_t tid = cards::nextendoTitleId(g);
     if (tid != 0) {
-        int count = -1;
-        if (cards::findNextendoPlayers(m_nextendoPlayers, tid, count)) {
+        cards::OnlineTitleCounts oc{};
+        if (cards::findOnlineCounts(m_nextendoPlayers, tid, oc)) {
             st.supported = true;
-            st.players = count;
+            st.players = oc.total();
+            st.counts = oc;
         }
         float refTime = m_nextendoLastUpdateTime;
         if (m_nextendoLiveLastTid == tid && m_nextendoLiveLastUpdateTime > refTime) {
@@ -1434,7 +1427,7 @@ void VitaHomeActivity::openQuickMenu() {
         openQuickMenu();
     }, false});
 
-    const std::string nxLabel = std::string("Jugadores Nextendo: ") + (m_nextendoEnabled ? "SI" : "NO");
+    const std::string nxLabel = std::string("Jugadores online (OpenPak/Pando): ") + (m_nextendoEnabled ? "SI" : "NO");
     m_overlayItems.push_back({nxLabel, [this]() {
         m_nextendoEnabled = !m_nextendoEnabled;
         if (m_nextendoEnabled && m_sysStatus.wifiConnected) {

@@ -585,9 +585,9 @@ void XciFlowActivity::startXciScan(bool forceRefresh) {
 }
 
 void XciFlowActivity::loadNextendoDiskCache() {
-    std::map<std::uint64_t, int> cached;
+    cards::OnlineCountsSnapshot cached;
     std::uint64_t savedEpoch = 0;
-    if (!cards::loadNextendoCache(cached, savedEpoch) || cached.empty()) {
+    if (!cards::loadOnlineCache(cached, savedEpoch) || cached.empty()) {
         m_nextendoNextPollAt = m_atBoot ? 6.0f : 3.5f;
         return;
     }
@@ -606,7 +606,7 @@ void XciFlowActivity::loadNextendoDiskCache() {
     const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
         ? (nowEpoch - savedEpoch) : 0ULL;
     if (age <= 900ULL) {
-        m_nextendoPlayers = std::move(cached);
+        m_nextendoPlayers = std::move(cached.titles);
         m_nextendoHasData = true;
         m_nextendoNextPollAt = (age < 120ULL)
             ? std::max(8.0f, 150.f - static_cast<float>(age))
@@ -629,7 +629,7 @@ void XciFlowActivity::startNextendoPoll() {
         pinWorkerCore();
         NextendoBatchResult res;
         if (!m_nextendoStop.load(std::memory_order_relaxed) && ensureNextendoNetworkReady()) {
-            res.ok = cards::nextendoOnline(res.counts, &m_nextendoStop);
+            res.ok = cards::fetchOnlinePlayers(res.snap, &m_nextendoStop);
         }
         cards::threadDone();
         return res;
@@ -641,9 +641,9 @@ void XciFlowActivity::updateNextendoPolling() {
         m_nextendoJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         NextendoBatchResult res = m_nextendoJob.get();
         if (res.ok) {
-            m_nextendoPlayers = std::move(res.counts);
+            cards::saveOnlineCache(res.snap);
+            m_nextendoPlayers = std::move(res.snap.titles);
             m_nextendoHasData = true;
-            cards::saveNextendoCache(m_nextendoPlayers);
             m_nextendoNextPollAt = m_time + 150.f;
             app().requestRedraw();
         } else {
@@ -1870,7 +1870,7 @@ void XciFlowActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
         openQuickMenu(curRow, false);
     }, false, true, m_cartridgeSoundsEnabled});
 
-    const std::string nxLabel = std::string("Jugadores Nextendo: ") + (m_nextendoEnabled ? "SI" : "NO");
+    const std::string nxLabel = std::string("Jugadores online (OpenPak/Pando): ") + (m_nextendoEnabled ? "SI" : "NO");
     m_overlayItems.push_back({nxLabel, [this]() {
         const int curRow = m_overlaySel;
         m_nextendoEnabled = !m_nextendoEnabled;
@@ -3954,10 +3954,11 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
             }
             if (m_nextendoEnabled && !m_nextendoPlayers.empty()) {
                 const std::uint64_t nxTid = cards::nextendoTitleId(*cur);
-                int nxCount = 0;
-                if (nxTid != 0 && cards::findNextendoPlayers(m_nextendoPlayers, nxTid, nxCount)) {
+                cards::OnlineTitleCounts oc{};
+                if (nxTid != 0 && cards::findOnlineCounts(m_nextendoPlayers, nxTid, oc)) {
                     hdr.focused.hasNextendo = true;
-                    hdr.focused.nextendoPlayers = nxCount;
+                    hdr.focused.nextendoPlayers = oc.total();
+                    hdr.focused.onlineCounts = oc;
                 }
             }
         }

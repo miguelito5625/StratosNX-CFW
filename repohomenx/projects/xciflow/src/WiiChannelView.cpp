@@ -443,7 +443,7 @@ void drawMetadataPillRow(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* sub
                          float centerX, float y, float maxWidth,
                          const cards::Game& item, Category category,
                          bool isMounted, bool isRunning,
-                         bool hasNextendo, int nextendoPlayers,
+                         bool hasNextendo, const cards::OnlineTitleCounts& onlineCounts,
                          float darkT, float alpha) {
     if (!subFont || alpha <= 0.01f) return;
     nxui::Font* boldFont = tabFont ? tabFont : subFont;
@@ -456,7 +456,8 @@ void drawMetadataPillRow(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* sub
     const bool showSize = (item.xciSizeBytes > 0);
     const bool showInserted = (category == Category::Cartridges) && isMounted;
     const bool showRunning = (category == Category::InstalledApps) && isRunning;
-    const bool showNx = hasNextendo && nextendoPlayers >= 0;
+    const int nextendoPlayers = onlineCounts.total();
+    const bool showNx = hasNextendo && onlineCounts.supported();
 
     if (!showVer && !showDlc && !showSize && !showInserted && !showRunning && !showNx) return;
 
@@ -547,7 +548,15 @@ void drawMetadataPillRow(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* sub
 
     if (showNx && nextendoPlayers > 0) {
         PillSpec p;
-        p.text = std::to_string(nextendoPlayers) + " online";
+        if (onlineCounts.openpak > 0 && onlineCounts.pando > 0) {
+            p.text = std::to_string(nextendoPlayers) + " online (OP "
+                   + std::to_string(onlineCounts.openpak) + " \xC2\xB7 PN "
+                   + std::to_string(onlineCounts.pando) + ")";
+        } else if (onlineCounts.openpak > 0) {
+            p.text = std::to_string(onlineCounts.openpak) + " OpenPak";
+        } else {
+            p.text = std::to_string(onlineCounts.pando) + " Pando";
+        }
         p.bg = lerpColor(nxui::Color(0.86f, 0.97f, 0.91f, 0.98f * alpha),
                          nxui::Color(0.08f, 0.24f, 0.16f, 0.96f * alpha), darkT);
         p.border = nxui::Color(0.24f, 0.84f, 0.50f, 0.92f * alpha);
@@ -1718,8 +1727,10 @@ void WiiChannelView::drawGridPage(nxui::Renderer& r,
         count = 0;
         if (!params.nextendoEnabled || !params.nextendoPlayers || params.nextendoPlayers->empty()) return;
         const std::uint64_t tid = cards::nextendoTitleId(g);
-        if (tid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, tid, count)) {
+        cards::OnlineTitleCounts oc{};
+        if (tid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, tid, oc)) {
             hasNx = true;
+            count = oc.total();
         }
     };
 
@@ -1924,16 +1935,16 @@ void WiiChannelView::drawFullScreenChannel(nxui::Renderer& r,
         const bool isMounted = (params.activeCategory == Category::Cartridges && idx == params.mountedIndex);
         const bool isRunning = (params.activeCategory == Category::InstalledApps && idx == params.runningIndex);
         bool hasNx = false;
-        int nxPlayers = 0;
+        cards::OnlineTitleCounts nxCounts{};
         if (params.nextendoEnabled && params.nextendoPlayers && !params.nextendoPlayers->empty()) {
             const std::uint64_t tid = cards::nextendoTitleId(item);
-            if (tid != 0 && cards::findNextendoPlayers(*params.nextendoPlayers, tid, nxPlayers)) {
+            if (tid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, tid, nxCounts)) {
                 hasNx = true;
             }
         }
 
         drawMetadataPillRow(r, tabFont, subFont, cx, 456.f, 960.f, item, params.activeCategory,
-                            isMounted, isRunning, hasNx, nxPlayers, darkT, contentAlpha);
+                            isMounted, isRunning, hasNx, nxCounts, darkT, contentAlpha);
 
         if (subFont) {
             std::string subLine;

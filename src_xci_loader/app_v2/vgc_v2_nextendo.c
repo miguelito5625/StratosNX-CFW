@@ -1,6 +1,7 @@
 /*
- * vgc_v2_nextendo.c — Implementacion de cliente Nextendo (https://nextendo.network),
- * cache compartida JSON y sondeo asincrono abortable via libcurl en hilo dedicado.
+ * vgc_v2_nextendo.c — Cliente asincrono OpenPak (https://openpak.org) +
+ * Pando Network (https://pandoproject.net), cache compartida JSON v2 y sondeo
+ * abortable via libcurl en hilo dedicado para StratosNX XCI Loader NX.
  */
 #include "vgc_v2_nextendo.h"
 #include "../common/vgc_debug.h"
@@ -16,32 +17,18 @@
 #include <curl/curl.h>
 #endif
 
-#define VGC_NX_HOST_URL        "https://nextendo.network"
+#define VGC_OPENPAK_HOST_URL   "https://openpak.org"
+#define VGC_PANDO_HOST_URL     "https://pandoproject.net"
 #define VGC_NX_CERTS_DIR       "sdmc:/switch/SwitchU/cards/certs/"
 #define VGC_NX_MAX_BODY_BYTES  (512u * 1024u)
-#define VGC_NX_CACHE_MAX_AGE   900ULL /* 15 minutos, igual que XCI Flow */
-#define VGC_NX_POLL_OK_SEC     150.0f /* 2.5 minutos, igual que XCI Flow */
+#define VGC_NX_CACHE_MAX_AGE   900ULL /* 15 minutos, igual que HomeNX */
+#define VGC_NX_POLL_OK_SEC     150.0f /* 2.5 minutos, igual que HomeNX */
 #define VGC_NX_POLL_RETRY_SEC  45.0f
-
-typedef struct {
-    const char *path;
-    uint64_t    id;
-    bool        needs_online;
-} NextendoOwnEndpoint;
-
-static const NextendoOwnEndpoint kNextendoOwn[] = {
-    { "/game-stats/sm3dw",       0x010028600EBDA000ULL, false },
-    { "/game-stats/jamboree",    0x0100965017338000ULL, true  },
-    { "/game-stats/stardew",     0x0100E65002BB8000ULL, true  },
-    { "/game-stats/kirby",       0x0100A8E016236000ULL, true  },
-    { "/game-stats/justdance22", 0x0100EA6014BB8000ULL, true  },
-    { "/game-stats/uno-count",   0x0100B6E012EBE000ULL, false },
-};
 
 static const char *const kRootCertFiles[] = {
     "gts-root-r4.pem",
-    "gts-root-r1.pem",
     "isrg-root-x1.pem",
+    "gts-root-r1.pem",
     "isrg-root-x2.pem",
     "gts-root-r3.pem",
     "globalsign-root-r3.pem",
@@ -61,29 +48,79 @@ static uint64_t getCurrentEpochSec(void) {
     return (now > 0) ? (uint64_t)now : 0ULL;
 }
 
+static bool isValidSwitchTitleId(uint64_t tid) {
+    if (tid == 0) return false;
+    if ((tid >> 56) >= 0xFDULL) return false;
+    if ((tid >> 48) == 0x01FEULL) return false; /* IDs internos de OpenPak eShop */
+    return true;
+}
+
+static bool parseHexTitleId16(const char *str, uint64_t *out_base_id) {
+    if (!str || !out_base_id) return false;
+    if (strlen(str) != 16) return false;
+    for (int i = 0; i < 16; i++) {
+        if (!isxdigit((unsigned char)str[i])) return false;
+    }
+    char *ep = NULL;
+    uint64_t tid = strtoull(str, &ep, 16);
+    if (!ep || *ep != '\0' || !isValidSwitchTitleId(tid)) return false;
+    uint64_t base = tid & ~0xFFFULL;
+    if (base == 0) return false;
+    *out_base_id = base;
+    return true;
+}
+
 static void tableClear(VgcV2NextendoTable *tbl) {
     if (!tbl) return;
     tbl->count    = 0;
     tbl->has_data = false;
 }
 
-static void tablePut(VgcV2NextendoTable *tbl, uint64_t id, int players, bool only_new) {
-    if (!tbl || id == 0 || players < 0) return;
+static VgcV2NextendoEntry *tableFindOrCreate(VgcV2NextendoTable *tbl, uint64_t base_id) {
+    if (!tbl || base_id == 0) return NULL;
     for (int i = 0; i < tbl->count; i++) {
-        if (tbl->entries[i].title_id == id) {
-            if (!only_new) tbl->entries[i].players = players;
-            return;
+        if (tbl->entries[i].title_id == base_id) {
+            return &tbl->entries[i];
         }
     }
     if (tbl->count < VGC_V2_NEXTENDO_MAX_ENTRIES) {
-        tbl->entries[tbl->count].title_id = id;
-        tbl->entries[tbl->count].players  = players;
-        tbl->count++;
+        VgcV2NextendoEntry *e = &tbl->entries[tbl->count++];
+        e->title_id        = base_id;
+        e->players         = 0;
+        e->openpak_players = -1;
+        e->pando_players   = -1;
+        return e;
     }
+    return NULL;
+}
+
+static void tableRecomputeEntryTotal(VgcV2NextendoEntry *e) {
+    if (!e) return;
+    int op = (e->openpak_players > 0) ? e->openpak_players : 0;
+    int pn = (e->pando_players   > 0) ? e->pando_players   : 0;
+    e->players = op + pn;
+}
+
+static void tableAddOpenPak(VgcV2NextendoTable *tbl, uint64_t base_id, int players) {
+    if (!tbl || base_id == 0 || players < 0 || players > 10000000) return;
+    VgcV2NextendoEntry *e = tableFindOrCreate(tbl, base_id);
+    if (!e) return;
+    if (e->openpak_players < 0) e->openpak_players = 0;
+    e->openpak_players += players;
+    tableRecomputeEntryTotal(e);
+}
+
+static void tableAddPando(VgcV2NextendoTable *tbl, uint64_t base_id, int players) {
+    if (!tbl || base_id == 0 || players < 0 || players > 10000000) return;
+    VgcV2NextendoEntry *e = tableFindOrCreate(tbl, base_id);
+    if (!e) return;
+    if (e->pando_players < 0) e->pando_players = 0;
+    e->pando_players += players;
+    tableRecomputeEntryTotal(e);
 }
 
 /* -------------------------------------------------------------------------- */
-/* Parser JSON compacto y seguro para respuestas Nextendo y cache compartida  */
+/* Parser JSON compacto y seguro para OpenPak, Pando Network y cache v2       */
 /* -------------------------------------------------------------------------- */
 typedef struct {
     const char *p;
@@ -136,7 +173,6 @@ static bool jsonReadInt64(JsonCursor *c, int64_t *out_val) {
     }
     while (c->p < c->end && isdigit((unsigned char)*c->p)) c->p++;
     if (c->p < c->end && (*c->p == '.' || *c->p == 'e' || *c->p == 'E')) {
-        /* Numero decimal/flotante: no es entero estricto */
         c->p = start;
         return false;
     }
@@ -203,7 +239,6 @@ static bool jsonSkipValue(JsonCursor *c, int depth) {
         }
         return false;
     }
-    /* Primitivo: numero, true, false, null */
     while (c->p < c->end) {
         char v = *c->p;
         if (v == ',' || v == '}' || v == ']' || v == ' ' || v == '\t' || v == '\r' || v == '\n') break;
@@ -212,7 +247,12 @@ static bool jsonSkipValue(JsonCursor *c, int depth) {
     return true;
 }
 
-static bool parseCountsObject(JsonCursor *c, VgcV2NextendoTable *out, bool only_new) {
+typedef enum {
+    MAP_TARGET_OPENPAK = 0,
+    MAP_TARGET_PANDO   = 1,
+} MapTarget;
+
+static bool parseHexCountMap(JsonCursor *c, VgcV2NextendoTable *out, MapTarget target) {
     jsonSkipWs(c);
     if (c->p >= c->end || *c->p != '{') return false;
     c->p++;
@@ -227,10 +267,10 @@ static bool parseCountsObject(JsonCursor *c, VgcV2NextendoTable *out, bool only_
         c->p++;
         int64_t val = 0;
         if (jsonReadInt64(c, &val)) {
-            char *ep = NULL;
-            uint64_t tid = strtoull(key, &ep, 16);
-            if (tid != 0 && ep && *ep == '\0' && val >= 0 && val <= 10000000) {
-                tablePut(out, tid, (int)val, only_new);
+            uint64_t base_id = 0;
+            if (parseHexTitleId16(key, &base_id) && val >= 0 && val <= 10000000) {
+                if (target == MAP_TARGET_OPENPAK) tableAddOpenPak(out, base_id, (int)val);
+                else                              tableAddPando(out, base_id, (int)val);
             }
         } else {
             if (!jsonSkipValue(c, 1)) return false;
@@ -243,9 +283,200 @@ static bool parseCountsObject(JsonCursor *c, VgcV2NextendoTable *out, bool only_
     return false;
 }
 
-/* Parsea {"saved": <u64>, "counts": {"0100...": N, ...}} */
-static bool parseCountsEnvelope(const char *json, size_t len, VgcV2NextendoTable *out,
-                                bool only_new, uint64_t *out_saved) {
+/* Parsea OpenPak /api/v1/switch/home (require_switch_ns=false) o /api/v1/status (require_switch_ns=true) */
+static bool parseOpenPakTitlesArray(JsonCursor *c, VgcV2NextendoTable *out, bool require_switch_ns) {
+    jsonSkipWs(c);
+    if (c->p >= c->end || *c->p != '[') return false;
+    c->p++;
+    jsonSkipWs(c);
+    if (c->p < c->end && *c->p == ']') { c->p++; return true; }
+
+    while (c->p < c->end) {
+        jsonSkipWs(c);
+        if (c->p >= c->end || *c->p != '{') return false;
+        c->p++;
+        jsonSkipWs(c);
+
+        char tid_str[32] = {0};
+        char ns_str[24]  = {0};
+        int64_t players  = 0;
+        bool has_players = false;
+        bool supported   = false;
+
+        if (c->p < c->end && *c->p == '}') {
+            c->p++;
+        } else {
+            while (c->p < c->end) {
+                char key[40];
+                if (!jsonReadString(c, key, sizeof(key))) return false;
+                jsonSkipWs(c);
+                if (c->p >= c->end || *c->p != ':') return false;
+                c->p++;
+
+                if (strcmp(key, "title_id") == 0) {
+                    if (!jsonReadString(c, tid_str, sizeof(tid_str))) {
+                        if (!jsonSkipValue(c, 2)) return false;
+                    }
+                } else if (strcmp(key, "namespace") == 0) {
+                    if (!jsonReadString(c, ns_str, sizeof(ns_str))) {
+                        if (!jsonSkipValue(c, 2)) return false;
+                    }
+                } else if (strcmp(key, "players") == 0) {
+                    if (jsonReadInt64(c, &players)) {
+                        has_players = true;
+                    } else if (!jsonSkipValue(c, 2)) {
+                        return false;
+                    }
+                } else if (strcmp(key, "supported") == 0) {
+                    if (!jsonReadBool(c, &supported)) {
+                        if (!jsonSkipValue(c, 2)) return false;
+                    }
+                } else {
+                    if (!jsonSkipValue(c, 2)) return false;
+                }
+
+                jsonSkipWs(c);
+                if (c->p < c->end && *c->p == ',') { c->p++; continue; }
+                if (c->p < c->end && *c->p == '}') { c->p++; break; }
+                return false;
+            }
+        }
+
+        uint64_t base_id = 0;
+        bool ns_ok = !require_switch_ns || (strcmp(ns_str, "switch") == 0);
+        if (ns_ok && has_players && players >= 0 && (players > 0 || supported || require_switch_ns) &&
+            parseHexTitleId16(tid_str, &base_id)) {
+            tableAddOpenPak(out, base_id, (int)players);
+        }
+
+        jsonSkipWs(c);
+        if (c->p < c->end && *c->p == ',') { c->p++; continue; }
+        if (c->p < c->end && *c->p == ']') { c->p++; return true; }
+        return false;
+    }
+    return false;
+}
+
+static bool parseOpenPakResponse(const char *json, size_t len, VgcV2NextendoTable *out, bool require_switch_ns) {
+    JsonCursor c = { json, json + len };
+    jsonSkipWs(&c);
+    if (c.p >= c.end || *c.p != '{') return false;
+    c.p++;
+    jsonSkipWs(&c);
+    if (c.p < c.end && *c.p == '}') return false;
+
+    bool found_titles = false;
+    while (c.p < c.end) {
+        char key[48];
+        if (!jsonReadString(&c, key, sizeof(key))) return false;
+        jsonSkipWs(&c);
+        if (c.p >= c.end || *c.p != ':') return false;
+        c.p++;
+        if (strcmp(key, "titles") == 0) {
+            if (!parseOpenPakTitlesArray(&c, out, require_switch_ns)) return false;
+            found_titles = true;
+        } else {
+            if (!jsonSkipValue(&c, 1)) return false;
+        }
+        jsonSkipWs(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return false;
+    }
+    return found_titles;
+}
+
+/* Parsea Pando Network /api/online-games: {"games":[{"title_id":"...","players":N}, ...]} */
+static bool parsePandoGamesArray(JsonCursor *c, VgcV2NextendoTable *out) {
+    jsonSkipWs(c);
+    if (c->p >= c->end || *c->p != '[') return false;
+    c->p++;
+    jsonSkipWs(c);
+    if (c->p < c->end && *c->p == ']') { c->p++; return true; }
+
+    while (c->p < c->end) {
+        jsonSkipWs(c);
+        if (c->p >= c->end || *c->p != '{') return false;
+        c->p++;
+        jsonSkipWs(c);
+
+        char tid_str[32] = {0};
+        int64_t players  = 0;
+        bool has_players = false;
+
+        if (c->p < c->end && *c->p == '}') {
+            c->p++;
+        } else {
+            while (c->p < c->end) {
+                char key[48];
+                if (!jsonReadString(c, key, sizeof(key))) return false;
+                jsonSkipWs(c);
+                if (c->p >= c->end || *c->p != ':') return false;
+                c->p++;
+                if (strcmp(key, "title_id") == 0) {
+                    if (!jsonReadString(c, tid_str, sizeof(tid_str))) {
+                        if (!jsonSkipValue(c, 2)) return false;
+                    }
+                } else if (strcmp(key, "players") == 0) {
+                    if (jsonReadInt64(c, &players)) {
+                        has_players = true;
+                    } else if (!jsonSkipValue(c, 2)) {
+                        return false;
+                    }
+                } else {
+                    if (!jsonSkipValue(c, 2)) return false;
+                }
+                jsonSkipWs(c);
+                if (c->p < c->end && *c->p == ',') { c->p++; continue; }
+                if (c->p < c->end && *c->p == '}') { c->p++; break; }
+                return false;
+            }
+        }
+
+        uint64_t base_id = 0;
+        if (has_players && players >= 0 && parseHexTitleId16(tid_str, &base_id)) {
+            tableAddPando(out, base_id, (int)players);
+        }
+
+        jsonSkipWs(c);
+        if (c->p < c->end && *c->p == ',') { c->p++; continue; }
+        if (c->p < c->end && *c->p == ']') { c->p++; return true; }
+        return false;
+    }
+    return false;
+}
+
+static bool parsePandoGamesResponse(const char *json, size_t len, VgcV2NextendoTable *out) {
+    JsonCursor c = { json, json + len };
+    jsonSkipWs(&c);
+    if (c.p >= c.end || *c.p != '{') return false;
+    c.p++;
+    jsonSkipWs(&c);
+    if (c.p < c.end && *c.p == '}') return false;
+
+    bool found_games = false;
+    while (c.p < c.end) {
+        char key[48];
+        if (!jsonReadString(&c, key, sizeof(key))) return false;
+        jsonSkipWs(&c);
+        if (c.p >= c.end || *c.p != ':') return false;
+        c.p++;
+        if (strcmp(key, "games") == 0) {
+            if (!parsePandoGamesArray(&c, out)) return false;
+            found_games = true;
+        } else {
+            if (!jsonSkipValue(&c, 1)) return false;
+        }
+        jsonSkipWs(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return false;
+    }
+    return found_games;
+}
+
+/* Fallback Pando /api/online-counts: {"counts":{"0100...": N}} sumando duplicados sin distinguir mayusculas */
+static bool parsePandoCountsResponse(const char *json, size_t len, VgcV2NextendoTable *out) {
     JsonCursor c = { json, json + len };
     jsonSkipWs(&c);
     if (c.p >= c.end || *c.p != '{') return false;
@@ -261,15 +492,8 @@ static bool parseCountsEnvelope(const char *json, size_t len, VgcV2NextendoTable
         if (c.p >= c.end || *c.p != ':') return false;
         c.p++;
         if (strcmp(key, "counts") == 0) {
-            if (!parseCountsObject(&c, out, only_new)) return false;
+            if (!parseHexCountMap(&c, out, MAP_TARGET_PANDO)) return false;
             found_counts = true;
-        } else if (strcmp(key, "saved") == 0 && out_saved) {
-            int64_t sv = 0;
-            if (jsonReadInt64(&c, &sv) && sv > 0) {
-                *out_saved = (uint64_t)sv;
-            } else {
-                if (!jsonSkipValue(&c, 1)) return false;
-            }
         } else {
             if (!jsonSkipValue(&c, 1)) return false;
         }
@@ -281,8 +505,9 @@ static bool parseCountsEnvelope(const char *json, size_t len, VgcV2NextendoTable
     return found_counts;
 }
 
-/* Parsea {"online": true/false, "connected": N} de servidores dedicados */
-static bool parseOwnServerResponse(const char *json, size_t len, bool needs_online, int *out_connected) {
+/* Parsea cache compartida v2: {"v":2,"saved":<u64>,"counts":{...},"openpak":{...},"pando":{...}} */
+static bool parseSharedCacheEnvelope(const char *json, size_t len, VgcV2NextendoTable *out,
+                                     uint64_t *out_saved) {
     JsonCursor c = { json, json + len };
     jsonSkipWs(&c);
     if (c.p >= c.end || *c.p != '{') return false;
@@ -290,10 +515,10 @@ static bool parseOwnServerResponse(const char *json, size_t len, bool needs_onli
     jsonSkipWs(&c);
     if (c.p < c.end && *c.p == '}') return false;
 
-    bool has_online = false;
-    bool is_online  = false;
-    bool has_conn   = false;
-    int  connected  = 0;
+    bool found_structured = false;
+    VgcV2NextendoTable flat_fallback;
+    memset(&flat_fallback, 0, sizeof(flat_fallback));
+    bool found_flat = false;
 
     while (c.p < c.end) {
         char key[48];
@@ -301,21 +526,21 @@ static bool parseOwnServerResponse(const char *json, size_t len, bool needs_onli
         jsonSkipWs(&c);
         if (c.p >= c.end || *c.p != ':') return false;
         c.p++;
-        if (strcmp(key, "online") == 0) {
-            bool b = false;
-            if (jsonReadBool(&c, &b)) {
-                has_online = true;
-                is_online  = b;
-            } else {
-                if (!jsonSkipValue(&c, 1)) return false;
-            }
-        } else if (strcmp(key, "connected") == 0) {
-            int64_t n = 0;
-            if (jsonReadInt64(&c, &n) && n >= 0 && n <= 10000000) {
-                has_conn  = true;
-                connected = (int)n;
-            } else {
-                if (!jsonSkipValue(&c, 1)) return false;
+        if (strcmp(key, "openpak") == 0) {
+            if (!parseHexCountMap(&c, out, MAP_TARGET_OPENPAK)) return false;
+            found_structured = true;
+        } else if (strcmp(key, "pando") == 0) {
+            if (!parseHexCountMap(&c, out, MAP_TARGET_PANDO)) return false;
+            found_structured = true;
+        } else if (strcmp(key, "counts") == 0) {
+            if (!parseHexCountMap(&c, &flat_fallback, MAP_TARGET_OPENPAK)) return false;
+            found_flat = true;
+        } else if (strcmp(key, "saved") == 0 && out_saved) {
+            int64_t sv = 0;
+            if (jsonReadInt64(&c, &sv) && sv > 0) {
+                *out_saved = (uint64_t)sv;
+            } else if (!jsonSkipValue(&c, 1)) {
+                return false;
             }
         } else {
             if (!jsonSkipValue(&c, 1)) return false;
@@ -326,14 +551,15 @@ static bool parseOwnServerResponse(const char *json, size_t len, bool needs_onli
         return false;
     }
 
-    if (needs_online && (!has_online || !is_online)) return false;
-    if (!has_conn) return false;
-    if (out_connected) *out_connected = connected;
-    return true;
+    if (!found_structured && found_flat && flat_fallback.count > 0) {
+        *out = flat_fallback;
+        return true;
+    }
+    return found_structured && out->count > 0;
 }
 
 /* -------------------------------------------------------------------------- */
-/* Cache compartida en disco (sdmc:/config/SwitchU/nextendo_counts.json)      */
+/* Cache compartida en disco (sdmc:/config/SwitchU/online_counts.json)        */
 /* -------------------------------------------------------------------------- */
 static bool loadDiskCache(VgcV2NextendoTable *out, uint64_t *out_saved_epoch) {
     if (!out) return false;
@@ -355,7 +581,7 @@ static bool loadDiskCache(VgcV2NextendoTable *out, uint64_t *out_saved_epoch) {
     buf[rd] = '\0';
 
     uint64_t saved = 0;
-    bool ok = parseCountsEnvelope(buf, rd, out, false, &saved) && out->count > 0;
+    bool ok = parseSharedCacheEnvelope(buf, rd, out, &saved) && out->count > 0;
     free(buf);
 
     if (ok) {
@@ -370,17 +596,37 @@ static void saveDiskCache(const VgcV2NextendoTable *tbl) {
     mkdir("sdmc:/config", 0777);
     mkdir("sdmc:/config/SwitchU", 0777);
 
-    const char *tmp_path = "sdmc:/config/SwitchU/nextendo_counts.json.tmp";
+    const char *tmp_path = "sdmc:/config/SwitchU/online_counts.json.tmp";
     FILE *f = fopen(tmp_path, "wb");
     if (!f) return;
 
     uint64_t now = getCurrentEpochSec();
-    fprintf(f, "{\"saved\":%llu,\"counts\":{", (unsigned long long)now);
+    fprintf(f, "{\"v\":2,\"saved\":%llu,\"counts\":{", (unsigned long long)now);
     for (int i = 0; i < tbl->count; i++) {
         fprintf(f, "%s\"%016llX\":%d",
                 (i > 0) ? "," : "",
                 (unsigned long long)tbl->entries[i].title_id,
                 tbl->entries[i].players);
+    }
+    fprintf(f, "},\"openpak\":{");
+    bool first = true;
+    for (int i = 0; i < tbl->count; i++) {
+        if (tbl->entries[i].openpak_players < 0) continue;
+        fprintf(f, "%s\"%016llX\":%d",
+                first ? "" : ",",
+                (unsigned long long)tbl->entries[i].title_id,
+                tbl->entries[i].openpak_players);
+        first = false;
+    }
+    fprintf(f, "},\"pando\":{");
+    first = true;
+    for (int i = 0; i < tbl->count; i++) {
+        if (tbl->entries[i].pando_players < 0) continue;
+        fprintf(f, "%s\"%016llX\":%d",
+                first ? "" : ",",
+                (unsigned long long)tbl->entries[i].title_id,
+                tbl->entries[i].pando_players);
+        first = false;
     }
     fprintf(f, "}}");
     fflush(f);
@@ -440,19 +686,37 @@ static bool fileExistsSimple(const char *path) {
     return (path && path[0] && stat(path, &st) == 0);
 }
 
-static long httpGetNextendo(VgcV2NextendoClient *cli, CURL *curl, const char *path, HttpBuf *out) {
-    if (!cli || !curl || !path || !out) return 0;
+static long httpGetHost(VgcV2NextendoClient *cli, CURL *curl,
+                        const char *base_url, const char *path,
+                        const char *preferred_cert,
+                        char *cached_cert, size_t cached_cert_sz,
+                        bool *cert_fallback_insecure,
+                        HttpBuf *out) {
+    if (!cli || !curl || !base_url || !path || !out) return 0;
     if (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) != 0) return 0;
 
     char url[256];
-    snprintf(url, sizeof(url), "%s%s", VGC_NX_HOST_URL, path);
+    snprintf(url, sizeof(url), "%s%s", base_url, path);
+
+    /* Preseleccionar certificado raiz verificado conocido si existe en la microSD */
+    if (cached_cert && cached_cert[0] == '\0' && preferred_cert && preferred_cert[0] &&
+        (!cert_fallback_insecure || !*cert_fallback_insecure)) {
+        char pref_path[192];
+        snprintf(pref_path, sizeof(pref_path), "%s%s", VGC_NX_CERTS_DIR, preferred_cert);
+        if (fileExistsSimple(pref_path)) {
+            snprintf(cached_cert, cached_cert_sz, "%s", pref_path);
+        }
+    }
 
     out->len = 0;
     if (out->data) out->data[0] = '\0';
 
+    struct curl_slist *hdrs = curl_slist_append(NULL, "Accept: application/json");
+
     curl_easy_reset(curl);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "XCI-Loader-NX");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
@@ -464,36 +728,37 @@ static long httpGetNextendo(VgcV2NextendoClient *cli, CURL *curl, const char *pa
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, httpProgressCb);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, (void *)&cli->stop_flag);
 
-    if (cli->cert_fallback_insecure) {
+    if (cert_fallback_insecure && *cert_fallback_insecure) {
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    } else if (cli->cached_cert_path[0]) {
-        curl_easy_setopt(curl, CURLOPT_CAINFO, cli->cached_cert_path);
+    } else if (cached_cert && cached_cert[0]) {
+        curl_easy_setopt(curl, CURLOPT_CAINFO, cached_cert);
     }
 
     CURLcode rc = curl_easy_perform(curl);
 
-    if (rc != CURLE_OK && isCertRefusedCode(rc) && !cli->cert_fallback_insecure &&
+    if (rc != CURLE_OK && isCertRefusedCode(rc) &&
+        (!cert_fallback_insecure || !*cert_fallback_insecure) &&
         __atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
-        /* Probar certificados raiz de HomeNX/CardsNX (Let's Encrypt / Google Trust Services) */
         bool resolved = false;
         for (size_t i = 0; i < sizeof(kRootCertFiles) / sizeof(kRootCertFiles[0]); i++) {
             if (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) != 0) break;
             char cpath[192];
             snprintf(cpath, sizeof(cpath), "%s%s", VGC_NX_CERTS_DIR, kRootCertFiles[i]);
             if (!fileExistsSimple(cpath)) continue;
+            if (cached_cert && strcmp(cached_cert, cpath) == 0) continue;
             out->len = 0;
             if (out->data) out->data[0] = '\0';
             curl_easy_setopt(curl, CURLOPT_CAINFO, cpath);
             rc = curl_easy_perform(curl);
             if (rc == CURLE_OK) {
-                snprintf(cli->cached_cert_path, sizeof(cli->cached_cert_path), "%s", cpath);
+                if (cached_cert) snprintf(cached_cert, cached_cert_sz, "%s", cpath);
                 resolved = true;
                 break;
             }
             if (!isCertRefusedCode(rc)) break;
         }
-        /* Respaldo para instalaciones standalone sin SwitchU/cards/certs: consulta publica de solo lectura */
+        /* Respaldo para instalaciones standalone sin SwitchU/cards/certs: consulta publica solo lectura */
         if (!resolved && isCertRefusedCode(rc) &&
             __atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
             out->len = 0;
@@ -502,11 +767,13 @@ static long httpGetNextendo(VgcV2NextendoClient *cli, CURL *curl, const char *pa
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
             rc = curl_easy_perform(curl);
-            if (rc == CURLE_OK) {
-                cli->cert_fallback_insecure = true;
+            if (rc == CURLE_OK && cert_fallback_insecure) {
+                *cert_fallback_insecure = true;
             }
         }
     }
+
+    curl_slist_free_all(hdrs);
 
     if (rc != CURLE_OK) return 0;
     long status = 0;
@@ -514,7 +781,6 @@ static long httpGetNextendo(VgcV2NextendoClient *cli, CURL *curl, const char *pa
     return status;
 }
 
-#ifdef __SWITCH__
 static Mutex g_net_mutex;
 static bool  g_net_initialized = false;
 
@@ -545,17 +811,14 @@ void vgcV2NetShutdown(void) {
     }
     mutexUnlock(&g_net_mutex);
 }
-#else
-bool vgcV2NetEnsureInit(void) { return false; }
-void vgcV2NetShutdown(void) {}
-#endif
 
 static void nextendoWorkerFunc(void *arg) {
     VgcV2NextendoClient *cli = (VgcV2NextendoClient *)arg;
     if (!cli) return;
 
     tableClear(&cli->worker_out);
-    bool any = false;
+    bool openpak_ok = false;
+    bool pando_ok   = false;
 
     if (!cli->net_started) {
         cli->net_started = vgcV2NetEnsureInit();
@@ -566,29 +829,46 @@ static void nextendoWorkerFunc(void *arg) {
         if (curl) {
             HttpBuf body = { NULL, 0, 0 };
 
-            /* 1. Conteos principales agregados */
-            if (httpGetNextendo(cli, curl, "/api/online-counts", &body) == 200 && body.data) {
-                if (parseCountsEnvelope(body.data, body.len, &cli->worker_out, false, NULL)) {
-                    any = true;
+            /* 1. OpenPak: /api/v1/switch/home (fallback /api/v1/status) */
+            if (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
+                if (httpGetHost(cli, curl, VGC_OPENPAK_HOST_URL, "/api/v1/switch/home",
+                                "gts-root-r4.pem",
+                                cli->cached_cert_openpak, sizeof(cli->cached_cert_openpak),
+                                &cli->cert_fallback_openpak, &body) == 200 && body.data) {
+                    if (parseOpenPakResponse(body.data, body.len, &cli->worker_out, false)) {
+                        openpak_ok = true;
+                    }
+                }
+                if (!openpak_ok && __atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
+                    if (httpGetHost(cli, curl, VGC_OPENPAK_HOST_URL, "/api/v1/status",
+                                    "gts-root-r4.pem",
+                                    cli->cached_cert_openpak, sizeof(cli->cached_cert_openpak),
+                                    &cli->cert_fallback_openpak, &body) == 200 && body.data) {
+                        if (parseOpenPakResponse(body.data, body.len, &cli->worker_out, true)) {
+                            openpak_ok = true;
+                        }
+                    }
                 }
             }
 
-            /* 2. Conteos de catalogo (Nintendo Classics & titulos de catalogo) */
-            if (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0 &&
-                httpGetNextendo(cli, curl, "/service-catalog/v1/online-counts", &body) == 200 && body.data) {
-                if (parseCountsEnvelope(body.data, body.len, &cli->worker_out, true, NULL)) {
-                    any = true;
+            /* 2. Pando Network: /api/online-games (fallback /api/online-counts) */
+            if (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
+                if (httpGetHost(cli, curl, VGC_PANDO_HOST_URL, "/api/online-games",
+                                "isrg-root-x1.pem",
+                                cli->cached_cert_pando, sizeof(cli->cached_cert_pando),
+                                &cli->cert_fallback_pando, &body) == 200 && body.data) {
+                    if (parsePandoGamesResponse(body.data, body.len, &cli->worker_out)) {
+                        pando_ok = true;
+                    }
                 }
-            }
-
-            /* 3. Servidores dedicados individuales */
-            for (size_t i = 0; i < sizeof(kNextendoOwn) / sizeof(kNextendoOwn[0]); i++) {
-                if (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) != 0) break;
-                if (httpGetNextendo(cli, curl, kNextendoOwn[i].path, &body) == 200 && body.data) {
-                    int conn = 0;
-                    if (parseOwnServerResponse(body.data, body.len, kNextendoOwn[i].needs_online, &conn)) {
-                        tablePut(&cli->worker_out, kNextendoOwn[i].id, conn, false);
-                        any = true;
+                if (!pando_ok && __atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0) {
+                    if (httpGetHost(cli, curl, VGC_PANDO_HOST_URL, "/api/online-counts",
+                                    "isrg-root-x1.pem",
+                                    cli->cached_cert_pando, sizeof(cli->cached_cert_pando),
+                                    &cli->cert_fallback_pando, &body) == 200 && body.data) {
+                        if (parsePandoCountsResponse(body.data, body.len, &cli->worker_out)) {
+                            pando_ok = true;
+                        }
                     }
                 }
             }
@@ -598,7 +878,7 @@ static void nextendoWorkerFunc(void *arg) {
         }
     }
 
-    bool ok = any && (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0);
+    bool ok = (openpak_ok || pando_ok) && (__atomic_load_n(&cli->stop_flag, __ATOMIC_ACQUIRE) == 0);
     if (ok) {
         cli->worker_out.has_data = true;
     }
@@ -633,19 +913,22 @@ static void startWorkerThread(VgcV2NextendoClient *cli) {
         rc = threadCreate(&cli->worker_thread, nextendoWorkerFunc, cli, NULL, 0x30000, 0x2C, -2);
     }
     if (R_FAILED(rc)) {
-        vgcLog("[XCI-APP-V2][NEXTENDO] threadCreate fallo (0x%X).", rc);
+        vgcLog("[XCI-APP-V2][ONLINE] threadCreate fallo (0x%X).", rc);
         cli->next_poll_at += VGC_NX_POLL_RETRY_SEC;
         return;
     }
     rc = threadStart(&cli->worker_thread);
     if (R_FAILED(rc)) {
         threadClose(&cli->worker_thread);
-        vgcLog("[XCI-APP-V2][NEXTENDO] threadStart fallo (0x%X).", rc);
+        vgcLog("[XCI-APP-V2][ONLINE] threadStart fallo (0x%X).", rc);
         cli->next_poll_at += VGC_NX_POLL_RETRY_SEC;
         return;
     }
     cli->worker_active = true;
 }
+#else
+bool vgcV2NetEnsureInit(void) { return false; }
+void vgcV2NetShutdown(void) {}
 #endif /* __SWITCH__ */
 
 /* -------------------------------------------------------------------------- */
@@ -665,7 +948,7 @@ void vgcV2NextendoInit(VgcV2NextendoClient *cli) {
     }
 #endif
 
-    /* Cargar cache compartida con XCI Flow / CardsNX para restauracion instantanea */
+    /* Cargar cache compartida con HomeNX para restauracion instantanea */
     uint64_t saved_epoch = 0;
     VgcV2NextendoTable cached;
     memset(&cached, 0, sizeof(cached));
@@ -683,7 +966,7 @@ void vgcV2NextendoInit(VgcV2NextendoClient *cli) {
             } else {
                 cli->next_poll_at = 2.0f;
             }
-            vgcLog("[XCI-APP-V2][NEXTENDO] Cache cargada (%d juegos, edad=%llu s, proximo sondeo en %.1f s).",
+            vgcLog("[XCI-APP-V2][ONLINE] Cache OpenPak/Pando cargada (%d juegos, edad=%llu s, proximo sondeo en %.1f s).",
                    cli->table.count, (unsigned long long)age, cli->next_poll_at);
         }
     }
@@ -708,7 +991,7 @@ bool vgcV2NextendoUpdate(VgcV2NextendoClient *cli, float now_sec, float dt, bool
             saveDiskCache(&cli->table);
             cli->next_poll_at = now_sec + VGC_NX_POLL_OK_SEC;
             updated = true;
-            vgcLog("[XCI-APP-V2][NEXTENDO] Conteos actualizados desde red (%d juegos).", cli->table.count);
+            vgcLog("[XCI-APP-V2][ONLINE] Conteos OpenPak+Pando actualizados desde red (%d juegos).", cli->table.count);
         } else {
             cli->next_poll_at = now_sec + VGC_NX_POLL_RETRY_SEC;
         }
@@ -765,10 +1048,6 @@ void vgcV2NextendoShutdown(VgcV2NextendoClient *cli) {
 #endif
 }
 
-static bool isValidSwitchTitleId(uint64_t tid) {
-    return (tid != 0 && (tid >> 56) < 0xFDULL);
-}
-
 static uint64_t extractHexTitleIdFromName(const char *name) {
     if (!name) return 0;
     for (const char *p = name; *p; p++) {
@@ -790,24 +1069,25 @@ static uint64_t extractHexTitleIdFromName(const char *name) {
     return 0;
 }
 
-bool vgcV2NextendoLookup(const VgcV2NextendoTable *tbl, uint64_t title_id, int *out_players) {
+bool vgcV2OnlineLookupBreakdown(const VgcV2NextendoTable *tbl, uint64_t title_id,
+                                int *out_openpak, int *out_pando, int *out_total) {
     if (!tbl || tbl->count <= 0 || !isValidSwitchTitleId(title_id)) return false;
-
-    for (int i = 0; i < tbl->count; i++) {
-        if (tbl->entries[i].title_id == title_id) {
-            if (out_players) *out_players = tbl->entries[i].players;
-            return true;
-        }
-    }
 
     uint64_t base = title_id & ~0xFFFULL;
     for (int i = 0; i < tbl->count; i++) {
-        if ((tbl->entries[i].title_id & ~0xFFFULL) == base) {
-            if (out_players) *out_players = tbl->entries[i].players;
+        if (tbl->entries[i].title_id == title_id ||
+            (tbl->entries[i].title_id & ~0xFFFULL) == base) {
+            if (out_openpak) *out_openpak = tbl->entries[i].openpak_players;
+            if (out_pando)   *out_pando   = tbl->entries[i].pando_players;
+            if (out_total)   *out_total   = tbl->entries[i].players;
             return true;
         }
     }
     return false;
+}
+
+bool vgcV2NextendoLookup(const VgcV2NextendoTable *tbl, uint64_t title_id, int *out_players) {
+    return vgcV2OnlineLookupBreakdown(tbl, title_id, NULL, NULL, out_players);
 }
 
 void vgcV2NextendoApplyToCatalog(const VgcV2NextendoTable *tbl, VgcV2Catalog *cat) {
@@ -816,13 +1096,57 @@ void vgcV2NextendoApplyToCatalog(const VgcV2NextendoTable *tbl, VgcV2Catalog *ca
         VgcV2GameEntry *g = &cat->games[i];
         g->has_nextendo     = false;
         g->nextendo_players = 0;
+        g->openpak_players  = -1;
+        g->pando_players    = -1;
         if (!tbl || tbl->count <= 0) continue;
 
         uint64_t tid = isValidSwitchTitleId(g->title_id) ? g->title_id : extractHexTitleIdFromName(g->filename);
-        int players = 0;
-        if (tid != 0 && vgcV2NextendoLookup(tbl, tid, &players) && players >= 0) {
+        int op = -1, pn = -1, total = 0;
+        if (tid != 0 && vgcV2OnlineLookupBreakdown(tbl, tid, &op, &pn, &total) && total >= 0) {
             g->has_nextendo     = true;
-            g->nextendo_players = players;
+            g->nextendo_players = total;
+            g->openpak_players  = op;
+            g->pando_players    = pn;
         }
+    }
+}
+
+static void formatCountCommas(int n, char *out, size_t out_sz) {
+    if (n < 0) n = 0;
+    if (n >= 1000) {
+        snprintf(out, out_sz, "%d,%03d", n / 1000, n % 1000);
+    } else {
+        snprintf(out, out_sz, "%d", n);
+    }
+}
+
+void vgcV2FormatOnlineLabel(int openpak_players, int pando_players, int total_players,
+                            char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    char tbuf[24], obuf[24], pbuf[24];
+    if (openpak_players > 0 && pando_players > 0) {
+        int tot = openpak_players + pando_players;
+        formatCountCommas(tot, tbuf, sizeof(tbuf));
+        formatCountCommas(openpak_players, obuf, sizeof(obuf));
+        formatCountCommas(pando_players, pbuf, sizeof(pbuf));
+        snprintf(out, out_sz, "%s activos \xC2\xB7 OpenPak %s \xC2\xB7 Pando %s", tbuf, obuf, pbuf);
+    } else if (openpak_players > 0) {
+        formatCountCommas(openpak_players, obuf, sizeof(obuf));
+        if (openpak_players == 1) snprintf(out, out_sz, "1 jugador activo en OpenPak");
+        else                      snprintf(out, out_sz, "%s jugadores activos en OpenPak", obuf);
+    } else if (pando_players > 0) {
+        formatCountCommas(pando_players, pbuf, sizeof(pbuf));
+        if (pando_players == 1) snprintf(out, out_sz, "1 jugador activo en Pando");
+        else                    snprintf(out, out_sz, "%s jugadores activos en Pando", pbuf);
+    } else if (openpak_players == 0 && pando_players == 0) {
+        snprintf(out, out_sz, "0 jugadores activos (OpenPak / Pando)");
+    } else if (openpak_players == 0) {
+        snprintf(out, out_sz, "0 jugadores activos en OpenPak");
+    } else if (pando_players == 0) {
+        snprintf(out, out_sz, "0 jugadores activos en Pando");
+    } else {
+        formatCountCommas(total_players, tbuf, sizeof(tbuf));
+        if (total_players == 1) snprintf(out, out_sz, "1 jugador activo online");
+        else                    snprintf(out, out_sz, "%s jugadores activos online", tbuf);
     }
 }

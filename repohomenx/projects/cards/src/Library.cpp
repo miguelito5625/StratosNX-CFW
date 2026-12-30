@@ -55,9 +55,10 @@ namespace {
 
 constexpr const char* kCacheDir = "sdmc:/config/SwitchU/cards";
 constexpr const char* kSettings = "sdmc:/config/SwitchU/settings.json";
-constexpr const char* kNextendoCache = "sdmc:/config/SwitchU/nextendo_counts.json";
+constexpr const char* kOnlineCache = "sdmc:/config/SwitchU/online_counts.json";
 constexpr const char* kSteamGridDb = "https://www.steamgriddb.com/api/v2";
-constexpr const char* kNextendo = "https://nextendo.network";
+constexpr const char* kOpenPak = "https://openpak.org";
+constexpr const char* kPando = "https://pandoproject.net";
 
 std::uint64_t currentEpochSec() {
     u64 posix = 0;
@@ -1829,71 +1830,282 @@ bool removedNotice(const std::uint8_t* rgba, int w, int h) {
 
 namespace {
 
-struct NextendoOwnEndpoint {
-    const char* path;
-    std::uint64_t id;
-    bool needsOnline;
-};
+bool parseSwitchHexTitleId(const std::string& raw, std::uint64_t& outBaseId) {
+    outBaseId = 0;
+    if (raw.size() != 16) return false;
+    for (unsigned char ch : raw) {
+        if (!std::isxdigit(ch)) return false;
+    }
+    char* ep = nullptr;
+    const std::uint64_t id = std::strtoull(raw.c_str(), &ep, 16);
+    if (!ep || *ep != '\0' || id == 0) return false;
+    if ((id >> 56) >= 0xFDULL) return false;
+    // Exclude OpenPak internal homebrew/shop placeholder IDs (01FE...)
+    if ((id >> 48) == 0x01FEULL) return false;
+    outBaseId = id & ~0xFFFULL;
+    return outBaseId != 0;
+}
 
-constexpr NextendoOwnEndpoint kNextendoOwn[] = {
-    {"/game-stats/sm3dw", 0x010028600EBDA000ULL, false},
-    {"/game-stats/jamboree", 0x0100965017338000ULL, true},
-    {"/game-stats/stardew", 0x0100E65002BB8000ULL, true},
-    {"/game-stats/kirby", 0x0100A8E016236000ULL, true},
-    {"/game-stats/justdance22", 0x0100EA6014BB8000ULL, true},
-    {"/game-stats/uno-count", 0x0100B6E012EBE000ULL, false},
-};
+void addOpenPakCount(OnlineCountsMap& map, std::uint64_t baseId, int players) {
+    if (baseId == 0 || players < 0 || players > 10000000) return;
+    auto& entry = map[baseId];
+    if (entry.openpak < 0) entry.openpak = 0;
+    entry.openpak += players;
+}
+
+void addPandoCount(OnlineCountsMap& map, std::uint64_t baseId, int players) {
+    if (baseId == 0 || players < 0 || players > 10000000) return;
+    auto& entry = map[baseId];
+    if (entry.pando < 0) entry.pando = 0;
+    entry.pando += players;
+}
+
+void recomputeOnlineTotals(OnlineCountsSnapshot& snap) {
+    snap.openpakTotal = 0;
+    snap.pandoTotal = 0;
+    for (const auto& [tid, c] : snap.titles) {
+        (void)tid;
+        if (c.openpak > 0) snap.openpakTotal += c.openpak;
+        if (c.pando > 0) snap.pandoTotal += c.pando;
+    }
+}
+
+std::string formatWithCommas(int n) {
+    if (n >= 1000) {
+        char buf[32]{};
+        std::snprintf(buf, sizeof(buf), "%d,%03d", n / 1000, n % 1000);
+        return buf;
+    }
+    return std::to_string(std::max(0, n));
+}
 
 } // namespace
 
-// As nextendo.network's own pages count them (assets/js/*-counts.js): the
-// service's list, Nintendo Classics from its catalogue, and the games with
-// their own servers.
-bool nextendoOnline(std::map<std::uint64_t, int>& out, const std::atomic<bool>* stop) {
-    std::string body;
-    const long connTimeout = stop ? 5L : 10L;
-    const long reqTimeout  = stop ? 10L : 30L;
+std::string formatOnlinePlayersLabel(const OnlineTitleCounts& c) {
+    const int op = c.openpak;
+    const int pn = c.pando;
+    const int total = c.total();
+
+    if (op > 0 && pn > 0) {
+        return formatWithCommas(total) + " activos \xC2\xB7 OpenPak " + formatWithCommas(op)
+             + " \xC2\xB7 Pando " + formatWithCommas(pn);
+    }
+    if (op > 0) {
+        return (op == 1) ? "1 jugador activo en OpenPak"
+                         : (formatWithCommas(op) + " jugadores activos en OpenPak");
+    }
+    if (pn > 0) {
+        return (pn == 1) ? "1 jugador activo en Pando"
+                         : (formatWithCommas(pn) + " jugadores activos en Pando");
+    }
+    if (op == 0 && pn == 0) {
+        return "0 jugadores activos (OpenPak / Pando)";
+    }
+    if (op == 0) {
+        return "0 jugadores activos en OpenPak";
+    }
+    if (pn == 0) {
+        return "0 jugadores activos en Pando";
+    }
+    return "0 jugadores activos";
+}
+
+bool fetchOnlinePlayers(OnlineCountsSnapshot& out, const std::atomic<bool>* stop) {
+    out = {};
     auto stopped = [&]() { return stop && stop->load(std::memory_order_relaxed); };
-    auto readCounts = [&out](const nlohmann::json& counts, bool onlyNew) {
-        if (!counts.is_object()) return;
-        for (auto it = counts.begin(); it != counts.end(); ++it) {
-            if (!it.value().is_number_integer()) continue;
-            const std::uint64_t id = std::strtoull(it.key().c_str(), nullptr, 16);
-            if (id && (!onlyNew || !out.count(id))) out[id] = it.value().get<int>();
-        }
-    };
-    out.clear();
-    bool any = false;
     if (stopped()) return false;
-    if (get(std::string(kNextendo) + "/api/online-counts", body, {}, stop, connTimeout, reqTimeout) == 200) {
-        try {
-            readCounts(nlohmann::json::parse(body).value("counts", nlohmann::json::object()), false);
-            any = true;
-        } catch (...) {
-        }
-    }
-    if (stopped()) return false;
-    if (get(std::string(kNextendo) + "/service-catalog/v1/online-counts", body, {}, stop, connTimeout, reqTimeout) == 200) {
-        try {
-            readCounts(nlohmann::json::parse(body).value("counts", nlohmann::json::object()), true);
-            any = true;
-        } catch (...) {
-        }
-    }
-    for (const auto& own : kNextendoOwn) {
-        if (stopped()) return false;
-        if (get(std::string(kNextendo) + own.path, body, {}, stop, connTimeout, reqTimeout) != 200) continue;
-        try {
-            const auto j = nlohmann::json::parse(body);
-            if (own.needsOnline && !j.value("online", false)) continue;
-            if (j.contains("connected") && j["connected"].is_number_integer()) {
-                out[own.id] = j["connected"].get<int>();
-                any = true;
+
+    const long connTimeout = stop ? 5L : 8L;
+    const long reqTimeout  = stop ? 10L : 15L;
+    const std::vector<std::string> headers = {"Accept: application/json"};
+
+    // Pre-select known verified root CAs shipped in switch/SwitchU/cards/certs/
+    switchu::tls::preferRoot(kOpenPak, "gts-root-r4.pem");
+    switchu::tls::preferRoot(kPando, "isrg-root-x1.pem");
+
+    std::string body;
+
+    // 1. OpenPak: primary endpoint built for Switch HOME menus (/api/v1/switch/home, 30s cached)
+    if (!stopped()) {
+        if (get(std::string(kOpenPak) + "/api/v1/switch/home", body, headers, stop, connTimeout, reqTimeout) == 200) {
+            try {
+                const auto j = nlohmann::json::parse(body);
+                if (j.is_object() && j.contains("titles") && j["titles"].is_array()) {
+                    for (const auto& item : j["titles"]) {
+                        if (!item.is_object()) continue;
+                        const std::string tidStr = item.value("title_id", std::string{});
+                        std::uint64_t baseId = 0;
+                        if (!parseSwitchHexTitleId(tidStr, baseId)) continue;
+                        const int players = item.value("players", 0);
+                        const bool supported = item.value("supported", false);
+                        if (players > 0 || supported) {
+                            addOpenPakCount(out.titles, baseId, std::max(0, players));
+                        }
+                    }
+                    out.openpakOk = true;
+                }
+            } catch (...) {
             }
-        } catch (...) {
+        }
+        // Fallback: compact /api/v1/status (active players only, filtered by namespace == "switch")
+        if (!out.openpakOk && !stopped()) {
+            if (get(std::string(kOpenPak) + "/api/v1/status", body, headers, stop, connTimeout, reqTimeout) == 200) {
+                try {
+                    const auto j = nlohmann::json::parse(body);
+                    if (j.is_object() && j.contains("titles") && j["titles"].is_array()) {
+                        for (const auto& item : j["titles"]) {
+                            if (!item.is_object()) continue;
+                            if (item.value("namespace", std::string{}) != "switch") continue;
+                            const std::string tidStr = item.value("title_id", std::string{});
+                            std::uint64_t baseId = 0;
+                            if (!parseSwitchHexTitleId(tidStr, baseId)) continue;
+                            const int players = item.value("players", 0);
+                            if (players >= 0) {
+                                addOpenPakCount(out.titles, baseId, players);
+                            }
+                        }
+                        out.openpakOk = true;
+                    }
+                } catch (...) {
+                }
+            }
         }
     }
-    return any && !stopped();
+
+    // 2. Pando Network: normalized per-game list (/api/online-games), fallback /api/online-counts (+= merge)
+    if (!stopped()) {
+        if (get(std::string(kPando) + "/api/online-games", body, headers, stop, connTimeout, reqTimeout) == 200) {
+            try {
+                const auto j = nlohmann::json::parse(body);
+                if (j.is_object() && j.contains("games") && j["games"].is_array()) {
+                    for (const auto& item : j["games"]) {
+                        if (!item.is_object()) continue;
+                        const std::string tidStr = item.value("title_id", std::string{});
+                        std::uint64_t baseId = 0;
+                        if (!parseSwitchHexTitleId(tidStr, baseId)) continue;
+                        if (!item.contains("players") || !item["players"].is_number_integer()) continue;
+                        const int players = item["players"].get<int>();
+                        if (players >= 0) {
+                            addPandoCount(out.titles, baseId, players);
+                        }
+                    }
+                    out.pandoOk = true;
+                }
+            } catch (...) {
+            }
+        }
+        // Fallback: /api/online-counts (must accumulate case-insensitive duplicate hex keys!)
+        if (!out.pandoOk && !stopped()) {
+            if (get(std::string(kPando) + "/api/online-counts", body, headers, stop, connTimeout, reqTimeout) == 200) {
+                try {
+                    const auto j = nlohmann::json::parse(body);
+                    const auto counts = j.value("counts", nlohmann::json::object());
+                    if (counts.is_object()) {
+                        for (auto it = counts.begin(); it != counts.end(); ++it) {
+                            if (!it.value().is_number_integer()) continue;
+                            std::uint64_t baseId = 0;
+                            if (!parseSwitchHexTitleId(it.key(), baseId)) continue;
+                            const int players = it.value().get<int>();
+                            if (players >= 0) {
+                                addPandoCount(out.titles, baseId, players);
+                            }
+                        }
+                        out.pandoOk = true;
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    }
+
+    recomputeOnlineTotals(out);
+    return (out.openpakOk || out.pandoOk) && !stopped();
+}
+
+bool loadOnlineCache(OnlineCountsSnapshot& out, std::uint64_t& savedEpochSec) {
+    out = {};
+    savedEpochSec = 0;
+    try {
+        std::ifstream in(kOnlineCache);
+        if (!in) return false;
+        const auto j = nlohmann::json::parse(in, nullptr, false);
+        if (!j.is_object()) return false;
+        savedEpochSec = j.value("saved", std::uint64_t{0});
+
+        const auto op = j.value("openpak", nlohmann::json::object());
+        if (op.is_object()) {
+            for (auto it = op.begin(); it != op.end(); ++it) {
+                if (!it.value().is_number_integer()) continue;
+                std::uint64_t baseId = 0;
+                if (!parseSwitchHexTitleId(it.key(), baseId)) continue;
+                const int n = it.value().get<int>();
+                if (n >= 0) addOpenPakCount(out.titles, baseId, n);
+            }
+            out.openpakOk = !op.empty();
+        }
+        const auto pn = j.value("pando", nlohmann::json::object());
+        if (pn.is_object()) {
+            for (auto it = pn.begin(); it != pn.end(); ++it) {
+                if (!it.value().is_number_integer()) continue;
+                std::uint64_t baseId = 0;
+                if (!parseSwitchHexTitleId(it.key(), baseId)) continue;
+                const int n = it.value().get<int>();
+                if (n >= 0) addPandoCount(out.titles, baseId, n);
+            }
+            out.pandoOk = !pn.empty();
+        }
+        // Fallback if only flat counts object is present
+        if (out.titles.empty()) {
+            const auto counts = j.value("counts", nlohmann::json::object());
+            if (counts.is_object()) {
+                for (auto it = counts.begin(); it != counts.end(); ++it) {
+                    if (!it.value().is_number_integer()) continue;
+                    std::uint64_t baseId = 0;
+                    if (!parseSwitchHexTitleId(it.key(), baseId)) continue;
+                    const int n = it.value().get<int>();
+                    if (n >= 0) addOpenPakCount(out.titles, baseId, n);
+                }
+            }
+        }
+        recomputeOnlineTotals(out);
+        return !out.titles.empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+void saveOnlineCache(const OnlineCountsSnapshot& snap) {
+    if (snap.titles.empty()) return;
+    try {
+        nlohmann::json cmap = nlohmann::json::object();
+        nlohmann::json opMap = nlohmann::json::object();
+        nlohmann::json pnMap = nlohmann::json::object();
+        for (const auto& [id, c] : snap.titles) {
+            const std::string key = hexId(id);
+            cmap[key] = c.total();
+            if (c.openpak >= 0) opMap[key] = c.openpak;
+            if (c.pando >= 0) pnMap[key] = c.pando;
+        }
+        nlohmann::json j = {
+            {"v", 2},
+            {"saved", currentEpochSec()},
+            {"counts", std::move(cmap)},
+            {"openpak", std::move(opMap)},
+            {"pando", std::move(pnMap)},
+        };
+        writeLater(kOnlineCache, j.dump());
+    } catch (...) {
+    }
+}
+
+bool nextendoOnline(std::map<std::uint64_t, int>& out, const std::atomic<bool>* stop) {
+    out.clear();
+    OnlineCountsSnapshot snap;
+    if (!fetchOnlinePlayers(snap, stop)) return false;
+    for (const auto& [id, c] : snap.titles) {
+        out[id] = c.total();
+    }
+    return true;
 }
 
 bool nextendoOnline(std::map<std::uint64_t, int>& out) {
@@ -1905,109 +2117,35 @@ bool nextendoOnlineForTitle(std::uint64_t titleId, int& outCount, bool& outSuppo
     outCount = -1;
     outSupported = false;
     if (titleId == 0) return false;
-    auto stopped = [&]() { return stop && stop->load(std::memory_order_relaxed); };
-    if (stopped()) return false;
-
-    const std::uint64_t base = titleId & ~0xFFFULL;
-    std::string body;
-
-    // 1. Dedicated per-game server endpoint (1 single lightweight GET)
-    for (const auto& own : kNextendoOwn) {
-        if ((own.id & ~0xFFFULL) == base) {
-            if (get(std::string(kNextendo) + own.path, body, {}, stop, 5L, 10L) != 200) return false;
-            try {
-                const auto j = nlohmann::json::parse(body);
-                outSupported = true;
-                if (own.needsOnline && !j.value("online", false)) {
-                    outCount = 0;
-                    return true;
-                }
-                if (j.contains("connected") && j["connected"].is_number_integer()) {
-                    outCount = j["connected"].get<int>();
-                    return true;
-                }
-            } catch (...) {
-            }
-            return false;
-        }
+    OnlineCountsSnapshot snap;
+    if (!fetchOnlinePlayers(snap, stop)) return false;
+    OnlineTitleCounts c{};
+    if (findOnlineCounts(snap.titles, titleId, c)) {
+        outSupported = true;
+        outCount = c.total();
     }
-
-    auto extractMatch = [&](const nlohmann::json& counts) -> bool {
-        if (!counts.is_object()) return false;
-        for (auto it = counts.begin(); it != counts.end(); ++it) {
-            if (!it.value().is_number_integer()) continue;
-            const std::uint64_t id = std::strtoull(it.key().c_str(), nullptr, 16);
-            if (id == titleId || (id & ~0xFFFULL) == base) {
-                outSupported = true;
-                outCount = it.value().get<int>();
-                return true;
-            }
-        }
-        return false;
-    };
-
-    bool anyHttp = false;
-    // 2. Primary aggregated counts endpoint
-    if (get(std::string(kNextendo) + "/api/online-counts", body, {}, stop, 5L, 10L) == 200) {
-        anyHttp = true;
-        try {
-            if (extractMatch(nlohmann::json::parse(body).value("counts", nlohmann::json::object()))) {
-                return true;
-            }
-        } catch (...) {
-        }
-    }
-    if (stopped()) return false;
-
-    // 3. Secondary catalog counts endpoint (Nintendo Classics & catalog titles)
-    if (get(std::string(kNextendo) + "/service-catalog/v1/online-counts", body, {}, stop, 5L, 10L) == 200) {
-        anyHttp = true;
-        try {
-            if (extractMatch(nlohmann::json::parse(body).value("counts", nlohmann::json::object()))) {
-                return true;
-            }
-        } catch (...) {
-        }
-    }
-    return anyHttp && !stopped();
+    return true;
 }
 
 bool loadNextendoCache(std::map<std::uint64_t, int>& out, std::uint64_t& savedEpochSec) {
     out.clear();
     savedEpochSec = 0;
-    try {
-        std::ifstream in(kNextendoCache);
-        if (!in) return false;
-        const auto j = nlohmann::json::parse(in, nullptr, false);
-        if (!j.is_object()) return false;
-        savedEpochSec = j.value("saved", std::uint64_t{0});
-        const auto counts = j.value("counts", nlohmann::json::object());
-        if (!counts.is_object()) return false;
-        for (auto it = counts.begin(); it != counts.end(); ++it) {
-            if (!it.value().is_number_integer()) continue;
-            const std::uint64_t id = std::strtoull(it.key().c_str(), nullptr, 16);
-            if (id) out[id] = it.value().get<int>();
-        }
-        return !out.empty();
-    } catch (...) {
-        return false;
+    OnlineCountsSnapshot snap;
+    if (!loadOnlineCache(snap, savedEpochSec)) return false;
+    for (const auto& [id, c] : snap.titles) {
+        out[id] = c.total();
     }
+    return !out.empty();
 }
 
 void saveNextendoCache(const std::map<std::uint64_t, int>& counts) {
     if (counts.empty()) return;
-    try {
-        nlohmann::json cmap = nlohmann::json::object();
-        for (const auto& [id, n] : counts) {
-            cmap[hexId(id)] = n;
-        }
-        nlohmann::json j = {
-            {"saved", currentEpochSec()},
-            {"counts", std::move(cmap)},
-        };
-        writeLater(kNextendoCache, j.dump());
-    } catch (...) {
+    OnlineCountsSnapshot snap;
+    for (const auto& [id, n] : counts) {
+        addOpenPakCount(snap.titles, id & ~0xFFFULL, n);
     }
+    recomputeOnlineTotals(snap);
+    saveOnlineCache(snap);
 }
 
 namespace {

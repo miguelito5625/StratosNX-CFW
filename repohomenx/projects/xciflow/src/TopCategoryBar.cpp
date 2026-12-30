@@ -873,19 +873,13 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
                    subFont, nxui::Color(0.94f, 0.98f, 1.0f, ma), textScale);
     }
 
-    // Second row directly below Update/Size: Nextendo active players pill for selected title
+    // Second row directly below Update/Size: OpenPak + Pando active players pill for selected title
     if (showNextendo) {
-        std::string countStr;
-        if (meta.nextendoPlayers >= 1000) {
-            char buf[24]{};
-            std::snprintf(buf, sizeof(buf), "%d,%03d", meta.nextendoPlayers / 1000, meta.nextendoPlayers % 1000);
-            countStr = buf;
-        } else {
-            countStr = std::to_string(meta.nextendoPlayers);
-        }
-        const std::string nxLabel = (meta.nextendoPlayers == 1)
-            ? "1 jugador activo en Nextendo"
-            : (countStr + " jugadores activos en Nextendo");
+        const std::string nxLabel = meta.onlineCounts.supported()
+            ? cards::formatOnlinePlayersLabel(meta.onlineCounts)
+            : ((meta.nextendoPlayers == 1)
+                ? std::string("1 jugador activo online")
+                : (std::to_string(meta.nextendoPlayers) + " jugadores activos online"));
 
         const float nxScale = 0.76f;
         const float nxH = 27.f;

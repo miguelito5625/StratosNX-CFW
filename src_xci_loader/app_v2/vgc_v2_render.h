@@ -271,6 +271,8 @@ typedef struct {
     bool      meta_cached_inserted;
     bool      meta_cached_has_nx;
     int       meta_cached_nx_players;
+    int       meta_cached_op_players;
+    int       meta_cached_pn_players;
     uint64_t  meta_cached_size;
     float     meta_cached_theme;
     char      meta_cached_title[256];

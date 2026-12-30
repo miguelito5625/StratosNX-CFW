@@ -721,6 +721,27 @@ void GlossyIcon::onRender(nxui::Renderer& ren) {
         nxui::Vec2 p3 = { badgeCenter.x + triW * 0.65f, badgeCenter.y };
         ren.drawTriangle(p1, p2, p3, glow.withAlpha(0.98f * a));
     }
+
+    // OpenPak + Pando online players badge (top-right corner of game icons)
+    if (m_entryKind == GridEntryKind::Application && m_onlinePlayers > 0 && s > 0.5f && m_font) {
+        const std::string ctxt = (m_onlinePlayers > 999) ? "999+" : std::to_string(m_onlinePlayers);
+        const float sc = 0.56f * s;
+        const nxui::Vec2 csz = m_font->measure(ctxt);
+        const float bh = 20.f * s;
+        const float bw = std::max(34.f * s, 18.f * s + csz.x * sc + 8.f * s);
+        const nxui::Rect bp{r.x + r.width - bw - 7.f * s, r.y + 7.f * s, bw, bh};
+        ren.drawRoundedRect({bp.x + 1.f * s, bp.y + 2.f * s, bp.width, bp.height},
+                            nxui::Color(0.f, 0.f, 0.f, 0.42f * a), bh * 0.5f);
+        ren.drawRoundedRect(bp, nxui::Color(0.04f, 0.16f, 0.12f, 0.90f * a), bh * 0.5f);
+        ren.drawRoundedRectOutline(bp, nxui::Color(0.28f, 0.94f, 0.58f, 0.88f * a), bh * 0.5f, 1.2f * s);
+        const float breathe = 0.5f + 0.5f * std::sin(m_suspendPulse * 1.1f);
+        const nxui::Vec2 dc{bp.x + 9.5f * s, bp.y + bh * 0.5f};
+        ren.drawCircle(dc, (3.2f + 1.8f * breathe) * s,
+                       nxui::Color(0.22f, 0.98f, 0.56f, 0.28f * (1.f - breathe) * a), 14);
+        ren.drawCircle(dc, 3.1f * s, nxui::Color(0.24f, 0.98f, 0.58f, a), 14);
+        ren.drawText(ctxt, {bp.x + 16.5f * s, bp.y + (bh - csz.y * sc) * 0.5f - 0.5f * s},
+                     m_font, nxui::Color(0.96f, 1.f, 0.98f, a), sc);
+    }
 }
 
 void GlossyIcon::onContentRender(nxui::Renderer& ren) {

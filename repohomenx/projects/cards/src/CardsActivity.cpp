@@ -1152,8 +1152,27 @@ void CardsActivity::worker(int index) {
     } else {
         while (!m_netReady && !m_quit) svcSleepThread(5'000'000ULL);
     }
-    // (Nextendo's players not in the first seconds: the opening has enough to do.)
+    // (OpenPak + Pando players not in the first seconds: the opening has enough to do;
+    // restore shared disk cache immediately so badges appear without waiting for the network.)
     std::uint64_t countsAt = armTicksToNs(armGetSystemTick()) / 1000000ULL + 8000, statusAt = 0, logAt = 0, freeAt = 0, tempAt = 0;
+    if (index == 0 && m_wantPlayers.load()) {
+        OnlineCountsSnapshot cached;
+        std::uint64_t savedEpoch = 0;
+        if (loadOnlineCache(cached, savedEpoch) && !cached.empty()) {
+            const std::uint64_t nowEpoch = static_cast<std::uint64_t>(std::time(nullptr));
+            const std::uint64_t age = (nowEpoch > 0 && savedEpoch > 0 && nowEpoch >= savedEpoch)
+                ? (nowEpoch - savedEpoch) : 0ULL;
+            if (age <= 900ULL) {
+                if (age < 120ULL) {
+                    const std::uint64_t remMs = (150ULL - age) * 1000ULL;
+                    countsAt = armTicksToNs(armGetSystemTick()) / 1000000ULL + std::max<std::uint64_t>(8000ULL, remMs);
+                }
+                std::lock_guard<std::mutex> lk(m_mu);
+                m_playersIn = std::move(cached);
+                m_playersFresh = true;
+            }
+        }
+    }
     std::string lastFree;
     int lastTemp = -1;
     unsigned wakeGen = 0;
@@ -1265,13 +1284,14 @@ void CardsActivity::worker(int index) {
                 key = m_key; // (Settings > Pictures can change it: copied under the lock)
             }
         }
-        if (!haveJob) { // pictures first; Nextendo's players every 3 minutes, when they're shown and awake
+        if (!haveJob) { // pictures first; OpenPak + Pando players every 3 minutes, when shown and awake
             if (index == 0 && m_netUp && !asleep && m_wantPlayers.load() && now >= countsAt) {
-                countsAt = now + 180000; // (a connection each time: every 3 minutes is plenty)
-                std::map<std::uint64_t, int> counts;
-                if (nextendoOnline(counts)) {
+                countsAt = now + 180000; // (every 3 minutes is plenty for OpenPak + Pando)
+                OnlineCountsSnapshot snap;
+                if (fetchOnlinePlayers(snap)) {
+                    saveOnlineCache(snap);
                     std::lock_guard<std::mutex> lk(m_mu);
-                    m_playersIn = std::move(counts);
+                    m_playersIn = std::move(snap);
                     m_playersFresh = true;
                 }
             }
@@ -1530,11 +1550,12 @@ void CardsActivity::takeArt() {
         for (size_t i = 0; i < n; ++i) done.push_back(std::move(m_done[i]));
         m_done.erase(m_done.begin(), m_done.begin() + static_cast<std::ptrdiff_t>(n));
         if (m_playersFresh) {
-            m_players = m_playersIn;
+            m_players = m_playersIn.titles;
+            m_openpakTotal = m_playersIn.openpakTotal;
+            m_pandoTotal = m_playersIn.pandoTotal;
+            m_playersTotal = m_playersIn.totalPlayers();
             m_playersFresh = false;
             app().requestRedraw();
-            m_playersTotal = 0;
-            for (const auto& p : m_players) m_playersTotal += p.second;
         }
         if (m_statusFresh) {
             m_statusFresh = false;
@@ -6202,8 +6223,8 @@ void CardsActivity::buildSettings() {
     look.rows.push_back(toggle("Temperature in the bar", [this]() { return m_settings.showTemp; },
         [this, save]() { m_settings.showTemp = !m_settings.showTemp; save(); },
         "Red, and a warning, when the Switch gets hot"));
-    look.rows.push_back(toggle("Nextendo players", [this]() { return m_settings.players; },
-        [this, save]() { m_settings.players = !m_settings.players; save(); }, "Green dots on games played online now"));
+    look.rows.push_back(toggle("Online players (OpenPak / Pando)", [this]() { return m_settings.players; },
+        [this, save]() { m_settings.players = !m_settings.players; save(); }, "Green dots on games played online on OpenPak & Pando"));
 #ifdef SWITCHU_MENU
     { // Read when HOME starts (HomeNX's main.cpp): 1920x1080 when docked.
         std::string want;
@@ -7953,8 +7974,11 @@ void CardsActivity::activateTop(int index) {
             break;
         case kTopUser: openUsers(); break;
         case kTopPlayers:
-            say(m_playersTotal < 0 ? "Counting Nextendo players..."
-                                   : trf("{n} players online in Nextendo.", {std::to_string(m_playersTotal)}));
+            say(m_playersTotal < 0
+                    ? "Counting online players (OpenPak / Pando)..."
+                    : (std::to_string(m_playersTotal) + " players online (OpenPak: "
+                       + std::to_string(m_openpakTotal) + " \xC2\xB7 Pando: "
+                       + std::to_string(m_pandoTotal) + ")"));
             break;
         case kTopBell: openNotifications(); break;
         case kTopMusic: openMusic(); break;
@@ -10084,9 +10108,10 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
         }
 
         if (!m_settings.players) continue;
-        auto p = m_players.find(page[(size_t)i].id);
-        if (p == m_players.end() || p->second <= 0) continue;
-        const std::string n = std::to_string(p->second);
+        const std::uint64_t onlineTid = nextendoTitleId(g);
+        OnlineTitleCounts oc{};
+        if (onlineTid == 0 || !findOnlineCounts(m_players, onlineTid, oc) || oc.total() <= 0) continue;
+        const std::string n = std::to_string(oc.total());
         const nxui::Rect badge{card.x + 14.f, card.y + 14.f, 34.f + measured(m_fCount, n).x + 14.f, 34.f};
         frost(r, badge, 17.f, nxui::Color(0.05f, 0.07f, 0.09f, 0.42f * alpha));
         r.drawRoundedRectOutline(badge, nxui::Color(1.f, 1.f, 1.f, 0.16f * alpha), 17.f, 1.5f);

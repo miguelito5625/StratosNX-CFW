@@ -418,7 +418,7 @@ void QLaunchHomeBackdrop::drawTopBar(nxui::Renderer& r, nxui::Font* subFont,
 
 void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeTileEntry>& tiles,
                                       xciflow::CartridgeArtCache& artCache, nxui::Font* titleFont,
-                                      nxui::Font* subFont, const DrawParams& p) const {
+                                      nxui::Font* subFont, nxui::Font* badgeFont, const DrawParams& p) const {
     const nxui::Color emptyFill = p.darkMode
         ? nxui::Color(0.22f, 0.23f, 0.25f, 1.f)
         : nxui::Color(0.855f, 0.855f, 0.855f, 1.f);
@@ -477,6 +477,36 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
             r.drawRoundedRectOutline(rc, p.darkMode ? nxui::Color(1.f, 1.f, 1.f, 0.08f)
                                                     : nxui::Color(0.f, 0.f, 0.f, 0.08f), 3.f, 1.f);
 
+            // OpenPak + Pando online player badge in upper-right corner of main Switch tile
+            cards::OnlineTitleCounts tileOnline{};
+            bool hasTileOnline = false;
+            if (p.onlinePlayers && !p.onlinePlayers->empty()) {
+                const std::uint64_t nxTid = cards::nextendoTitleId(entry.game);
+                if (nxTid != 0 && cards::findOnlineCounts(*p.onlinePlayers, nxTid, tileOnline)) {
+                    hasTileOnline = true;
+                }
+            }
+            if (hasTileOnline && tileOnline.total() > 0 && badgeFont) {
+                const int cnt = tileOnline.total();
+                const std::string ctxt = (cnt > 999) ? "999+" : std::to_string(cnt);
+                constexpr float bsc = 0.66f;
+                const nxui::Vec2 csz = badgeFont->measure(ctxt);
+                const float bh = 22.f;
+                const float bw = std::max(38.f, 20.f + csz.x * bsc + 9.f);
+                const nxui::Rect bp{rc.x + rc.width - bw - 8.f, rc.y + 8.f, bw, bh};
+                r.drawRoundedRect({bp.x + 1.f, bp.y + 2.f, bp.width, bp.height},
+                                  nxui::Color(0.f, 0.f, 0.f, 0.42f), bh * 0.5f);
+                r.drawRoundedRect(bp, nxui::Color(0.04f, 0.16f, 0.12f, 0.90f), bh * 0.5f);
+                r.drawRoundedRectOutline(bp, nxui::Color(0.28f, 0.94f, 0.58f, 0.88f), bh * 0.5f, 1.2f);
+                const float breathe = 0.5f + 0.5f * std::sin(p.nowSec * 3.0f);
+                const nxui::Vec2 dc{bp.x + 10.f, bp.y + bh * 0.5f};
+                r.drawCircle(dc, 3.6f + 2.0f * breathe,
+                             nxui::Color(0.22f, 0.98f, 0.56f, 0.28f * (1.f - breathe)), 16);
+                r.drawCircle(dc, 3.4f, nxui::Color(0.24f, 0.98f, 0.58f, 1.f), 16);
+                r.drawText(ctxt, {bp.x + 18.f, bp.y + (bh - csz.y * bsc) * 0.5f - 0.5f},
+                           badgeFont, nxui::Color(0.96f, 1.f, 0.98f, 1.f), bsc);
+            }
+
             // Mounted / Running micro status strip at bottom of tile when overlay is closed
             if (entry.isRunning) {
                 const char* txt = "En ejecucion";
@@ -529,6 +559,34 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
                         drawGamecardMiniIcon(r, tx, ty + 4.f, 20.f, accent);
                     }
                     r.drawText(display, {tx + iconPad, ty}, titleFont, accent, tScale);
+                }
+
+                // Compact OpenPak + Pando breakdown pill centered beneath the focused Switch tile
+                if (hasTileOnline && badgeFont) {
+                    const std::string onlineLbl = cards::formatOnlinePlayersLabel(tileOnline);
+                    constexpr float osc = 0.64f;
+                    const nxui::Vec2 osz = badgeFont->measure(onlineLbl);
+                    const float oh = 22.f;
+                    const float ow = std::min(360.f, 22.f + osz.x * osc + 12.f);
+                    const float ox = std::clamp(rc.x + (rc.width - ow) * 0.5f, 24.f, 1256.f - ow);
+                    const float oy = rc.bottom() + 9.f;
+                    const bool active = tileOnline.total() > 0;
+                    const nxui::Rect opPill{ox, oy, ow, oh};
+                    const nxui::Color fillCol = active
+                        ? (p.darkMode ? nxui::Color(0.05f, 0.18f, 0.12f, 0.92f)
+                                      : nxui::Color(0.06f, 0.36f, 0.22f, 0.92f))
+                        : (p.darkMode ? nxui::Color(0.14f, 0.17f, 0.21f, 0.88f)
+                                      : nxui::Color(0.24f, 0.28f, 0.33f, 0.86f));
+                    const nxui::Color rimCol = active
+                        ? nxui::Color(0.28f, 0.94f, 0.58f, 0.85f)
+                        : nxui::Color(0.55f, 0.65f, 0.74f, 0.65f);
+                    r.drawRoundedRect(opPill, fillCol, oh * 0.5f);
+                    r.drawRoundedRectOutline(opPill, rimCol, oh * 0.5f, 1.15f);
+                    const nxui::Vec2 dc{opPill.x + 11.f, opPill.y + oh * 0.5f};
+                    r.drawCircle(dc, 3.2f, active ? nxui::Color(0.26f, 0.98f, 0.58f, 1.f)
+                                                  : nxui::Color(0.62f, 0.76f, 0.86f, 0.9f), 14);
+                    r.drawText(onlineLbl, {opPill.x + 19.f, opPill.y + (oh - osz.y * osc) * 0.5f - 0.5f},
+                               badgeFont, nxui::Color(0.96f, 1.f, 0.98f, 1.f), osc);
                 }
             }
         } else {
@@ -689,7 +747,7 @@ void QLaunchHomeBackdrop::draw(nxui::Renderer& r,
     r.drawRect({0.f, 0.f, 1280.f, 720.f}, bgColor);
 
     drawTopBar(r, subFont, badgeFont, params);
-    drawGameRow(r, tiles, artCache, titleFont, subFont, params);
+    drawGameRow(r, tiles, artCache, titleFont, subFont, badgeFont, params);
     drawActionBar(r, subFont, badgeFont, params);
     drawBottomBar(r, subFont, badgeFont, params);
 

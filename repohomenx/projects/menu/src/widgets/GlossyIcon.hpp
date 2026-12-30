@@ -43,6 +43,8 @@ public:
 
     void setNotLaunchable(bool nl)  { m_notLaunchable = nl; }
     bool isNotLaunchable() const    { return m_notLaunchable; }
+    void setOnlinePlayers(int count) { m_onlinePlayers = std::max(0, count); }
+    int  onlinePlayers() const       { return m_onlinePlayers; }
     void setLoadingColor(const nxui::Color& color) { m_loadingColor = color; }
     void setEntryKind(GridEntryKind kind) { m_entryKind = kind; }
     GridEntryKind entryKind() const { return m_entryKind; }
@@ -146,6 +148,7 @@ private:
     bool        m_motionPaused = false;
     bool        m_isGameCard = false;
     bool        m_notLaunchable = false;
+    int         m_onlinePlayers = 0;
     nxui::Color m_loadingColor = nxui::Color::white();
     float       m_suspendPulse = 0.f;
     int         m_consoleBatteryPercent = 0;

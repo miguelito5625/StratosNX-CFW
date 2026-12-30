@@ -16,6 +16,7 @@
  */
 #include "vgc_v2_render.h"
 #include "vgc_v2_font.h"
+#include "vgc_v2_nextendo.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -3238,21 +3239,11 @@ static void drawSelectedGameMetaPills(uint32_t *fb, uint32_t stride_px, int fb_w
         if (out_info_y1) *out_info_y1 = top_y + pill_h;
     }
 
-    /* 4. Segunda fila centrada directamente debajo de Update/DLC/Tamano: jugadores activos en Nextendo (estilo XCI Flow) */
+    /* 4. Segunda fila centrada directamente debajo de Update/DLC/Tamano: jugadores activos en OpenPak / Pando */
     if (g->has_nextendo && g->nextendo_players >= 0) {
-        char count_str[24];
-        if (g->nextendo_players >= 1000) {
-            snprintf(count_str, sizeof(count_str), "%d,%03d",
-                     g->nextendo_players / 1000, g->nextendo_players % 1000);
-        } else {
-            snprintf(count_str, sizeof(count_str), "%d", g->nextendo_players);
-        }
-        char nx_label[64];
-        if (g->nextendo_players == 1) {
-            snprintf(nx_label, sizeof(nx_label), "1 jugador activo en Nextendo");
-        } else {
-            snprintf(nx_label, sizeof(nx_label), "%s jugadores activos en Nextendo", count_str);
-        }
+        char nx_label[96];
+        vgcV2FormatOnlineLabel(g->openpak_players, g->pando_players, g->nextendo_players,
+                               nx_label, sizeof(nx_label));
 
         const float nx_scale = 0.90f * S;
         const float nx_h     = 26.0f * S;
@@ -5156,15 +5147,20 @@ static void buildDetailsModalCache(VgcV2Renderer *r, const VgcV2Catalog *cat,
         drawTextBuffer(buf, stride_px, W, H, &g_font_badge_b, val_x, row_y, vbuf, pal->modal_subtitle, sc1, 0.0f, true);
         row_y += row_step;
 
-        /* Fila 4: DLC y Nextendo */
+        /* Fila 4: DLC y jugadores online (OpenPak / Pando) */
         drawTextBuffer(buf, stride_px, W, H, &g_font_badge, rx, row_y, "Extras:", pal->modal_muted, sc1, 0.0f, true);
-        if (g->has_dlc && g->has_nextendo) {
-            snprintf(vbuf, sizeof(vbuf), "%u DLC \xE2\x80\x94 Nextendo: %d activos",
-                     (unsigned)g->dlc_count, g->nextendo_players);
+        if (g->has_nextendo) {
+            char online_lbl[96];
+            vgcV2FormatOnlineLabel(g->openpak_players, g->pando_players, g->nextendo_players,
+                                   online_lbl, sizeof(online_lbl));
+            if (g->has_dlc) {
+                snprintf(vbuf, sizeof(vbuf), "%u DLC \xE2\x80\x94 %s",
+                         (unsigned)g->dlc_count, online_lbl);
+            } else {
+                snprintf(vbuf, sizeof(vbuf), "%s", online_lbl);
+            }
         } else if (g->has_dlc) {
             snprintf(vbuf, sizeof(vbuf), "%u DLC instalados", (unsigned)g->dlc_count);
-        } else if (g->has_nextendo) {
-            snprintf(vbuf, sizeof(vbuf), "Nextendo: %d jugadores activos", g->nextendo_players);
         } else {
             snprintf(vbuf, sizeof(vbuf), "Sin DLC detectados");
         }
@@ -5937,6 +5933,8 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                               (r->meta_cached_inserted != show_ins) ||
                               (r->meta_cached_has_nx != g->has_nextendo) ||
                               (r->meta_cached_nx_players != g->nextendo_players) ||
+                              (r->meta_cached_op_players != g->openpak_players) ||
+                              (r->meta_cached_pn_players != g->pando_players) ||
                               (r->meta_cached_size != g_sz) ||
                               (fabsf(r->meta_cached_theme - theme_t) > 0.002f) ||
                               (strcmp(r->meta_cached_title, g->title_name) != 0) ||
@@ -5969,6 +5967,8 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 r->meta_cached_inserted   = show_ins;
                 r->meta_cached_has_nx     = g->has_nextendo;
                 r->meta_cached_nx_players = g->nextendo_players;
+                r->meta_cached_op_players = g->openpak_players;
+                r->meta_cached_pn_players = g->pando_players;
                 r->meta_cached_size       = g_sz;
                 r->meta_cached_theme      = theme_t;
                 snprintf(r->meta_cached_title, sizeof(r->meta_cached_title), "%s", g->title_name);

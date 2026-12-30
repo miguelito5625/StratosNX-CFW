@@ -96,14 +96,13 @@ private:
 
     struct NextendoBatchResult {
         bool ok = false;
-        std::map<std::uint64_t, int> counts;
+        cards::OnlineCountsSnapshot snap;
     };
 
     struct NextendoSingleResult {
         std::uint64_t titleId = 0;
         bool ok = false;
-        bool supported = false;
-        int players = -1;
+        cards::OnlineCountsSnapshot snap;
     };
 
     static constexpr int kCatCount = static_cast<int>(VitaCategory::Count);
@@ -263,8 +262,8 @@ private:
     bool m_musicEnabled = true;
     bool m_nextendoEnabled = true;
 
-    // Nextendo online player tracking (shared disk cache + async grid & LiveArea polling)
-    std::map<std::uint64_t, int> m_nextendoPlayers;
+    // OpenPak + Pando Network online player tracking (shared disk cache + async grid & LiveArea polling)
+    cards::OnlineCountsMap m_nextendoPlayers;
     bool m_nextendoHasData = false;
     float m_nextendoLastUpdateTime = -1000.f;
     float m_nextendoNextGridPollAt = 6.0f;

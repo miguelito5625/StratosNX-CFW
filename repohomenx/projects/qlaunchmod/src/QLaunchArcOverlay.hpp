@@ -40,7 +40,7 @@ public:
         float pillCrossfade = 1.f;
         const std::vector<float>* enterProgress = nullptr;
         const std::vector<ExitingItem>* exitingItems = nullptr;
-        const std::map<std::uint64_t, int>* nextendoPlayers = nullptr;
+        const cards::OnlineCountsMap* nextendoPlayers = nullptr;
         const MountAnimFrame* mountAnim = nullptr;
         int mountTargetIndex = -1;
         std::uint64_t mountTargetId = 0;
