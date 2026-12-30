@@ -1,4 +1,5 @@
 #include "QLaunchArcLayout.hpp"
+#include "QLaunchLaunchAnim.hpp"
 #include "QLaunchMountAnim.hpp"
 #include <switchu/frontend_style.hpp>
 
@@ -237,6 +238,64 @@ int main() {
             if (ev.finishedError) { finishedErr = true; break; }
         }
         assert(finishedErr && !st.active());
+    }
+
+    // 11. Top-right virtual slot geometry stays aligned with the top bar and clears the HOME game row (y=192)
+    {
+        const float cartHalfH = (qlaunchmod::arc::kBaseCartH * qlaunchmod::mount_anim::kSlotCartScale) * 0.5f;
+        const float cartBottomY = qlaunchmod::mount_anim::kSlotHalfInsertedY + cartHalfH;
+        assert(qlaunchmod::mount_anim::kSlotY >= 48.f && qlaunchmod::mount_anim::kSlotY <= 72.f);
+        assert(cartBottomY < 176.f); // Strictly above HOME game row (192) and focus border (180)
+        assert(qlaunchmod::mount_anim::kSlotEmergedY > qlaunchmod::mount_anim::kSlotHalfInsertedY + 120.f);
+    }
+
+    // 12. Switch HOME launch transition: tactile bounce -> origin expansion + black sweep -> black handoff
+    {
+        qlaunchmod::LaunchAnimState ls{};
+        qlaunchmod::launch_anim::start(ls, 106.f, 192.f, 256.f, 256.f, 0,
+                                       0x0100123400000000ULL, 0x0100123400000000ULL,
+                                       /*isResume=*/false, /*isCartridge=*/true);
+        assert(ls.active() && ls.phase == qlaunchmod::LaunchAnimPhase::Bounce);
+
+        bool sawSquash = false, sawRebound = false, sawExpand = false, sawSweepAdvance = false;
+        bool sawHandoffAfterBlack = false;
+        float prevSweepX = -9999.f;
+        for (int i = 0; i < 60; ++i) {
+            const auto ev = qlaunchmod::launch_anim::step(ls, 0.016f);
+            const auto lf = qlaunchmod::launch_anim::evaluate(ls);
+            if (ls.phase == qlaunchmod::LaunchAnimPhase::Bounce) {
+                if (lf.iconSize < 252.f) sawSquash = true;
+                if (lf.iconSize > 262.f) sawRebound = true;
+            }
+            if (ls.phase == qlaunchmod::LaunchAnimPhase::ExpandSweep) {
+                if (lf.contW > 500.f && lf.iconSize > 340.f) sawExpand = true;
+                if (prevSweepX > -9000.f && lf.sweepFrontX > prevSweepX) sawSweepAdvance = true;
+                prevSweepX = lf.sweepFrontX;
+                assert(!ev.triggerHandoff); // Never hand off mid-transition
+            }
+            if (ev.triggerHandoff) {
+                assert(lf.fullyBlack && lf.menuFadeAlpha >= 0.99f && lf.contFillAlpha >= 0.99f);
+                sawHandoffAfterBlack = true;
+                break;
+            }
+        }
+        assert(sawSquash && sawRebound && sawExpand && sawSweepAdvance && sawHandoffAfterBlack);
+
+        // Resume variant completes briskly and also reaches pure black before handoff
+        qlaunchmod::LaunchAnimState rs{};
+        qlaunchmod::launch_anim::start(rs, 106.f, 192.f, 256.f, 256.f, 0,
+                                       0x0100123400000000ULL, 0x0100123400000000ULL,
+                                       /*isResume=*/true, /*isCartridge=*/true);
+        bool resumeHandoff = false;
+        for (int i = 0; i < 40; ++i) {
+            const auto ev = qlaunchmod::launch_anim::step(rs, 0.016f);
+            if (ev.triggerHandoff) {
+                assert(qlaunchmod::launch_anim::evaluate(rs).fullyBlack);
+                resumeHandoff = true;
+                break;
+            }
+        }
+        assert(resumeHandoff && rs.totalTime < ls.totalTime);
     }
 
     std::printf("qlaunchmod_arc_and_default_test: ALL PASSED\n");

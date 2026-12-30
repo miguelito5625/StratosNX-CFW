@@ -307,6 +307,11 @@ int QLaunchHomeBackdrop::hitTestGameTile(float tx, float ty, int tileCount, floa
     return -1;
 }
 
+nxui::Rect QLaunchHomeBackdrop::gameTileRect(int idx, float tileScroll) {
+    const float x = kTileX0 + (static_cast<float>(idx) - tileScroll) * kTileStride;
+    return {x, kTileY, kTileSize, kTileSize};
+}
+
 void QLaunchHomeBackdrop::drawTopBar(nxui::Renderer& r, nxui::Font* subFont,
                                      nxui::Font* badgeFont, const DrawParams& p) const {
     const nxui::Color ink = p.darkMode
@@ -352,32 +357,62 @@ void QLaunchHomeBackdrop::drawTopBar(nxui::Renderer& r, nxui::Font* subFont,
                    subFont, accent, 0.92f);
     }
 
-    // 2. Top-right classic Switch status cluster: 24h Clock + Wi-Fi + Battery
+    // 2. Top-center Switch status cluster: 24h Clock + Wi-Fi + Battery (+ %)
+    // Horizontally centered along the top bar, vertically aligned with the profile avatar (y = 64).
     char timeBuf[16]{};
     std::snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d",
                   std::clamp(p.hour24, 0, 23), std::clamp(p.minute, 0, 59));
-    if (subFont) {
-        constexpr float kTimeScale = 1.28f;
-        const nxui::Vec2 tsz = subFont->measure(timeBuf);
-        r.drawText(timeBuf, {1106.f - tsz.x * kTimeScale, 49.f}, subFont, ink, kTimeScale);
+
+    constexpr float kStatusCy   = kProfileCy; // 64.f
+    constexpr float kTimeScale  = 1.28f;
+    constexpr float kPctScale   = 0.78f;
+    constexpr float kGapTimeW   = 26.f;
+    constexpr float kWifiSpanW  = 24.f;
+    constexpr float kGapWifiBat = 26.f;
+    constexpr float kBatTotalW  = 38.5f; // 34px body + 1px gap + 3.5px terminal nub
+    constexpr float kGapBatPct  = 8.f;
+
+    const nxui::Vec2 tsz = subFont ? subFont->measure(timeBuf) : nxui::Vec2{56.f, 20.f};
+    const float timeW = tsz.x * kTimeScale;
+    const float timeH = tsz.y * kTimeScale;
+
+    char batTxt[12]{};
+    const bool showPct = (badgeFont != nullptr && p.sysStatus.batteryPercent >= 0);
+    nxui::Vec2 pctSz{};
+    float pctW = 0.f;
+    if (showPct) {
+        std::snprintf(batTxt, sizeof(batTxt), "%d%%", p.sysStatus.batteryPercent);
+        pctSz = badgeFont->measure(batTxt);
+        pctW = pctSz.x * kPctScale;
     }
 
+    const float clusterW = timeW + kGapTimeW + kWifiSpanW + kGapWifiBat + kBatTotalW
+                         + (showPct ? (kGapBatPct + pctW) : 0.f);
+    float curX = 640.f - clusterW * 0.5f;
+
+    if (subFont) {
+        r.drawText(timeBuf, {curX, kStatusCy - timeH * 0.5f}, subFont, ink, kTimeScale);
+    }
+    curX += timeW + kGapTimeW;
+
+    const float wifiCx = curX + kWifiSpanW * 0.5f;
     const nxui::Color wifiDim = ink.withAlpha(0.22f);
     if (p.sysStatus.airplaneMode && !p.sysStatus.wifiConnected) {
         // Minimal airplane glyph
-        r.drawLine({1131.f, 65.f}, {1147.f, 65.f}, ink, 2.5f);
-        r.drawLine({1139.f, 56.f}, {1139.f, 74.f}, ink, 2.5f);
+        r.drawLine({wifiCx - 8.f, kStatusCy}, {wifiCx + 8.f, kStatusCy}, ink, 2.5f);
+        r.drawLine({wifiCx, kStatusCy - 9.f}, {wifiCx, kStatusCy + 9.f}, ink, 2.5f);
     } else {
         const int bars = p.sysStatus.wifiConnected ? std::max(1, p.sysStatus.wifiStrength) : 0;
-        drawWifiArcs(r, 1139.f, 72.f, bars, ink, wifiDim);
+        drawWifiArcs(r, wifiCx, kStatusCy + 8.f, bars, ink, wifiDim);
     }
+    curX += kWifiSpanW + kGapWifiBat;
 
-    drawBatteryGlyph(r, 1178.f, 56.f, p.sysStatus.batteryPercent, p.sysStatus.charging, ink, bg);
+    drawBatteryGlyph(r, curX, kStatusCy - 9.f, p.sysStatus.batteryPercent, p.sysStatus.charging, ink, bg);
+    curX += kBatTotalW;
 
-    if (p.overlayAnim < 0.08f && badgeFont && p.sysStatus.batteryPercent >= 0) {
-        char batTxt[12]{};
-        std::snprintf(batTxt, sizeof(batTxt), "%d%%", p.sysStatus.batteryPercent);
-        r.drawText(batTxt, {1221.f, 57.f}, badgeFont, ink.withAlpha(0.80f), 0.78f);
+    if (showPct) {
+        r.drawText(batTxt, {curX + kGapBatPct, kStatusCy - pctSz.y * kPctScale * 0.5f},
+                   badgeFont, ink.withAlpha(0.84f), kPctScale);
     }
 }
 
@@ -406,6 +441,12 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
 
         const nxui::Rect rc{x, kTileY, kTileSize, kTileSize};
         if (i < nReal) {
+            if (i == p.hiddenTileIndex) {
+                // Tile is currently lifted off by the fullscreen Switch launch transition
+                r.drawRoundedRect(rc, p.darkMode ? nxui::Color(0.12f, 0.125f, 0.135f, 0.55f)
+                                                 : nxui::Color(0.82f, 0.83f, 0.85f, 0.55f), 3.f);
+                continue;
+            }
             const auto& entry = tiles[static_cast<std::size_t>(i)];
             const bool isFocused = gamesFocused && (i == focusIdx);
 

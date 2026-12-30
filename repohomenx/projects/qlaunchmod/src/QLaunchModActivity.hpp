@@ -6,7 +6,9 @@
 #include "Library.hpp"
 #include "QLaunchArcOverlay.hpp"
 #include "QLaunchHomeBackdrop.hpp"
+#include "QLaunchLaunchAnim.hpp"
 #include "QLaunchMountAnim.hpp"
+#include "QLaunchPowerMenu.hpp"
 #include "QLaunchSettingsScreen.hpp"
 #include "TopCategoryBar.hpp"
 #include "XciManager.hpp"
@@ -160,13 +162,17 @@ private:
                                      float& outReturnD,
                                      bool& outShiftLeft) const;
     float insertedBubbleAlpha() const;
-    bool isBusy() const { return m_opState != OpState::Idle || m_mountAnim.active(); }
+    bool isBusy() const { return m_opState != OpState::Idle || m_mountAnim.active() || m_launchAnim.active(); }
     bool hasMountedCartridge() const;
     void clearTransientInputState();
 
     // XCI mount/unmount & launching
     void beginMount(const cards::Game& g);
     void beginEject(const std::string& thenMountPath = {});
+    void beginLaunchTransition(const cards::Game& g, std::uint64_t launchTid, AccountUid uid,
+                               bool isResume, bool isCartridge);
+    void executeLaunchHandoff();
+    void drawLaunchTransition(nxui::Renderer& r);
     void launchMountedCartridge(const cards::Game& g);
     void launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid);
     void launchInstalledApp(const cards::Game& g, bool titleOverride);
@@ -204,6 +210,7 @@ private:
     void closeModal();
     void updateModalInput();
     void drawModal(nxui::Renderer& r);
+    void ensurePowerMenu();
     void ensureConsoleSettings();
     void openConsoleSettings();
     void launchControllerSync();
@@ -255,9 +262,11 @@ private:
     nxui::Font m_badgeFont;
     nxui::Font m_menuFont;
 
-    // Authentic Nintendo Switch System Settings screen (exclusive to qLaunch Mod)
+    // Authentic Nintendo Switch System Settings & Power Options screens (exclusive to qLaunch Mod)
     QLaunchSettingsScreen m_qSettings;
     bool m_qSettingsReady = false;
+    QLaunchPowerMenu m_powerMenu;
+    bool m_powerMenuReady = false;
     bool m_uiSoundsEnabled = true;
     int m_uiSoundVolume = 85;
 
@@ -290,6 +299,9 @@ private:
     static constexpr float kInsertedBubbleDur = 3.6f;
     OpState m_opState = OpState::Idle;
     MountAnimState m_mountAnim{};
+    LaunchAnimState m_launchAnim{};
+    AccountUid m_launchUid{};
+    std::string m_launchTitleName;
     std::string m_mountTargetName;
     float m_insertedBubbleTimer = 0.f;
     cards::XciMountResult m_mountResult{};

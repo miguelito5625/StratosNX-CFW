@@ -2,6 +2,7 @@
 
 #include "CartridgeArt.hpp"
 #include "QLaunchArcLayout.hpp"
+#include "QLaunchMountAnim.hpp"
 
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Renderer.hpp>
@@ -15,10 +16,10 @@ namespace qlaunchmod {
 namespace slot_render {
 
 // Canonical top-right virtual gamecard slot coordinates (logical 1280x720),
-// aligned cleanly beneath the top-right status cluster (Clock + Wi-Fi + Battery)
-// and above the classic Switch HOME game row without overlapping either.
-inline constexpr float kSlotX             = 1124.f;
-inline constexpr float kSlotY             = 104.f;  // Horizontal slot opening & exact clip line
+// positioned in the upper-right corner aligned with the top bar (avatar & centered
+// clock/Wi-Fi/battery) and cleanly above the Switch HOME game row (kTileY = 192).
+inline constexpr float kSlotX             = mount_anim::kSlotX;
+inline constexpr float kSlotY             = mount_anim::kSlotY;
 inline constexpr float kSlotOuterW        = 180.f;
 inline constexpr float kSlotOuterH        = 22.f;
 inline constexpr float kSlotInnerW        = 152.f;
@@ -27,11 +28,11 @@ inline constexpr float kSlotInnerH        = 10.f;
 // Cartridge resting pose inside the slot:
 // - Strictly vertical, rotated 180° (cartridge bottom pointing UP inside the slot)
 // - Scale 0.78 -> 137.3 x 191.9 px (halfH = 95.95 px)
-// - Center at y = kSlotY (104.f) -> EXACTLY 50% inserted inside the slot,
-//   50% protruding cleanly below (y = 104..200).
-inline constexpr float kSlotCartScale     = 0.78f;
-inline constexpr float kSlotHalfInsertedY = kSlotY; // Exact 50% clip at center Y
-inline constexpr float kSlotEmergedY      = 274.f;  // Fully emerged just below the slot opening
+// - Center at y = kSlotY (60.f) -> EXACTLY 50% inserted inside the slot,
+//   50% protruding cleanly below (y = 60..156, leaving 36px clear above the game row at y = 192).
+inline constexpr float kSlotCartScale     = mount_anim::kSlotCartScale;
+inline constexpr float kSlotHalfInsertedY = mount_anim::kSlotHalfInsertedY;
+inline constexpr float kSlotEmergedY      = mount_anim::kSlotEmergedY;
 
 struct Mat4 {
     float m[16]{};
@@ -274,11 +275,11 @@ inline void drawInsertedBubble(nxui::Renderer& r, nxui::Font* subFont,
     const float boxW = std::clamp(contentW + 38.f, 224.f, 304.f);
     const float boxH = 66.f;
 
-    const float cartLeftX = slotX - (arc::kBaseCartW * kSlotCartScale) * 0.5f; // ~1055
+    const float cartLeftX = slotX - (arc::kBaseCartW * kSlotCartScale) * 0.5f; // ~1057
     const float slideX = (1.f - a) * 10.f;
     const float boxRightX = cartLeftX - 24.f + slideX;
     const float boxX = boxRightX - boxW;
-    const float boxY = slotY + 34.f; // 138..204, neatly aligned beside the protruding half-cartridge
+    const float boxY = slotY + 26.f; // 86..152, neatly aligned beside the protruding half-cartridge below the top bar
 
     const nxui::Rect box{boxX, boxY, boxW, boxH};
     const nxui::Color bg = darkMode

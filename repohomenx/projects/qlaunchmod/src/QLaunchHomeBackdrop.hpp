@@ -56,6 +56,7 @@ public:
         std::uint64_t mountedCartArtId = 0;
         std::string mountedCartName;
         float insertedBubbleAlpha = 0.f;
+        int hiddenTileIndex = -1;
     };
 
     struct LoadedActionIcon {
@@ -77,10 +78,11 @@ public:
               nxui::Font* badgeFont,
               const DrawParams& params) const;
 
-    // Hit testing helpers for touchscreen support when overlay is closed
+    // Hit testing & geometry helpers for touchscreen support and launch transition
     static bool hitTestProfile(float tx, float ty);
     static int hitTestActionCircle(float tx, float ty);
     static int hitTestGameTile(float tx, float ty, int tileCount, float tileScroll);
+    static nxui::Rect gameTileRect(int idx, float tileScroll);
     static bool hitTestSlotCartridge(float tx, float ty);
     static const char* actionLabel(int idx);
 

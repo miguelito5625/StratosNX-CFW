@@ -1,4 +1,5 @@
 #include "QLaunchModActivity.hpp"
+#include "QLaunchSlotRenderer.hpp"
 #include "InstalledAppsFilter.hpp"
 #include "Settings.hpp"
 #include <switchu/control_cache.hpp>
@@ -427,7 +428,7 @@ nxui::Widget* QLaunchModActivity::focusRoot() {
 
 bool QLaunchModActivity::wantsFullRate() const {
     if (m_asleep) return false;
-    if (m_qSettings.isActive()) return true;
+    if (m_qSettings.isActive() || m_powerMenu.isActive()) return true;
     if (m_userPickerOpen || m_closeDlgOpen || m_modalOpen || m_modalWarmupTimer > 0.f) return true;
     if (isBusy() || m_toastTimer > 0.f || m_insertedBubbleTimer > 0.f) return true;
     if (!m_usbEnterAnims.empty() || !m_usbExitingCarts.empty()) return true;
@@ -1455,6 +1456,207 @@ void QLaunchModActivity::saveSelectedUserPreference(AccountUid uid) const {
     } catch (...) {}
 }
 
+void QLaunchModActivity::beginLaunchTransition(const cards::Game& g,
+                                               std::uint64_t launchTid,
+                                               AccountUid uid,
+                                               bool isResume,
+                                               bool isCartridge) {
+    if (m_launchAnim.active()) return;
+
+    // Locate the exact live screen rectangle of the launched tile so the bounce &
+    // container expansion animate cleanly from its on-screen origin.
+    int tileIdx = -1;
+    const std::uint64_t targetBase = launchTid & ~0xFFFULL;
+    for (int i = 0; i < static_cast<int>(m_homeTiles.size()); ++i) {
+        const auto& t = m_homeTiles[static_cast<std::size_t>(i)];
+        if (isCartridge && t.isMounted) {
+            tileIdx = i;
+            break;
+        }
+        const std::uint64_t tTid = t.game.isXci() ? t.game.xciTitleId : t.game.id;
+        if ((g.id != 0 && t.game.id == g.id) ||
+            (targetBase != 0 && tTid != 0 && (tTid & ~0xFFFULL) == targetBase)) {
+            tileIdx = i;
+            break;
+        }
+    }
+
+    nxui::Rect src = QLaunchHomeBackdrop::gameTileRect(0, 0.f);
+    int hiddenIdx = -1;
+    if (!m_overlayOpenTarget && tileIdx >= 0) {
+        src = QLaunchHomeBackdrop::gameTileRect(tileIdx, m_homeTileScroll);
+        hiddenIdx = tileIdx;
+    } else if (m_overlayOpenTarget) {
+        src = {640.f - arc::kBaseIconSize * 0.5f,
+               arc::kCenterY - arc::kBaseIconSize * 0.5f,
+               arc::kBaseIconSize, arc::kBaseIconSize};
+    }
+
+    clearTransientInputState();
+    m_insertedBubbleTimer = 0.f;
+    m_opState = OpState::Launching;
+    m_nextendoStop.store(true, std::memory_order_relaxed);
+    m_jingles.stopPlayback(m_audio);
+    m_launchUid = uid;
+    m_launchTitleName = g.name;
+    m_artCache.prefetchRange({g}, 0, 1, 0, xciflow::ArtStyle::SquareIcon);
+
+    launch_anim::start(m_launchAnim, src.x, src.y, src.width, src.height,
+                       hiddenIdx, g.id, launchTid, isResume, isCartridge);
+    m_audio.play(isResume ? "resume_game" : "launch_game");
+    app().requestRedraw();
+}
+
+void QLaunchModActivity::executeLaunchHandoff() {
+    const std::uint64_t tid = m_launchAnim.launchTitleId;
+    const bool isResume = m_launchAnim.isResume;
+    const bool isCart = m_launchAnim.isCartridge;
+    const AccountUid uid = m_launchUid;
+
+#ifdef SWITCHU_MENU
+    saveViewState();
+    cards::flushWrites();
+    if (isResume) {
+        m_launcher.resumeApplication();
+        return;
+    }
+    AppletLauncher::restoreHbmenu();
+    if (!m_launcher.requestLaunch(tid, uid)) {
+        launch_anim::reset(m_launchAnim);
+        m_opState = OpState::Idle;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
+        showToast(isCart ? "No se pudo iniciar el cartucho montado"
+                         : "No se pudo abrir la aplicacion", true);
+        app().requestRedraw();
+        return;
+    }
+    m_launcher.closeForLaunch();
+#else
+    (void)uid;
+    if (!isResume && tid != 0) {
+        Result rc = appletRequestLaunchApplication(tid, nullptr);
+        if (R_SUCCEEDED(rc)) {
+            app().requestExit();
+            return;
+        }
+    }
+    launch_anim::reset(m_launchAnim);
+    m_opState = OpState::Idle;
+    m_nextendoStop.store(false, std::memory_order_relaxed);
+    showToast(isCart ? "Cartucho montado! Pulsa HOME para iniciarlo"
+                     : "No se pudo abrir la aplicacion", !isCart);
+    app().requestRedraw();
+#endif
+}
+
+void QLaunchModActivity::drawLaunchTransition(nxui::Renderer& r) {
+    if (!m_launchAnim.active()) return;
+    const LaunchAnimFrame lf = launch_anim::evaluate(m_launchAnim);
+    if (!lf.active) return;
+
+    if (lf.fullyBlack) {
+        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
+        return;
+    }
+
+    // 1. Fade the rest of the HOME menu smoothly to black with a subtle directional sweep veil
+    if (lf.menuFadeAlpha > 0.004f) {
+        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, lf.menuFadeAlpha));
+    }
+
+    if (lf.sweepAlpha > 0.005f) {
+        const float swA = 0.44f * lf.sweepAlpha * (1.f - lf.menuFadeAlpha * 0.5f);
+        if (swA > 0.004f) {
+            const float bandHalf = lf.sweepWidth * 0.5f;
+            const float bandCx = lf.sweepFrontX - lf.sweepDir * bandHalf;
+            const auto swMvp = slot_render::buildQuadMvp(bandCx, 360.f, 0.f, 1.f);
+            if (lf.sweepDir > 0.f) {
+                const float solidW = std::clamp(lf.sweepFrontX - lf.sweepWidth, 0.f, 1280.f);
+                if (solidW > 1.f) {
+                    r.drawRect({0.f, 0.f, solidW, 720.f}, nxui::Color(0.f, 0.f, 0.f, swA));
+                }
+                r.drawQuad3D(nullptr, swMvp.m, bandHalf, 360.f, 0.f,
+                             nxui::Color(0.f, 0.f, 0.f, swA),
+                             nxui::Color(0.f, 0.f, 0.f, 0.f));
+            } else {
+                const float solidStart = std::clamp(lf.sweepFrontX + lf.sweepWidth, 0.f, 1280.f);
+                if (solidStart < 1279.f) {
+                    r.drawRect({solidStart, 0.f, 1280.f - solidStart, 720.f}, nxui::Color(0.f, 0.f, 0.f, swA));
+                }
+                r.drawQuad3D(nullptr, swMvp.m, bandHalf, 360.f, 0.f,
+                             nxui::Color(0.f, 0.f, 0.f, 0.f),
+                             nxui::Color(0.f, 0.f, 0.f, swA));
+            }
+        }
+    }
+
+    // Subtle vertical vignette tightening as the transition progresses
+    if (lf.menuFadeAlpha > 0.02f) {
+        const float vigA = 0.28f * lf.menuFadeAlpha * (1.f - lf.menuFadeAlpha * 0.45f);
+        if (vigA > 0.004f) {
+            r.drawGradientRect({0.f, 0.f, 1280.f, 140.f},
+                               nxui::Color(0.f, 0.f, 0.f, vigA),
+                               nxui::Color(0.f, 0.f, 0.f, 0.f));
+            r.drawGradientRect({0.f, 580.f, 1280.f, 140.f},
+                               nxui::Color(0.f, 0.f, 0.f, 0.f),
+                               nxui::Color(0.f, 0.f, 0.f, vigA));
+        }
+    }
+
+    // 2. Expanding container transform morphing smoothly from tile bounds to fullscreen #000000
+    if (lf.drawContainer) {
+        const nxui::Rect contRc{lf.contX, lf.contY, lf.contW, lf.contH};
+        if (lf.contW < 1265.f && lf.contFillAlpha > 0.01f) {
+            r.drawRoundedRect({contRc.x, contRc.y + 8.f, contRc.width, contRc.height},
+                              nxui::Color(0.f, 0.f, 0.f, 0.34f * (1.f - lf.menuFadeAlpha * 0.6f)),
+                              lf.contRadius + 4.f);
+        }
+        r.drawRoundedRect(contRc, nxui::Color(0.f, 0.f, 0.f, lf.contFillAlpha), lf.contRadius);
+    }
+
+    // 3. Expanding Switch cyan launch ripple + focus selection frame
+    const nxui::Rect iconRc{lf.iconCx - lf.iconSize * 0.5f,
+                            lf.iconCy - lf.iconSize * 0.5f,
+                            lf.iconSize, lf.iconSize};
+    const nxui::Color switchCyan = m_darkMode
+        ? nxui::Color(0.08f, 0.90f, 0.86f, 1.f)
+        : nxui::Color(0.02f, 0.78f, 0.90f, 1.f);
+
+    if (lf.ringAlpha > 0.01f) {
+        r.drawRoundedRectOutline(iconRc.expanded(lf.ringExpand),
+                                 switchCyan.withAlpha(0.42f * lf.ringAlpha),
+                                 lf.iconRadius + 10.f, 3.8f);
+    }
+    if (lf.borderAlpha > 0.01f) {
+        r.drawRoundedRectOutline(iconRc.expanded(std::max(2.f, lf.borderExpand - 3.f)),
+                                 nxui::Color(1.f, 1.f, 1.f, lf.borderAlpha),
+                                 lf.iconRadius + 3.f, 3.f);
+        r.drawRoundedRectOutline(iconRc.expanded(lf.borderExpand),
+                                 switchCyan.withAlpha(lf.borderAlpha),
+                                 lf.iconRadius + 5.f, 4.5f);
+    }
+
+    // 4. Zooming square game icon (strictly 1:1 uniform scale) dissolving into the black container
+    if (lf.drawIcon && lf.iconAlpha > 0.005f) {
+        float texFade = 1.f;
+        const nxui::Texture* tex = m_artCache.find(m_launchAnim.artId, xciflow::ArtStyle::SquareIcon, m_time, texFade);
+        if (tex && tex->valid()) {
+            r.drawTextureRounded(tex, iconRc, lf.iconRadius,
+                                 nxui::Color(1.f, 1.f, 1.f, lf.iconAlpha * std::max(0.25f, texFade)));
+        } else {
+            r.drawRoundedRect(iconRc,
+                              m_darkMode ? nxui::Color(0.20f, 0.22f, 0.26f, lf.iconAlpha)
+                                         : nxui::Color(0.80f, 0.82f, 0.85f, lf.iconAlpha),
+                              lf.iconRadius);
+        }
+
+        // Tactile press highlight sheen at the peak of the Switch bounce
+        if (lf.iconFlash > 0.004f) {
+            r.drawRoundedRect(iconRc, nxui::Color(1.f, 1.f, 1.f, lf.iconFlash * lf.iconAlpha), lf.iconRadius);
+        }
+    }
+}
+
 void QLaunchModActivity::launchMountedCartridge(const cards::Game& g) {
     const std::uint64_t tid = g.xciTitleId ? g.xciTitleId : m_xci.mountedTitleId();
     if (!tid) {
@@ -1463,11 +1665,7 @@ void QLaunchModActivity::launchMountedCartridge(const cards::Game& g) {
     }
 #ifdef SWITCHU_MENU
     if (isTitleRunning(tid)) {
-        m_opState = OpState::Launching;
-        m_nextendoStop.store(true, std::memory_order_relaxed);
-        m_jingles.stopPlayback(m_audio);
-        m_audio.play("resume_game");
-        m_launcher.resumeApplication();
+        beginLaunchTransition(g, tid, AccountUid{}, /*isResume=*/true, /*isCartridge=*/true);
         return;
     }
     if (const std::uint64_t open = runningTitleId()) {
@@ -1480,42 +1678,21 @@ void QLaunchModActivity::launchMountedCartridge(const cards::Game& g) {
         launchMountedCartridgeWithUser(copy, chosenUid);
     });
 #else
-    (void)tid;
-    showToast("Cartucho montado! Pulsa HOME para iniciarlo", false);
+    beginLaunchTransition(g, tid, AccountUid{}, /*isResume=*/false, /*isCartridge=*/true);
 #endif
 }
 
 void QLaunchModActivity::launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid) {
     const std::uint64_t tid = g.xciTitleId ? g.xciTitleId : m_xci.mountedTitleId();
     if (!tid) return;
-#ifdef SWITCHU_MENU
-    m_opState = OpState::Launching;
-    m_nextendoStop.store(true, std::memory_order_relaxed);
-    m_jingles.stopPlayback(m_audio);
-    m_audio.play("launch_game");
-    saveViewState();
-    cards::flushWrites();
-    AppletLauncher::restoreHbmenu();
-    if (!m_launcher.requestLaunch(tid, uid)) {
-        m_opState = OpState::Idle;
-        m_nextendoStop.store(false, std::memory_order_relaxed);
-        showToast("No se pudo iniciar el cartucho montado", true);
-        return;
-    }
-    m_launcher.closeForLaunch();
-#else
-    (void)uid;
-#endif
+    beginLaunchTransition(g, tid, uid, /*isResume=*/false, /*isCartridge=*/true);
 }
 
 void QLaunchModActivity::launchInstalledApp(const cards::Game& g, bool titleOverride) {
     if (g.id == 0) return;
 #ifdef SWITCHU_MENU
     if (isTitleRunning(g.id) && !titleOverride) {
-        m_opState = OpState::Launching;
-        m_nextendoStop.store(true, std::memory_order_relaxed);
-        m_audio.play("resume_game");
-        m_launcher.resumeApplication();
+        beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/true, /*isCartridge=*/false);
         return;
     }
     if (const std::uint64_t open = runningTitleId()) {
@@ -1535,29 +1712,33 @@ void QLaunchModActivity::launchInstalledApp(const cards::Game& g, bool titleOver
     });
 #else
     (void)titleOverride;
-    Result rc = appletRequestLaunchApplication(g.id, nullptr);
-    if (R_SUCCEEDED(rc)) app().requestExit();
-    else showToast("No se pudo abrir la aplicacion", true);
+    beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/false, /*isCartridge=*/false);
 #endif
 }
 
-void QLaunchModActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool /*titleOverride*/) {
+void QLaunchModActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool titleOverride) {
 #ifdef SWITCHU_MENU
-    m_opState = OpState::Launching;
-    m_nextendoStop.store(true, std::memory_order_relaxed);
-    m_audio.play("launch_game");
-    saveViewState();
-    cards::flushWrites();
-    AppletLauncher::restoreHbmenu();
-    if (!m_launcher.requestLaunch(g.id, uid)) {
-        m_opState = OpState::Idle;
-        m_nextendoStop.store(false, std::memory_order_relaxed);
-        showToast("No se pudo abrir la aplicacion", true);
+    if (titleOverride) {
+        // Keep R+A Title Override immediate so Atmosphere hbloader observes the held R button
+        m_opState = OpState::Launching;
+        m_nextendoStop.store(true, std::memory_order_relaxed);
+        m_audio.play("launch_game");
+        saveViewState();
+        cards::flushWrites();
+        AppletLauncher::restoreHbmenu();
+        if (!m_launcher.requestLaunch(g.id, uid)) {
+            m_opState = OpState::Idle;
+            m_nextendoStop.store(false, std::memory_order_relaxed);
+            showToast("No se pudo abrir la aplicacion", true);
+            return;
+        }
+        m_launcher.closeForLaunch();
         return;
     }
-    m_launcher.closeForLaunch();
+    beginLaunchTransition(g, g.id, uid, /*isResume=*/false, /*isCartridge=*/false);
 #else
-    (void)g; (void)uid;
+    (void)titleOverride;
+    beginLaunchTransition(g, g.id, uid, /*isResume=*/false, /*isCartridge=*/false);
 #endif
 }
 
@@ -1750,32 +1931,52 @@ void QLaunchModActivity::openThemeSwitchMenu() {
     app().requestRedraw();
 }
 
+void QLaunchModActivity::ensurePowerMenu() {
+    if (m_powerMenuReady) return;
+    m_powerMenuReady = true;
+
+    QLaunchPowerMenu::HostBridge host{};
+    host.isDarkMode = [this]() { return m_darkMode; };
+    host.onSleep = [this]() {
+        m_jingles.stopPlayback(m_audio);
+#ifdef SWITCHU_MENU
+        m_launcher.enterSleep();
+#else
+        showToast("Modo de espera disponible desde el menu HOME", false);
+#endif
+    };
+    host.onReboot = [this]() {
+        m_jingles.stopPlayback(m_audio);
+#ifdef SWITCHU_MENU
+        m_launcher.reboot();
+#else
+        showToast("Reinicio disponible desde el menu HOME", false);
+#endif
+    };
+    host.onShutdown = [this]() {
+        m_jingles.stopPlayback(m_audio);
+#ifdef SWITCHU_MENU
+        m_launcher.shutdown();
+#else
+        showToast("Apagado disponible desde el menu HOME", false);
+#endif
+    };
+    host.playSfx = [this](const char* sfx) { m_audio.play(sfx); };
+    host.requestRedraw = [this]() { app().requestRedraw(); };
+    m_powerMenu.setHost(std::move(host));
+}
+
 void QLaunchModActivity::openPowerMenu() {
     maintainFontCaches(true);
-    m_modalWarmupTimer = 0.40f;
-    m_modalTitle = "Opciones de energia";
-    m_modalItems.clear();
-#ifdef SWITCHU_MENU
-    m_modalItems.push_back({"Suspender consola", [this]() {
-        closeModal();
-        m_jingles.stopPlayback(m_audio);
-        m_launcher.enterSleep();
-    }, false});
-    m_modalItems.push_back({"Reiniciar consola", [this]() {
-        closeModal();
-        m_jingles.stopPlayback(m_audio);
-        m_launcher.reboot();
-    }, false});
-    m_modalItems.push_back({"Apagar consola", [this]() {
-        closeModal();
-        m_jingles.stopPlayback(m_audio);
-        m_launcher.shutdown();
-    }, true});
-#endif
-    m_modalItems.push_back({"Cancelar", [this]() { closeModal(); }, false});
-    m_modalSel = 0;
-    m_modalOpen = true;
-    m_audio.play("dialog_open");
+    ensurePowerMenu();
+    if (m_modalOpen) {
+        m_modalOpen = false;
+        m_modalItems.clear();
+    }
+    clearTransientInputState();
+    m_insertedBubbleTimer = 0.f;
+    m_jingles.stopPlayback(m_audio);
+    m_powerMenu.open();
     app().requestRedraw();
 }
 
@@ -2392,8 +2593,9 @@ void QLaunchModActivity::saveViewState() const {
 }
 
 void QLaunchModActivity::handleHomeButton() {
-    if (m_mountAnim.active()) return; // Keep eject/insert choreography atomic and conflict-free
+    if (m_mountAnim.active() || m_launchAnim.active()) return; // Keep eject/insert/launch choreography atomic
     if (m_qSettings.isOpen()) { m_qSettings.close(true); app().requestRedraw(); return; }
+    if (m_powerMenu.isOpen()) { m_powerMenu.close(true); app().requestRedraw(); return; }
     if (m_userPickerOpen) { closeUserPicker(); return; }
     if (m_closeDlgOpen) { closeCloseDialog(false); return; }
     if (m_modalOpen) { closeModal(); return; }
@@ -3189,9 +3391,26 @@ void QLaunchModActivity::onUpdate(float dt) {
         app().requestRedraw();
     }
 
-    // Authentic Nintendo Switch System Settings overlay takes priority when open
+    // Advance authentic Switch HOME launch transition (bounce -> origin expansion -> black sweep -> handoff)
+    if (m_launchAnim.active()) {
+        const LaunchAnimStepEvents lev = launch_anim::step(m_launchAnim, clampedDt);
+        if (lev.triggerHandoff) {
+            executeLaunchHandoff();
+        } else if (lev.safetyTimeout) {
+            m_opState = OpState::Idle;
+            m_nextendoStop.store(false, std::memory_order_relaxed);
+        }
+        app().requestRedraw();
+        return;
+    }
+
+    // Authentic Nintendo Switch System Settings & Power Menu overlays take priority when open
     if (m_qSettings.isActive()) {
         m_qSettings.update(clampedDt, app().input());
+        return;
+    }
+    if (m_powerMenu.isActive()) {
+        m_powerMenu.update(clampedDt, app().input());
         return;
     }
 
@@ -3375,6 +3594,12 @@ void QLaunchModActivity::drawModal(nxui::Renderer& r) {
 void QLaunchModActivity::onRender(nxui::Renderer& r) {
     if (m_asleep) return;
 
+    const LaunchAnimFrame launchFrame = launch_anim::evaluate(m_launchAnim);
+    if (launchFrame.active && launchFrame.fullyBlack) {
+        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, 1.f));
+        return;
+    }
+
     const MountAnimFrame mountFrame = mount_anim::evaluate(m_mountAnim);
     const cards::Game* mountedCart = findMountedCartridge();
     const float bubbleAlpha = insertedBubbleAlpha();
@@ -3395,9 +3620,9 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     bg.hour24 = m_hour24;
     bg.minute = m_minute;
     bg.sysStatus = m_sysStatus;
-    bg.showBaseControlHints = !mountFrame.active;
-    bg.suppressBaseFocus = (mountFrame.active && m_mountAnim.phase != MountAnimPhase::InsertImpact);
-    bg.focusedTileIsRunning = (!mountFrame.active &&
+    bg.showBaseControlHints = !mountFrame.active && !launchFrame.active;
+    bg.suppressBaseFocus = (mountFrame.active && m_mountAnim.phase != MountAnimPhase::InsertImpact) || launchFrame.active;
+    bg.focusedTileIsRunning = (!mountFrame.active && !launchFrame.active &&
                                m_homeFocusZone == HomeFocusZone::Games &&
                                m_homeTileSel >= 0 &&
                                m_homeTileSel < static_cast<int>(m_homeTiles.size()) &&
@@ -3405,7 +3630,8 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     bg.showPersistentSlot = (!mountFrame.active && hasMountedCartridge() && mountedCart != nullptr);
     bg.mountedCartArtId = mountedCart ? mountedCart->id : 0;
     bg.mountedCartName = mountedCart ? mountedCart->name : std::string();
-    bg.insertedBubbleAlpha = (m_overlayAnim <= 0.05f) ? bubbleAlpha : 0.f;
+    bg.insertedBubbleAlpha = (m_overlayAnim <= 0.05f && !launchFrame.active) ? bubbleAlpha : 0.f;
+    bg.hiddenTileIndex = launchFrame.active ? m_launchAnim.hiddenTileIndex : -1;
     m_backdrop.draw(r, m_homeTiles, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, bg);
 
     // 2. Animated Minimalist Arched Cartridge Overlay (or 4-Stage Mount & Insertion Choreography)
@@ -3466,15 +3692,27 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
         m_arcOverlay.draw(r, list, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, op);
     }
 
-    // 3. Authentic Switch Settings, Notifications, Modals, Close Software Dialog, User Picker
+    // 3. Authentic Switch Settings, Power Menu, Notifications, Modals, Close Software Dialog, User Picker
     if (m_qSettings.isActive()) {
         m_qSettings.render(r, &m_titleFont, &m_subFont, &m_badgeFont, &m_menuFont, m_time);
     }
     drawToast(r);
     m_jingles.drawDownloadHud(r, &m_badgeFont, &m_subFont, m_time, 1.f);
     drawModal(r);
+    if (m_powerMenu.isActive()) {
+        QLaunchPowerMenu::StatusInfo ps{};
+        ps.hour24 = m_hour24;
+        ps.minute = m_minute;
+        ps.sys = m_sysStatus;
+        m_powerMenu.render(r, &m_titleFont, &m_subFont, &m_badgeFont, &m_menuFont, ps, m_time);
+    }
     drawCloseDialog(r);
     drawUserPicker(r);
+
+    // 4. Fullscreen Switch HOME launch transition (rendered above everything as menu sweeps to black)
+    if (launchFrame.active) {
+        drawLaunchTransition(r);
+    }
 }
 
 } // namespace qlaunchmod

@@ -93,17 +93,17 @@ struct MountAnimFrame {
 
     // Previously mounted cartridge (being ejected from top-right slot)
     bool drawEjectCart = false;
-    float ejectX = 1124.f;
-    float ejectY = 104.f;
+    float ejectX = 1126.f;
+    float ejectY = 60.f;
     float ejectScale = 0.78f;
     float ejectRotZ = -180.f;
     float ejectAlpha = 0.f;
     bool ejectUseTopClip = false;
     float ejectClipTopY = 0.f;
 
-    // Top-right virtual cartridge slot (aligned below clock/Wi-Fi/battery)
-    float slotX = 1124.f;
-    float slotY = 104.f;
+    // Top-right virtual cartridge slot (aligned with the top bar)
+    float slotX = 1126.f;
+    float slotY = 60.f;
     float slotVis = 0.f;
     float slotGlow = 0.f;
     float slotFlash = 0.f;
@@ -138,13 +138,15 @@ inline constexpr float kInsertSlideDur     = 0.34f;
 inline constexpr float kInsertImpactDur    = 0.34f;
 inline constexpr float kErrorRevertDur     = 0.28f;
 
-// Canonical top-right slot geometry (matches QLaunchSlotRenderer.hpp 1:1)
-inline constexpr float kSlotX              = 1124.f;
-inline constexpr float kSlotY              = 104.f;
+// Canonical top-right slot geometry (matches QLaunchSlotRenderer.hpp 1:1),
+// positioned in the top-right corner aligned with the top bar (avatar & centered status)
+// and strictly clear above the HOME game icon row (kTileY = 192).
+inline constexpr float kSlotX              = 1126.f;
+inline constexpr float kSlotY              = 60.f;
 inline constexpr float kSlotClipY          = kSlotY;
 inline constexpr float kSlotCartScale      = 0.78f;
-inline constexpr float kSlotHalfInsertedY  = kSlotY; // Exact 50% depth inside slot
-inline constexpr float kSlotEmergedY       = 274.f;  // Fully clear just beneath the slot
+inline constexpr float kSlotHalfInsertedY  = kSlotY; // Exact 50% depth inside slot (bottom ~156 < 192)
+inline constexpr float kSlotEmergedY       = 212.f;  // Fully clear just beneath the slot opening
 
 inline float easeInOutCubic(float t) {
     t = arc::clamp01(t);
