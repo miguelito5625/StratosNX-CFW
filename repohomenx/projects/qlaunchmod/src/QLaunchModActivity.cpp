@@ -318,7 +318,6 @@ bool QLaunchModActivity::onCreate() {
     std::vector<cards::Game> cachedGames, cachedHb;
     if (cards::loadLists(cachedGames, cachedHb)) {
         m_rawInstalledGames = std::move(cachedGames);
-        m_lists[2] = xciflow::filterAppletNroApps(cachedHb);
         rebuildFilteredInstalled();
         if ((!m_atBoot && !m_fromApplet && !m_rawInstalledGames.empty()) ||
             (appSuspended && !m_rawInstalledGames.empty())) {
@@ -370,8 +369,8 @@ bool QLaunchModActivity::onCreate() {
 
 #ifdef SWITCHU_MENU
     const float ms = static_cast<float>(armTicksToNs(armGetSystemTick() - tStart)) / 1e6f;
-    DebugLog::log("[qlaunchmod] onCreate ready in %.1f ms (atBoot=%d appSus=%d xci=%zu apps=%zu nro=%zu)",
-                  ms, m_atBoot ? 1 : 0, appSuspended ? 1 : 0, m_lists[0].size(), m_lists[1].size(), m_lists[2].size());
+    DebugLog::log("[qlaunchmod] onCreate ready in %.1f ms (atBoot=%d appSus=%d xci=%zu apps=%zu)",
+                  ms, m_atBoot ? 1 : 0, appSuspended ? 1 : 0, m_overlayCartridges.size(), m_installedApps.size());
 #endif
     return true;
 }
@@ -438,7 +437,7 @@ bool QLaunchModActivity::wantsFullRate() const {
     if (m_pillCrossfade < 0.995f) return true;
 
     if (m_overlayOpenTarget) {
-        if (std::abs(activeScroll() - static_cast<float>(activeSel())) > 0.004f) return true;
+        if (std::abs(m_overlayScroll - static_cast<float>(m_overlaySel)) > 0.004f) return true;
         if (m_touchDragging) return true;
         // Gentle focus halo breathing while overlay is active
         return true;
@@ -449,25 +448,14 @@ bool QLaunchModActivity::wantsFullRate() const {
 }
 
 const cards::Game* QLaunchModActivity::focusedOverlayItem() const {
-    const auto& list = activeList();
-    if (list.empty()) return nullptr;
-    const int idx = std::clamp(activeSel(), 0, static_cast<int>(list.size()) - 1);
-    return &list[static_cast<std::size_t>(idx)];
+    if (m_overlayCartridges.empty()) return nullptr;
+    const int idx = std::clamp(m_overlaySel, 0, static_cast<int>(m_overlayCartridges.size()) - 1);
+    return &m_overlayCartridges[static_cast<std::size_t>(idx)];
 }
 
-xciflow::ArtStyle QLaunchModActivity::activeArtStyle() const {
-    return (m_category == OverlayCategory::Cartridges)
-        ? xciflow::ArtStyle::Cartridge
-        : xciflow::ArtStyle::SquareIcon;
-}
-
-void QLaunchModActivity::openArcOverlay(OverlayCategory cat, bool playSfx) {
+void QLaunchModActivity::openArcOverlay(bool playSfx) {
     if (m_mountAnim.active()) return;
     m_insertedBubbleTimer = 0.f;
-    if (m_category != cat) {
-        m_category = cat;
-        m_pillCrossfade = 0.25f;
-    }
     rebuildOverlayCartridgeList(true);
     m_overlayOpenTarget = true;
     m_overlayAnimDur = 0.42f;
@@ -490,37 +478,19 @@ void QLaunchModActivity::closeArcOverlay(bool playSfx) {
     app().requestRedraw();
 }
 
-void QLaunchModActivity::switchCategory(int delta) {
-    if (delta == 0) return;
-    const int next = (static_cast<int>(m_category) + delta + kCatCount) % kCatCount;
-    setCategory(static_cast<OverlayCategory>(next), true);
-}
-
-void QLaunchModActivity::setCategory(OverlayCategory cat, bool playSfx) {
-    if (m_category == cat) return;
-    m_category = cat;
-    m_pillCrossfade = 0.f;
-    m_jingles.stopPlayback(m_audio);
-    if (playSfx) m_audio.play("tab");
-    prefetchArt();
-    saveViewState();
-    app().requestRedraw();
-}
-
 void QLaunchModActivity::selectOverlayIndex(int idx, bool playSfx, bool allowLimitSfx) {
-    const auto& list = activeList();
-    const int n = static_cast<int>(list.size());
+    const int n = static_cast<int>(m_overlayCartridges.size());
     if (n <= 0) return;
     const int clamped = std::clamp(idx, 0, n - 1);
-    if (clamped == activeSel()) {
+    if (clamped == m_overlaySel) {
         if (allowLimitSfx) m_audio.play("limit");
         return;
     }
-    activeSel() = clamped;
+    m_overlaySel = clamped;
     m_pillCrossfade = 0.35f;
-    if (m_category == OverlayCategory::Cartridges && m_cartridgeSoundsEnabled) {
+    if (m_cartridgeSoundsEnabled) {
         m_jingles.onNavigateToCartridge(
-            xciflow::JingleManager::resolveBaseTitleId(list[static_cast<std::size_t>(clamped)]),
+            xciflow::JingleManager::resolveBaseTitleId(m_overlayCartridges[static_cast<std::size_t>(clamped)]),
             m_audio);
     } else {
         m_jingles.stopPlayback(m_audio);
@@ -548,31 +518,25 @@ void QLaunchModActivity::toggleDarkMode() {
     app().requestRedraw();
 }
 
-void QLaunchModActivity::activateFocusedOverlayItem(bool titleOverride) {
+void QLaunchModActivity::activateFocusedOverlayItem() {
     if (isBusy() || m_actionCooldown > 0.f) return;
     const cards::Game* g = focusedOverlayItem();
     if (!g) return;
     const cards::Game copy = *g;
-    if (m_category == OverlayCategory::Cartridges) {
-        if (m_xci.isMounted(copy)) {
-            launchMountedCartridge(copy);
-        } else {
-            // If a different mounted cartridge is currently running, confirm closing it first
-            // before launching the uninterrupted mount & insertion choreography.
-            if (hasMountedCartridge()) {
-                const std::uint64_t running = runningTitleId();
-                const std::uint64_t mountedTid = m_xci.mountedTitleId();
-                if (running != 0 && mountedTid != 0 && (running & ~0xFFFULL) == (mountedTid & ~0xFFFULL)) {
-                    openConfirmClose(running, "cambiar de cartucho", [this, copy]() { beginMount(copy); });
-                    return;
-                }
-            }
-            beginMount(copy);
-        }
-    } else if (m_category == OverlayCategory::InstalledApps) {
-        launchInstalledApp(copy, titleOverride);
+    if (m_xci.isMounted(copy)) {
+        launchMountedCartridge(copy);
     } else {
-        launchAppletNro(copy);
+        // If a different mounted cartridge is currently running, confirm closing it first
+        // before launching the uninterrupted mount & insertion choreography.
+        if (hasMountedCartridge()) {
+            const std::uint64_t running = runningTitleId();
+            const std::uint64_t mountedTid = m_xci.mountedTitleId();
+            if (running != 0 && mountedTid != 0 && (running & ~0xFFFULL) == (mountedTid & ~0xFFFULL)) {
+                openConfirmClose(running, "cambiar de cartucho", [this, copy]() { beginMount(copy); });
+                return;
+            }
+        }
+        beginMount(copy);
     }
 }
 
@@ -581,28 +545,28 @@ void QLaunchModActivity::activateHomeTile(int idx, bool titleOverride) {
     if (idx < 0 || idx >= static_cast<int>(m_homeTiles.size())) return;
     const HomeTileEntry entry = m_homeTiles[static_cast<std::size_t>(idx)];
     if (entry.isMounted) {
-        launchMountedCartridge(entry.game);
+        launchMountedCartridge(entry.game, idx);
     } else if (entry.isXciShortcut) {
         // Focus that cartridge in the arched overlay and open smoothly
-        for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
-            if (strcasecmp(m_lists[0][i].xciPath.c_str(), entry.game.xciPath.c_str()) == 0) {
-                m_sel[0] = static_cast<int>(i);
-                m_scroll[0] = static_cast<float>(i);
+        for (std::size_t i = 0; i < m_overlayCartridges.size(); ++i) {
+            if (strcasecmp(m_overlayCartridges[i].xciPath.c_str(), entry.game.xciPath.c_str()) == 0) {
+                m_overlaySel = static_cast<int>(i);
+                m_overlayScroll = static_cast<float>(i);
                 break;
             }
         }
-        openArcOverlay(OverlayCategory::Cartridges, true);
+        openArcOverlay(true);
     } else if (!entry.game.path.empty()) {
-        launchAppletNro(entry.game);
+        launchAppletNro(entry.game, /*animateFromTile=*/true, idx);
     } else {
-        launchInstalledApp(entry.game, titleOverride);
+        launchInstalledApp(entry.game, titleOverride, idx);
     }
 }
 
 void QLaunchModActivity::activateHomeAction(int idx) {
     switch (idx) {
         case 0: // Mis Cartuchos (XCI)
-            openArcOverlay(OverlayCategory::Cartridges, true);
+            openArcOverlay(true);
             break;
         case 1: // Album
             m_audio.play("album_open");
@@ -683,9 +647,9 @@ void QLaunchModActivity::startStorageRefresh() {
 
 void QLaunchModActivity::rebuildOverlayCartridgeList(bool preserveFocus) {
     std::string prevPath;
-    if (preserveFocus && !m_lists[0].empty()) {
-        const int idx = std::clamp(m_sel[0], 0, static_cast<int>(m_lists[0].size()) - 1);
-        prevPath = m_lists[0][static_cast<std::size_t>(idx)].xciPath;
+    if (preserveFocus && !m_overlayCartridges.empty()) {
+        const int idx = std::clamp(m_overlaySel, 0, static_cast<int>(m_overlayCartridges.size()) - 1);
+        prevPath = m_overlayCartridges[static_cast<std::size_t>(idx)].xciPath;
     }
 
     // Exclude the currently mounted/inserted cartridge from the overlay carousel
@@ -697,25 +661,25 @@ void QLaunchModActivity::rebuildOverlayCartridgeList(bool preserveFocus) {
         filtered.push_back(g);
     }
 
-    const int oldSel = m_sel[0];
-    m_lists[0] = std::move(filtered);
-    if (!m_lists[0].empty()) {
-        int newSel = std::clamp(oldSel, 0, static_cast<int>(m_lists[0].size()) - 1);
+    const int oldSel = m_overlaySel;
+    m_overlayCartridges = std::move(filtered);
+    if (!m_overlayCartridges.empty()) {
+        int newSel = std::clamp(oldSel, 0, static_cast<int>(m_overlayCartridges.size()) - 1);
         if (!prevPath.empty()) {
-            for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
-                if (strcasecmp(m_lists[0][i].xciPath.c_str(), prevPath.c_str()) == 0) {
+            for (std::size_t i = 0; i < m_overlayCartridges.size(); ++i) {
+                if (strcasecmp(m_overlayCartridges[i].xciPath.c_str(), prevPath.c_str()) == 0) {
                     newSel = static_cast<int>(i);
                     break;
                 }
             }
         }
-        m_sel[0] = newSel;
-        if (std::abs(m_scroll[0] - static_cast<float>(newSel)) > 2.f) {
-            m_scroll[0] = static_cast<float>(newSel);
+        m_overlaySel = newSel;
+        if (std::abs(m_overlayScroll - static_cast<float>(newSel)) > 2.f) {
+            m_overlayScroll = static_cast<float>(newSel);
         }
     } else {
-        m_sel[0] = 0;
-        m_scroll[0] = 0.f;
+        m_overlaySel = 0;
+        m_overlayScroll = 0.f;
     }
 }
 
@@ -723,9 +687,9 @@ void QLaunchModActivity::applyCartridgeListUpdate(std::vector<cards::Game> newLi
                                                   bool animateUsbDelta,
                                                   bool preserveFocus) {
     const std::vector<cards::Game> oldFull = m_allCartridges;
-    const std::vector<cards::Game> oldOverlay = m_lists[0];
-    const int oldSel = m_sel[0];
-    const float oldScroll = m_scroll[0];
+    const std::vector<cards::Game> oldOverlay = m_overlayCartridges;
+    const int oldSel = m_overlaySel;
+    const float oldScroll = m_overlayScroll;
 
     std::unordered_set<std::string> oldUsbPaths;
     std::unordered_set<std::string> newUsbPaths;
@@ -739,7 +703,7 @@ void QLaunchModActivity::applyCartridgeListUpdate(std::vector<cards::Game> newLi
     }
 
     int removedUsb = 0;
-    if (animateUsbDelta && m_overlayOpenTarget && m_category == OverlayCategory::Cartridges) {
+    if (animateUsbDelta && m_overlayOpenTarget) {
         for (int i = 0; i < static_cast<int>(oldOverlay.size()); ++i) {
             const auto& g = oldOverlay[static_cast<std::size_t>(i)];
             if (!g.xciIsUsb || g.xciPath.empty()) continue;
@@ -761,15 +725,15 @@ void QLaunchModActivity::applyCartridgeListUpdate(std::vector<cards::Game> newLi
     rebuildOverlayCartridgeList(preserveFocus);
 
     int addedUsb = 0;
-    if (animateUsbDelta && m_overlayOpenTarget && m_category == OverlayCategory::Cartridges) {
-        for (int i = 0; i < static_cast<int>(m_lists[0].size()); ++i) {
-            const auto& g = m_lists[0][static_cast<std::size_t>(i)];
+    if (animateUsbDelta && m_overlayOpenTarget) {
+        for (int i = 0; i < static_cast<int>(m_overlayCartridges.size()); ++i) {
+            const auto& g = m_overlayCartridges[static_cast<std::size_t>(i)];
             if (!g.xciIsUsb || g.xciPath.empty()) continue;
             const std::string key = toLowerAscii(g.xciPath);
             if (oldUsbPaths.find(key) == oldUsbPaths.end()) {
                 ++addedUsb;
                 m_usbEnterAnims[key] = UsbEnterAnim{
-                    std::min(std::abs(i - m_sel[0]), 3) * 0.05f, 0.f, 0.36f
+                    std::min(std::abs(i - m_overlaySel), 3) * 0.05f, 0.f, 0.36f
                 };
             }
         }
@@ -785,13 +749,7 @@ void QLaunchModActivity::applyCartridgeListUpdate(std::vector<cards::Game> newLi
 }
 
 void QLaunchModActivity::rebuildFilteredInstalled() {
-    m_lists[1] = xciflow::filterInstalledApps(m_rawInstalledGames, m_xci.mountedTitleId(), m_allCartridges);
-    if (!m_lists[1].empty()) {
-        m_sel[1] = std::clamp(m_sel[1], 0, static_cast<int>(m_lists[1].size()) - 1);
-    } else {
-        m_sel[1] = 0;
-        m_scroll[1] = 0.f;
-    }
+    m_installedApps = xciflow::filterInstalledApps(m_rawInstalledGames, m_xci.mountedTitleId(), m_allCartridges);
     rebuildHomeRowTiles();
 }
 
@@ -811,7 +769,7 @@ void QLaunchModActivity::rebuildHomeRowTiles() {
         seenIds.insert(mountedCart->id);
     }
 
-    for (const auto& app : m_lists[1]) {
+    for (const auto& app : m_installedApps) {
         if (seenIds.count(app.id)) continue;
         HomeTileEntry e;
         e.game = app;
@@ -821,8 +779,8 @@ void QLaunchModActivity::rebuildHomeRowTiles() {
     }
 
     // Ensure classic Switch HOME row behind the overlay always has rich artwork tiles even on minimal installs
-    if (m_homeTiles.size() < 4 && !m_lists[0].empty()) {
-        for (const auto& xc : m_lists[0]) {
+    if (m_homeTiles.size() < 4 && !m_overlayCartridges.empty()) {
+        for (const auto& xc : m_overlayCartridges) {
             if (seenIds.count(xc.id)) continue;
             HomeTileEntry e;
             e.game = xc;
@@ -843,13 +801,10 @@ void QLaunchModActivity::rebuildHomeRowTiles() {
 }
 
 void QLaunchModActivity::prefetchArt() {
-    // 1. Prefetch active overlay items ONLY when the overlay is open or animating open
+    // 1. Prefetch active overlay cartridges ONLY when the overlay is open or animating open
     // (avoids queueing SD vgc_cache/covers reads while on the base HOME row).
-    if (m_overlayOpenTarget || m_overlayAnim > 0.05f) {
-        const auto& list = activeList();
-        if (!list.empty()) {
-            m_artCache.prefetch(list, activeSel(), activeArtStyle());
-        }
+    if ((m_overlayOpenTarget || m_overlayAnim > 0.05f) && !m_overlayCartridges.empty()) {
+        m_artCache.prefetch(m_overlayCartridges, m_overlaySel, xciflow::ArtStyle::Cartridge);
     }
     // 1b. Always keep the single currently mounted cartridge's Cartridge art loaded so the
     // persistent top-right virtual slot displays its cover immediately on HOME (even before
@@ -1049,8 +1004,8 @@ const cards::Game* QLaunchModActivity::findMountedCartridge() const {
 }
 
 int QLaunchModActivity::findMountedCartridgeIndex() const {
-    for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
-        if (m_xci.isMounted(m_lists[0][i])) return static_cast<int>(i);
+    for (std::size_t i = 0; i < m_overlayCartridges.size(); ++i) {
+        if (m_xci.isMounted(m_overlayCartridges[i])) return static_cast<int>(i);
     }
     return -1;
 }
@@ -1088,7 +1043,7 @@ void QLaunchModActivity::computeEjectCarouselLanding(const cards::Game& mountedC
         ++insertIdx;
     }
 
-    const int curCount = static_cast<int>(m_lists[0].size());
+    const int curCount = static_cast<int>(m_overlayCartridges.size());
     if (!found) insertIdx = curCount;
     insertIdx = std::clamp(insertIdx, 0, curCount);
 
@@ -1099,7 +1054,7 @@ void QLaunchModActivity::computeEjectCarouselLanding(const cards::Game& mountedC
         return;
     }
 
-    const int curSel = std::clamp(m_sel[0], 0, curCount - 1);
+    const int curSel = std::clamp(m_overlaySel, 0, curCount - 1);
     outInsertIdx = insertIdx;
     if (insertIdx <= curSel) {
         // Items < insertIdx shift left (-1); focused item curSel stays anchored at d = 0
@@ -1128,8 +1083,6 @@ float QLaunchModActivity::insertedBubbleAlpha() const {
 void QLaunchModActivity::clearTransientInputState() {
     m_repeatDir = 0;
     m_repeatTimer = 0.f;
-    m_rDown = false;
-    m_rConsumed = false;
     m_touchOnArc = false;
     m_touchDragging = false;
 }
@@ -1142,21 +1095,20 @@ void QLaunchModActivity::beginMount(const cards::Game& g) {
         return;
     }
 
-    // Locate the exact cartridge index in the filtered overlay carousel m_lists[0]
-    int targetIdx = activeSel();
-    for (std::size_t i = 0; i < m_lists[0].size(); ++i) {
-        if (strcasecmp(m_lists[0][i].xciPath.c_str(), g.xciPath.c_str()) == 0) {
+    // Locate the exact cartridge index in the filtered overlay carousel
+    int targetIdx = m_overlaySel;
+    for (std::size_t i = 0; i < m_overlayCartridges.size(); ++i) {
+        if (strcasecmp(m_overlayCartridges[i].xciPath.c_str(), g.xciPath.c_str()) == 0) {
             targetIdx = static_cast<int>(i);
             break;
         }
     }
-    if (targetIdx < 0 || targetIdx >= static_cast<int>(m_lists[0].size())) return;
+    if (targetIdx < 0 || targetIdx >= static_cast<int>(m_overlayCartridges.size())) return;
 
     clearTransientInputState();
     m_insertedBubbleTimer = 0.f;
-    m_category = OverlayCategory::Cartridges;
-    m_sel[0] = targetIdx;
-    m_scroll[0] = static_cast<float>(targetIdx);
+    m_overlaySel = targetIdx;
+    m_overlayScroll = static_cast<float>(targetIdx);
 
     const bool needUnmountFirst = hasMountedCartridge();
     const cards::Game* prevMounted = findMountedCartridge();
@@ -1225,14 +1177,13 @@ void QLaunchModActivity::beginEject(const std::string& thenMountPath) {
     if (wasOverlayOpen) {
         // Unified Case C: keep overlay open on Cartridges, slide cart out of top-right slot,
         // fade the now-empty slot out, and return the cartridge smoothly into the carousel.
-        m_category = OverlayCategory::Cartridges;
         m_overlayAnim = 1.f;
-        if (!m_lists[0].empty()) {
-            m_sel[0] = std::clamp(m_sel[0], 0, static_cast<int>(m_lists[0].size()) - 1);
-            m_scroll[0] = static_cast<float>(m_sel[0]);
+        if (!m_overlayCartridges.empty()) {
+            m_overlaySel = std::clamp(m_overlaySel, 0, static_cast<int>(m_overlayCartridges.size()) - 1);
+            m_overlayScroll = static_cast<float>(m_overlaySel);
         } else {
-            m_sel[0] = 0;
-            m_scroll[0] = 0.f;
+            m_overlaySel = 0;
+            m_overlayScroll = 0.f;
         }
         int ejectInsertIdx = 0;
         float ejectReturnD = 0.f;
@@ -1460,36 +1411,53 @@ void QLaunchModActivity::beginLaunchTransition(const cards::Game& g,
                                                std::uint64_t launchTid,
                                                AccountUid uid,
                                                bool isResume,
-                                               bool isCartridge) {
+                                               bool isCartridge,
+                                               bool isAppletNro,
+                                               int explicitTileIdx) {
     if (m_launchAnim.active()) return;
 
-    // Locate the exact live screen rectangle of the launched tile so the bounce &
-    // container expansion animate cleanly from its on-screen origin.
-    int tileIdx = -1;
+    // Locate the exact live tile on the central HOME cover row so the tactile bounce
+    // runs cleanly in place for ANY launched game, app, forwarder, or mounted cartridge.
+    int tileIdx = (explicitTileIdx >= 0 && explicitTileIdx < static_cast<int>(m_homeTiles.size()))
+        ? explicitTileIdx
+        : -1;
     const std::uint64_t targetBase = launchTid & ~0xFFFULL;
-    for (int i = 0; i < static_cast<int>(m_homeTiles.size()); ++i) {
-        const auto& t = m_homeTiles[static_cast<std::size_t>(i)];
-        if (isCartridge && t.isMounted) {
-            tileIdx = i;
-            break;
+    if (tileIdx < 0) {
+        for (int i = 0; i < static_cast<int>(m_homeTiles.size()); ++i) {
+            const auto& t = m_homeTiles[static_cast<std::size_t>(i)];
+            if (isCartridge && t.isMounted) {
+                tileIdx = i;
+                break;
+            }
+            if (!g.path.empty() && !t.game.path.empty() &&
+                strcasecmp(g.path.c_str(), t.game.path.c_str()) == 0) {
+                tileIdx = i;
+                break;
+            }
+            const std::uint64_t tTid = t.game.isXci() ? t.game.xciTitleId : t.game.id;
+            if ((g.id != 0 && t.game.id == g.id) ||
+                (targetBase != 0 && tTid != 0 && (tTid & ~0xFFFULL) == targetBase)) {
+                tileIdx = i;
+                break;
+            }
         }
-        const std::uint64_t tTid = t.game.isXci() ? t.game.xciTitleId : t.game.id;
-        if ((g.id != 0 && t.game.id == g.id) ||
-            (targetBase != 0 && tTid != 0 && (tTid & ~0xFFFULL) == targetBase)) {
-            tileIdx = i;
-            break;
-        }
+    }
+    if (tileIdx < 0 && !m_homeTiles.empty() &&
+        m_homeTileSel >= 0 && m_homeTileSel < static_cast<int>(m_homeTiles.size())) {
+        tileIdx = m_homeTileSel;
     }
 
     nxui::Rect src = QLaunchHomeBackdrop::gameTileRect(0, 0.f);
     int hiddenIdx = -1;
+    bool runningBadge = isResume;
     if (!m_overlayOpenTarget && tileIdx >= 0) {
         src = QLaunchHomeBackdrop::gameTileRect(tileIdx, m_homeTileScroll);
         hiddenIdx = tileIdx;
+        runningBadge = runningBadge || m_homeTiles[static_cast<std::size_t>(tileIdx)].isRunning;
     } else if (m_overlayOpenTarget) {
-        src = {640.f - arc::kBaseIconSize * 0.5f,
-               arc::kCenterY - arc::kBaseIconSize * 0.5f,
-               arc::kBaseIconSize, arc::kBaseIconSize};
+        src = {640.f - arc::kBaseCartW * 0.5f,
+               arc::kCenterY - arc::kBaseCartH * 0.5f,
+               arc::kBaseCartW, arc::kBaseCartH};
     }
 
     clearTransientInputState();
@@ -1499,10 +1467,12 @@ void QLaunchModActivity::beginLaunchTransition(const cards::Game& g,
     m_jingles.stopPlayback(m_audio);
     m_launchUid = uid;
     m_launchTitleName = g.name;
+    m_launchNroPath = isAppletNro ? g.path : std::string();
     m_artCache.prefetchRange({g}, 0, 1, 0, xciflow::ArtStyle::SquareIcon);
 
     launch_anim::start(m_launchAnim, src.x, src.y, src.width, src.height,
-                       hiddenIdx, g.id, launchTid, isResume, isCartridge);
+                       hiddenIdx, g.id, launchTid, isResume, isCartridge,
+                       isAppletNro, runningBadge);
     m_audio.play(isResume ? "resume_game" : "launch_game");
     app().requestRedraw();
 }
@@ -1511,11 +1481,24 @@ void QLaunchModActivity::executeLaunchHandoff() {
     const std::uint64_t tid = m_launchAnim.launchTitleId;
     const bool isResume = m_launchAnim.isResume;
     const bool isCart = m_launchAnim.isCartridge;
+    const bool isNro = m_launchAnim.isAppletNro;
+    const std::string nroPath = m_launchNroPath;
     const AccountUid uid = m_launchUid;
 
 #ifdef SWITCHU_MENU
     saveViewState();
     cards::flushWrites();
+    if (isNro) {
+        if (!nroPath.empty() && m_launcher.launchNroApplet(nroPath)) {
+            return;
+        }
+        launch_anim::reset(m_launchAnim);
+        m_opState = OpState::Idle;
+        m_nextendoStop.store(false, std::memory_order_relaxed);
+        showToast("No se pudo abrir el NRO en modo applet", true);
+        app().requestRedraw();
+        return;
+    }
     if (isResume) {
         m_launcher.resumeApplication();
         return;
@@ -1533,7 +1516,13 @@ void QLaunchModActivity::executeLaunchHandoff() {
     m_launcher.closeForLaunch();
 #else
     (void)uid;
-    if (!isResume && tid != 0) {
+    if (isNro && !nroPath.empty()) {
+        std::string args = "\"" + nroPath + "\"";
+        if (R_SUCCEEDED(envSetNextLoad(nroPath.c_str(), args.c_str()))) {
+            app().requestExit();
+            return;
+        }
+    } else if (!isResume && tid != 0) {
         Result rc = appletRequestLaunchApplication(tid, nullptr);
         if (R_SUCCEEDED(rc)) {
             app().requestExit();
@@ -1559,105 +1548,92 @@ void QLaunchModActivity::drawLaunchTransition(nxui::Renderer& r) {
         return;
     }
 
-    // 1. Fade the rest of the HOME menu smoothly to black with a subtle directional sweep veil
-    if (lf.menuFadeAlpha > 0.004f) {
-        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, lf.menuFadeAlpha));
-    }
+    // 1. Anchored cover tile executing ONLY the brief in-place tactile scale bounce
+    //    (zero zoom-in, zero scale-to-fill, zero container expansion)
+    if (lf.drawTile) {
+        const nxui::Rect tileRc{lf.tileCx - lf.tileSize * 0.5f,
+                                lf.tileCy - lf.tileSize * 0.5f,
+                                lf.tileSize, lf.tileSize};
+        const nxui::Color switchCyan = m_darkMode
+            ? nxui::Color(0.06f, 0.86f, 0.82f, 1.f)
+            : nxui::Color(0.00f, 0.74f, 0.86f, 1.f);
 
-    if (lf.sweepAlpha > 0.005f) {
-        const float swA = 0.44f * lf.sweepAlpha * (1.f - lf.menuFadeAlpha * 0.5f);
-        if (swA > 0.004f) {
-            const float bandHalf = lf.sweepWidth * 0.5f;
-            const float bandCx = lf.sweepFrontX - lf.sweepDir * bandHalf;
-            const auto swMvp = slot_render::buildQuadMvp(bandCx, 360.f, 0.f, 1.f);
-            if (lf.sweepDir > 0.f) {
-                const float solidW = std::clamp(lf.sweepFrontX - lf.sweepWidth, 0.f, 1280.f);
-                if (solidW > 1.f) {
-                    r.drawRect({0.f, 0.f, solidW, 720.f}, nxui::Color(0.f, 0.f, 0.f, swA));
-                }
-                r.drawQuad3D(nullptr, swMvp.m, bandHalf, 360.f, 0.f,
-                             nxui::Color(0.f, 0.f, 0.f, swA),
-                             nxui::Color(0.f, 0.f, 0.f, 0.f));
-            } else {
-                const float solidStart = std::clamp(lf.sweepFrontX + lf.sweepWidth, 0.f, 1280.f);
-                if (solidStart < 1279.f) {
-                    r.drawRect({solidStart, 0.f, 1280.f - solidStart, 720.f}, nxui::Color(0.f, 0.f, 0.f, swA));
-                }
-                r.drawQuad3D(nullptr, swMvp.m, bandHalf, 360.f, 0.f,
-                             nxui::Color(0.f, 0.f, 0.f, 0.f),
-                             nxui::Color(0.f, 0.f, 0.f, swA));
-            }
-        }
-    }
+        // Soft classic tile shadow
+        r.drawRoundedRect({tileRc.x, tileRc.y + 4.f * lf.tileScale, tileRc.width, tileRc.height},
+                          nxui::Color(0.f, 0.f, 0.f, m_darkMode ? 0.34f : 0.14f), 4.f);
 
-    // Subtle vertical vignette tightening as the transition progresses
-    if (lf.menuFadeAlpha > 0.02f) {
-        const float vigA = 0.28f * lf.menuFadeAlpha * (1.f - lf.menuFadeAlpha * 0.45f);
-        if (vigA > 0.004f) {
-            r.drawGradientRect({0.f, 0.f, 1280.f, 140.f},
-                               nxui::Color(0.f, 0.f, 0.f, vigA),
-                               nxui::Color(0.f, 0.f, 0.f, 0.f));
-            r.drawGradientRect({0.f, 580.f, 1280.f, 140.f},
-                               nxui::Color(0.f, 0.f, 0.f, 0.f),
-                               nxui::Color(0.f, 0.f, 0.f, vigA));
-        }
-    }
-
-    // 2. Expanding container transform morphing smoothly from tile bounds to fullscreen #000000
-    if (lf.drawContainer) {
-        const nxui::Rect contRc{lf.contX, lf.contY, lf.contW, lf.contH};
-        if (lf.contW < 1265.f && lf.contFillAlpha > 0.01f) {
-            r.drawRoundedRect({contRc.x, contRc.y + 8.f, contRc.width, contRc.height},
-                              nxui::Color(0.f, 0.f, 0.f, 0.34f * (1.f - lf.menuFadeAlpha * 0.6f)),
-                              lf.contRadius + 4.f);
-        }
-        r.drawRoundedRect(contRc, nxui::Color(0.f, 0.f, 0.f, lf.contFillAlpha), lf.contRadius);
-    }
-
-    // 3. Expanding Switch cyan launch ripple + focus selection frame
-    const nxui::Rect iconRc{lf.iconCx - lf.iconSize * 0.5f,
-                            lf.iconCy - lf.iconSize * 0.5f,
-                            lf.iconSize, lf.iconSize};
-    const nxui::Color switchCyan = m_darkMode
-        ? nxui::Color(0.08f, 0.90f, 0.86f, 1.f)
-        : nxui::Color(0.02f, 0.78f, 0.90f, 1.f);
-
-    if (lf.ringAlpha > 0.01f) {
-        r.drawRoundedRectOutline(iconRc.expanded(lf.ringExpand),
-                                 switchCyan.withAlpha(0.42f * lf.ringAlpha),
-                                 lf.iconRadius + 10.f, 3.8f);
-    }
-    if (lf.borderAlpha > 0.01f) {
-        r.drawRoundedRectOutline(iconRc.expanded(std::max(2.f, lf.borderExpand - 3.f)),
-                                 nxui::Color(1.f, 1.f, 1.f, lf.borderAlpha),
-                                 lf.iconRadius + 3.f, 3.f);
-        r.drawRoundedRectOutline(iconRc.expanded(lf.borderExpand),
-                                 switchCyan.withAlpha(lf.borderAlpha),
-                                 lf.iconRadius + 5.f, 4.5f);
-    }
-
-    // 4. Zooming square game icon (strictly 1:1 uniform scale) dissolving into the black container
-    if (lf.drawIcon && lf.iconAlpha > 0.005f) {
+        // Square cover artwork (matching QLaunchHomeBackdrop::drawGameRow seamlessly)
         float texFade = 1.f;
         const nxui::Texture* tex = m_artCache.find(m_launchAnim.artId, xciflow::ArtStyle::SquareIcon, m_time, texFade);
         if (tex && tex->valid()) {
-            r.drawTextureRounded(tex, iconRc, lf.iconRadius,
-                                 nxui::Color(1.f, 1.f, 1.f, lf.iconAlpha * std::max(0.25f, texFade)));
+            r.drawTextureRounded(tex, tileRc, 3.f, nxui::Color(1.f, 1.f, 1.f, std::max(0.25f, texFade)));
         } else {
-            r.drawRoundedRect(iconRc,
-                              m_darkMode ? nxui::Color(0.20f, 0.22f, 0.26f, lf.iconAlpha)
-                                         : nxui::Color(0.80f, 0.82f, 0.85f, lf.iconAlpha),
-                              lf.iconRadius);
+            r.drawRoundedRect(tileRc, m_darkMode ? nxui::Color(0.24f, 0.26f, 0.30f, 1.f)
+                                                 : nxui::Color(0.80f, 0.82f, 0.85f, 1.f), 3.f);
+            std::string shortName = m_launchTitleName.empty() ? "Software" : m_launchTitleName;
+            if (shortName.size() > 16) shortName = shortName.substr(0, 14) + "..";
+            const float nsc = 0.85f * lf.tileScale;
+            const nxui::Vec2 nsz = m_subFont.measure(shortName);
+            r.drawText(shortName,
+                       {tileRc.x + (tileRc.width - nsz.x * nsc) * 0.5f, tileRc.y + tileRc.height * 0.46f},
+                       &m_subFont,
+                       m_darkMode ? nxui::Color(0.88f, 0.90f, 0.94f, 0.9f)
+                                  : nxui::Color(0.22f, 0.24f, 0.28f, 0.9f),
+                       nsc);
         }
 
-        // Tactile press highlight sheen at the peak of the Switch bounce
-        if (lf.iconFlash > 0.004f) {
-            r.drawRoundedRect(iconRc, nxui::Color(1.f, 1.f, 1.f, lf.iconFlash * lf.iconAlpha), lf.iconRadius);
+        r.drawRoundedRectOutline(tileRc, m_darkMode ? nxui::Color(1.f, 1.f, 1.f, 0.08f)
+                                                    : nxui::Color(0.f, 0.f, 0.f, 0.08f), 3.f, 1.f);
+
+        // Preserve "En ejecucion" / "Cartucho" status pill seamlessly during the bounce
+        if (m_launchAnim.isRunningBadge || m_launchAnim.isCartridge) {
+            const char* pillTxt = m_launchAnim.isRunningBadge ? "En ejecucion" : "Cartucho";
+            const nxui::Color pillBg = m_launchAnim.isRunningBadge
+                ? nxui::Color(0.05f, 0.62f, 0.32f, 0.92f)
+                : nxui::Color(0.08f, 0.52f, 0.92f, 0.92f);
+            const float psc = 0.68f * lf.tileScale;
+            const nxui::Vec2 psz = m_subFont.measure(pillTxt);
+            const float pw = psz.x * psc + 18.f * lf.tileScale;
+            const float ph = 22.f * lf.tileScale;
+            const nxui::Rect pill{tileRc.x + 8.f * lf.tileScale, tileRc.bottom() - 30.f * lf.tileScale, pw, ph};
+            r.drawRoundedRect(pill, pillBg, ph * 0.5f);
+            r.drawText(pillTxt, {pill.x + (pw - psz.x * psc) * 0.5f, pill.y + (ph - psz.y * psc) * 0.5f},
+                       &m_subFont, nxui::Color::white(), psc);
         }
+
+        // Brief luminous press sheen during inward dip
+        if (lf.tileFlash > 0.004f) {
+            r.drawRoundedRect(tileRc, nxui::Color(1.f, 1.f, 1.f, lf.tileFlash), 3.f);
+        }
+
+        // Subtle outward cyan confirmation ripple + crisp Switch selection frame
+        if (lf.ringAlpha > 0.01f) {
+            r.drawRoundedRectOutline(tileRc.expanded(lf.ringExpand),
+                                     switchCyan.withAlpha(0.38f * lf.ringAlpha), 10.f, 3.5f);
+        }
+        if (lf.borderAlpha > 0.01f) {
+            r.drawRoundedRectOutline(tileRc.expanded(std::max(3.f, lf.borderExpand - 3.f)),
+                                     nxui::Color(1.f, 1.f, 1.f, lf.borderAlpha), 6.f, 3.f);
+            r.drawRoundedRectOutline(tileRc.expanded(lf.borderExpand),
+                                     switchCyan.withAlpha(lf.borderAlpha), 8.f, 4.5f);
+        }
+    }
+
+    // 2. Smooth full-menu fade-out to pure black (#000000) drawn cleanly above both menu and anchored tile
+    if (lf.vignetteAlpha > 0.004f) {
+        r.drawGradientRect({0.f, 0.f, 1280.f, 140.f},
+                           nxui::Color(0.f, 0.f, 0.f, lf.vignetteAlpha),
+                           nxui::Color(0.f, 0.f, 0.f, 0.f));
+        r.drawGradientRect({0.f, 580.f, 1280.f, 140.f},
+                           nxui::Color(0.f, 0.f, 0.f, 0.f),
+                           nxui::Color(0.f, 0.f, 0.f, lf.vignetteAlpha));
+    }
+    if (lf.menuFadeAlpha > 0.004f) {
+        r.drawRect({0.f, 0.f, 1280.f, 720.f}, nxui::Color(0.f, 0.f, 0.f, lf.menuFadeAlpha));
     }
 }
 
-void QLaunchModActivity::launchMountedCartridge(const cards::Game& g) {
+void QLaunchModActivity::launchMountedCartridge(const cards::Game& g, int tileIdx) {
     const std::uint64_t tid = g.xciTitleId ? g.xciTitleId : m_xci.mountedTitleId();
     if (!tid) {
         showToast("Cartucho montado, pero sin Title ID valido", true);
@@ -1665,58 +1641,64 @@ void QLaunchModActivity::launchMountedCartridge(const cards::Game& g) {
     }
 #ifdef SWITCHU_MENU
     if (isTitleRunning(tid)) {
-        beginLaunchTransition(g, tid, AccountUid{}, /*isResume=*/true, /*isCartridge=*/true);
+        beginLaunchTransition(g, tid, AccountUid{}, /*isResume=*/true, /*isCartridge=*/true,
+                              /*isAppletNro=*/false, tileIdx);
         return;
     }
     if (const std::uint64_t open = runningTitleId()) {
         const cards::Game copy = g;
-        openConfirmClose(open, copy.name, [this, copy]() { launchMountedCartridge(copy); });
+        openConfirmClose(open, copy.name, [this, copy, tileIdx]() { launchMountedCartridge(copy, tileIdx); });
         return;
     }
     const cards::Game copy = g;
-    resolveUserAndLaunch(tid, copy.name, [this, copy](AccountUid chosenUid) {
-        launchMountedCartridgeWithUser(copy, chosenUid);
+    resolveUserAndLaunch(tid, copy.name, [this, copy, tileIdx](AccountUid chosenUid) {
+        launchMountedCartridgeWithUser(copy, chosenUid, tileIdx);
     });
 #else
-    beginLaunchTransition(g, tid, AccountUid{}, /*isResume=*/false, /*isCartridge=*/true);
+    beginLaunchTransition(g, tid, AccountUid{}, /*isResume=*/false, /*isCartridge=*/true,
+                          /*isAppletNro=*/false, tileIdx);
 #endif
 }
 
-void QLaunchModActivity::launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid) {
+void QLaunchModActivity::launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid, int tileIdx) {
     const std::uint64_t tid = g.xciTitleId ? g.xciTitleId : m_xci.mountedTitleId();
     if (!tid) return;
-    beginLaunchTransition(g, tid, uid, /*isResume=*/false, /*isCartridge=*/true);
+    beginLaunchTransition(g, tid, uid, /*isResume=*/false, /*isCartridge=*/true,
+                          /*isAppletNro=*/false, tileIdx);
 }
 
-void QLaunchModActivity::launchInstalledApp(const cards::Game& g, bool titleOverride) {
+void QLaunchModActivity::launchInstalledApp(const cards::Game& g, bool titleOverride, int tileIdx) {
     if (g.id == 0) return;
 #ifdef SWITCHU_MENU
     if (isTitleRunning(g.id) && !titleOverride) {
-        beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/true, /*isCartridge=*/false);
+        beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/true, /*isCartridge=*/false,
+                              /*isAppletNro=*/false, tileIdx);
         return;
     }
     if (const std::uint64_t open = runningTitleId()) {
         const cards::Game copy = g;
-        openConfirmClose(open, copy.name, [this, copy, titleOverride]() {
-            launchInstalledApp(copy, titleOverride);
+        openConfirmClose(open, copy.name, [this, copy, titleOverride, tileIdx]() {
+            launchInstalledApp(copy, titleOverride, tileIdx);
         });
         return;
     }
     if (titleOverride) {
-        launchInstalledAppWithUser(g, defaultUserUid(), true);
+        launchInstalledAppWithUser(g, defaultUserUid(), true, tileIdx);
         return;
     }
     const cards::Game copy = g;
-    resolveUserAndLaunch(copy.id, copy.name, [this, copy](AccountUid chosenUid) {
-        launchInstalledAppWithUser(copy, chosenUid, false);
+    resolveUserAndLaunch(copy.id, copy.name, [this, copy, tileIdx](AccountUid chosenUid) {
+        launchInstalledAppWithUser(copy, chosenUid, false, tileIdx);
     });
 #else
     (void)titleOverride;
-    beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/false, /*isCartridge=*/false);
+    beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/false, /*isCartridge=*/false,
+                          /*isAppletNro=*/false, tileIdx);
 #endif
 }
 
-void QLaunchModActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool titleOverride) {
+void QLaunchModActivity::launchInstalledAppWithUser(const cards::Game& g, AccountUid uid,
+                                                    bool titleOverride, int tileIdx) {
 #ifdef SWITCHU_MENU
     if (titleOverride) {
         // Keep R+A Title Override immediate so Atmosphere hbloader observes the held R button
@@ -1735,15 +1717,22 @@ void QLaunchModActivity::launchInstalledAppWithUser(const cards::Game& g, Accoun
         m_launcher.closeForLaunch();
         return;
     }
-    beginLaunchTransition(g, g.id, uid, /*isResume=*/false, /*isCartridge=*/false);
+    beginLaunchTransition(g, g.id, uid, /*isResume=*/false, /*isCartridge=*/false,
+                          /*isAppletNro=*/false, tileIdx);
 #else
     (void)titleOverride;
-    beginLaunchTransition(g, g.id, uid, /*isResume=*/false, /*isCartridge=*/false);
+    beginLaunchTransition(g, g.id, uid, /*isResume=*/false, /*isCartridge=*/false,
+                          /*isAppletNro=*/false, tileIdx);
 #endif
 }
 
-void QLaunchModActivity::launchAppletNro(const cards::Game& g) {
+void QLaunchModActivity::launchAppletNro(const cards::Game& g, bool animateFromTile, int tileIdx) {
     if (g.path.empty()) return;
+    if (animateFromTile) {
+        beginLaunchTransition(g, g.id, AccountUid{}, /*isResume=*/false, /*isCartridge=*/false,
+                              /*isAppletNro=*/true, tileIdx);
+        return;
+    }
     m_nextendoStop.store(true, std::memory_order_relaxed);
     m_jingles.stopPlayback(m_audio);
     m_audio.play("launch_game");
@@ -1990,17 +1979,8 @@ void QLaunchModActivity::openQuickMenu(int preserveSel, bool playOpenSfx) {
         [this]() {
             closeModal();
             if (m_overlayOpenTarget) closeArcOverlay(true);
-            else openArcOverlay(OverlayCategory::Cartridges, true);
+            else openArcOverlay(true);
         }, false});
-
-    const char* catName = (m_category == OverlayCategory::Cartridges)
-        ? "Cartuchos XCI"
-        : ((m_category == OverlayCategory::InstalledApps) ? "Apps instaladas" : "Apps NRO");
-    m_modalItems.push_back({std::string("Categoria overlay: ") + catName, [this]() {
-        const int row = m_modalSel;
-        switchCategory(+1);
-        openQuickMenu(row, false);
-    }, false});
 
     m_modalItems.push_back({std::string("Fondo HOME: ") + (m_darkMode ? "Oscuro" : "Claro"), [this]() {
         const int row = m_modalSel;
@@ -2099,7 +2079,7 @@ void QLaunchModActivity::openCloseDialog(std::uint64_t runningTid,
         }
     }
     if (!matched) {
-        for (const auto& g : m_lists[1]) {
+        for (const auto& g : m_installedApps) {
             if (g.id != 0 && (g.id & ~0xFFFULL) == baseTid) { matched = &g; break; }
         }
     }
@@ -2568,12 +2548,10 @@ void QLaunchModActivity::loadViewState() {
         if (j.contains("nextendo") && j["nextendo"].is_boolean()) {
             m_nextendoEnabled = j["nextendo"].get<bool>();
         }
-        if (j.contains("sel") && j["sel"].is_array() && j["sel"].size() == static_cast<std::size_t>(kCatCount)) {
-            for (int c = 0; c < kCatCount; ++c) {
-                const int maxIdx = std::max(0, static_cast<int>(m_lists[static_cast<std::size_t>(c)].size()) - 1);
-                m_sel[static_cast<std::size_t>(c)] = std::clamp(j["sel"][static_cast<std::size_t>(c)].get<int>(), 0, maxIdx);
-                m_scroll[static_cast<std::size_t>(c)] = static_cast<float>(m_sel[static_cast<std::size_t>(c)]);
-            }
+        if (j.contains("sel") && j["sel"].is_array() && !j["sel"].empty() && j["sel"][0].is_number_integer()) {
+            const int maxIdx = std::max(0, static_cast<int>(m_overlayCartridges.size()) - 1);
+            m_overlaySel = std::clamp(j["sel"][0].get<int>(), 0, maxIdx);
+            m_overlayScroll = static_cast<float>(m_overlaySel);
         }
     } catch (...) {}
 }
@@ -2586,7 +2564,7 @@ void QLaunchModActivity::saveViewState() const {
             {"uiSoundVolume", m_uiSoundVolume},
             {"cartridgeSounds", m_cartridgeSoundsEnabled},
             {"nextendo", m_nextendoEnabled},
-            {"sel", {m_sel[0], m_sel[1], m_sel[2]}},
+            {"sel", {m_overlaySel}},
         };
         cards::writeLater(kViewStateFile, j.dump(2));
     } catch (...) {}
@@ -2610,7 +2588,7 @@ void QLaunchModActivity::handleHomeButton() {
     if (m_overlayOpenTarget) {
         closeArcOverlay(true);
     } else {
-        openArcOverlay(OverlayCategory::Cartridges, true);
+        openArcOverlay(true);
     }
 }
 
@@ -2695,30 +2673,6 @@ void QLaunchModActivity::updateArcOverlayInput(float dt) {
     const auto& in = app().input();
     using B = nxui::Button;
 
-    // R+A Title Override for installed apps
-    if (in.isDown(B::R)) {
-        m_rDown = true;
-        m_rConsumed = false;
-    }
-    if (in.isDown(B::A) && in.isHeld(B::R) && m_category == OverlayCategory::InstalledApps) {
-        m_rConsumed = true;
-        activateFocusedOverlayItem(/*titleOverride=*/true);
-        return;
-    }
-    if (in.isUp(B::R)) {
-        const bool wasTap = m_rDown && !m_rConsumed;
-        m_rDown = false;
-        m_rConsumed = false;
-        if (wasTap && !isBusy()) {
-            switchCategory(+1);
-            return;
-        }
-    }
-    if (in.isDown(B::L) && !isBusy()) {
-        switchCategory(-1);
-        return;
-    }
-
     if (in.isDown(B::Plus)) {
         openQuickMenu(-1, true);
         return;
@@ -2755,8 +2709,7 @@ void QLaunchModActivity::updateArcOverlayInput(float dt) {
     }
 
     if (in.isDown(B::A) && !isBusy() && m_actionCooldown <= 0.f) {
-        if (m_rDown) m_rConsumed = true;
-        activateFocusedOverlayItem(false);
+        activateFocusedOverlayItem();
         return;
     }
 
@@ -2767,39 +2720,38 @@ void QLaunchModActivity::updateArcOverlayInput(float dt) {
     const bool rightHeld = in.isHeld(B::DRight) || in.isHeld(B::LStickR);
 
     if (leftDown) {
-        selectOverlayIndex(activeSel() - 1, true, true);
+        selectOverlayIndex(m_overlaySel - 1, true, true);
         m_repeatDir = -1;
         m_repeatTimer = 0.28f;
     } else if (rightDown) {
-        selectOverlayIndex(activeSel() + 1, true, true);
+        selectOverlayIndex(m_overlaySel + 1, true, true);
         m_repeatDir = +1;
         m_repeatTimer = 0.28f;
     } else if ((m_repeatDir < 0 && leftHeld) || (m_repeatDir > 0 && rightHeld)) {
         m_repeatTimer -= dt;
         if (m_repeatTimer <= 0.f) {
-            selectOverlayIndex(activeSel() + m_repeatDir, true, false);
+            selectOverlayIndex(m_overlaySel + m_repeatDir, true, false);
             m_repeatTimer = 0.085f;
         }
     } else {
         m_repeatDir = 0;
     }
 
-    // Touchscreen support on the arched carousel
-    const auto& list = activeList();
-    const int n = static_cast<int>(list.size());
+    // Touchscreen support on the arched cartridge carousel
+    const int n = static_cast<int>(m_overlayCartridges.size());
     if (in.touchDown()) {
         m_touchOnArc = (in.touchY() >= 110.f && in.touchY() <= 645.f);
         m_touchDragging = false;
-        m_touchStartScroll = activeScroll();
+        m_touchStartScroll = m_overlayScroll;
     } else if (in.isTouching() && m_touchOnArc && n > 1) {
         const float dx = in.touchDeltaX();
         if (std::abs(dx) > 14.f) m_touchDragging = true;
         if (m_touchDragging) {
             const float target = std::clamp(m_touchStartScroll - dx / 185.f, 0.f, static_cast<float>(n - 1));
-            activeScroll() = target;
+            m_overlayScroll = target;
             const int nearest = std::clamp(static_cast<int>(std::lround(target)), 0, n - 1);
-            if (nearest != activeSel()) {
-                activeSel() = nearest;
+            if (nearest != m_overlaySel) {
+                m_overlaySel = nearest;
                 m_audio.play("arc_move");
                 prefetchArt();
             }
@@ -2810,13 +2762,13 @@ void QLaunchModActivity::updateArcOverlayInput(float dt) {
         if (!m_touchDragging) {
             if (QLaunchArcOverlay::hitTestClosePill(tx, ty)) {
                 closeArcOverlay(true);
-            } else if (QLaunchArcOverlay::hitTestTitlePill(tx, ty) && !list.empty()) {
-                activateFocusedOverlayItem(false);
+            } else if (QLaunchArcOverlay::hitTestTitlePill(tx, ty) && !m_overlayCartridges.empty()) {
+                activateFocusedOverlayItem();
             } else {
                 const int hit = QLaunchArcOverlay::hitTestArcItem(
-                    tx, ty, n, activeScroll(), activeArtStyle(), m_overlayAnim, !m_overlayOpenTarget);
+                    tx, ty, n, m_overlayScroll, m_overlayAnim, !m_overlayOpenTarget);
                 if (hit >= 0) {
-                    if (hit == activeSel()) activateFocusedOverlayItem(false);
+                    if (hit == m_overlaySel) activateFocusedOverlayItem();
                     else selectOverlayIndex(hit, true);
                 }
             }
@@ -2839,7 +2791,7 @@ void QLaunchModActivity::updateHomeBaseInput(float dt) {
         return;
     }
     if (in.isDown(B::Y)) {
-        openArcOverlay(OverlayCategory::Cartridges, true);
+        openArcOverlay(true);
         return;
     }
 
@@ -2956,7 +2908,7 @@ void QLaunchModActivity::updateHomeBaseInput(float dt) {
                 saveSelectedUserPreference(uid);
             });
         } else if (hasMountedCartridge() && QLaunchHomeBackdrop::hitTestSlotCartridge(tx, ty)) {
-            openArcOverlay(OverlayCategory::Cartridges, true);
+            openArcOverlay(true);
         } else if (const int act = QLaunchHomeBackdrop::hitTestActionCircle(tx, ty); act >= 0) {
             m_homeFocusZone = HomeFocusZone::Actions;
             m_homeActionSel = act;
@@ -3071,10 +3023,10 @@ void QLaunchModActivity::onUpdate(float dt) {
 
     // Smooth exponential scroll for arched carousel
     if (!m_touchDragging && !m_mountAnim.active()) {
-        const float targetScroll = static_cast<float>(activeSel());
+        const float targetScroll = static_cast<float>(m_overlaySel);
         const float k = 1.f - std::exp(-12.5f * clampedDt);
-        activeScroll() += (targetScroll - activeScroll()) * k;
-        if (std::abs(activeScroll() - targetScroll) < 0.001f) activeScroll() = targetScroll;
+        m_overlayScroll += (targetScroll - m_overlayScroll) * k;
+        if (std::abs(m_overlayScroll - targetScroll) < 0.001f) m_overlayScroll = targetScroll;
     }
 
     // Smooth horizontal scroll for base HOME row tiles
@@ -3199,18 +3151,11 @@ void QLaunchModActivity::onUpdate(float dt) {
         m_listsJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         LoadedLists loaded = m_listsJob.get();
         m_rawInstalledGames = std::move(loaded.rawGames);
-        m_lists[2] = std::move(loaded.nroApps);
-        if (!m_lists[2].empty()) {
-            m_sel[2] = std::clamp(m_sel[2], 0, static_cast<int>(m_lists[2].size()) - 1);
-        } else {
-            m_sel[2] = 0;
-            m_scroll[2] = 0.f;
-        }
         rebuildFilteredInstalled();
         prefetchArt();
         const cards::Game* mountedCart = findMountedCartridge();
         for (const std::uint64_t refreshedTid : loaded.refreshedIconIds) {
-            for (const auto& g : m_lists[1]) {
+            for (const auto& g : m_installedApps) {
                 if (g.id == refreshedTid) {
                     m_artCache.requeueItem(g, xciflow::ArtStyle::SquareIcon);
                     break;
@@ -3298,7 +3243,7 @@ void QLaunchModActivity::onUpdate(float dt) {
                 m_audio.play("error");
                 showToast(m_ejectResultStatus.empty() ? "No se pudo expulsar el cartucho" : m_ejectResultStatus, true, 3.0f);
             } else if (!nextPath.empty()) {
-                for (const auto& g : m_lists[0]) {
+                for (const auto& g : m_overlayCartridges) {
                     if (strcasecmp(g.xciPath.c_str(), nextPath.c_str()) == 0) {
                         beginMount(g);
                         break;
@@ -3343,7 +3288,7 @@ void QLaunchModActivity::onUpdate(float dt) {
             if (wasEjectOnly) {
                 rebuildOverlayCartridgeList(/*preserveFocus=*/keptOverlayOpen);
                 if (keptOverlayOpen) {
-                    m_scroll[0] = static_cast<float>(m_sel[0]);
+                    m_overlayScroll = static_cast<float>(m_overlaySel);
                     m_overlayOpenTarget = true;
                     m_overlayAnim = 1.f;
                 } else {
@@ -3355,7 +3300,7 @@ void QLaunchModActivity::onUpdate(float dt) {
                 const std::string nextPath = std::move(m_pendingMountPath);
                 m_pendingMountPath.clear();
                 if (!nextPath.empty()) {
-                    for (const auto& g : m_lists[0]) {
+                    for (const auto& g : m_overlayCartridges) {
                         if (strcasecmp(g.xciPath.c_str(), nextPath.c_str()) == 0) {
                             beginMount(g);
                             break;
@@ -3379,7 +3324,7 @@ void QLaunchModActivity::onUpdate(float dt) {
             m_overlayAnim = keptOverlayOpen ? 1.f : 0.f;
             rebuildOverlayCartridgeList(keptOverlayOpen);
             if (keptOverlayOpen) {
-                m_scroll[0] = static_cast<float>(m_sel[0]);
+                m_overlayScroll = static_cast<float>(m_overlaySel);
             }
             rebuildFilteredInstalled();
             if (wasEjectOnly) {
@@ -3634,13 +3579,13 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
     bg.hiddenTileIndex = launchFrame.active ? m_launchAnim.hiddenTileIndex : -1;
     m_backdrop.draw(r, m_homeTiles, m_artCache, &m_titleFont, &m_subFont, &m_badgeFont, bg);
 
-    // 2. Animated Minimalist Arched Cartridge Overlay (or 4-Stage Mount & Insertion Choreography)
+    // 2. Animated Minimalist Arched Cartridge Overlay (strictly available cartridges)
     if (m_overlayAnim > 0.002f || mountFrame.active) {
-        const auto& list = activeList();
+        const auto& list = m_overlayCartridges;
         std::vector<float> enterProgress;
         std::vector<QLaunchArcOverlay::ExitingItem> exitingItems;
 
-        if (!mountFrame.active && m_category == OverlayCategory::Cartridges) {
+        if (!mountFrame.active) {
             if (!m_usbEnterAnims.empty() && !list.empty()) {
                 enterProgress.assign(list.size(), 1.f);
                 for (std::size_t i = 0; i < list.size(); ++i) {
@@ -3663,11 +3608,9 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
         }
 
         QLaunchArcOverlay::DrawParams op{};
-        op.category = m_category;
-        op.artStyle = activeArtStyle();
-        op.scroll = activeScroll();
-        op.focusIndex = activeSel();
-        op.mountedIndex = (m_category == OverlayCategory::Cartridges) ? findMountedCartridgeIndex() : -1;
+        op.scroll = m_overlayScroll;
+        op.focusIndex = m_overlaySel;
+        op.mountedIndex = findMountedCartridgeIndex();
         op.runningIndex = findRunningIndexIn(list);
         op.isMounting = (m_opState == OpState::Mounting);
         op.isEjecting = (m_opState == OpState::Ejecting);

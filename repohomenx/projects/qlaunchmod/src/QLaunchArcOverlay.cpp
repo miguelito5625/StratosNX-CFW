@@ -139,12 +139,10 @@ void drawPlayTriangle(nxui::Renderer& r, float cx, float cy, float sz, const nxu
 } // namespace
 
 int QLaunchArcOverlay::hitTestArcItem(float tx, float ty, int count, float scroll,
-                                      xciflow::ArtStyle artStyle, float overlayAnim, bool isClosing) {
+                                      float overlayAnim, bool isClosing) {
     if (count <= 0 || overlayAnim < 0.35f) return -1;
-    const float halfW = (artStyle == xciflow::ArtStyle::Cartridge)
-        ? (arc::kBaseCartW * 0.5f) : (arc::kBaseIconSize * 0.5f);
-    const float halfH = (artStyle == xciflow::ArtStyle::Cartridge)
-        ? (arc::kBaseCartH * 0.5f) : (arc::kBaseIconSize * 0.5f);
+    constexpr float halfW = arc::kBaseCartW * 0.5f;
+    constexpr float halfH = arc::kBaseCartH * 0.5f;
 
     // Test front-to-back (closest to center first) so overlapping center cartridge always wins
     const int center = std::clamp(static_cast<int>(std::lround(scroll)), 0, count - 1);
@@ -252,12 +250,10 @@ void QLaunchArcOverlay::drawArcLine(nxui::Renderer& r, float lineT, float alpha)
 }
 
 void QLaunchArcOverlay::drawHeader(nxui::Renderer& r, nxui::Font* titleFont, nxui::Font* subFont,
-                                   OverlayCategory cat, int count, float uiT) const {
+                                   float uiT) const {
     if (uiT <= 0.01f || !titleFont) return;
 
     const char* heading = "MIS CARTUCHOS";
-    if (cat == OverlayCategory::InstalledApps) heading = "APPS INSTALADAS";
-    else if (cat == OverlayCategory::AppletNro) heading = "APPS NRO";
 
     const float yOff = -14.f * (1.f - uiT);
     constexpr float titleSc = 0.88f;
@@ -269,10 +265,7 @@ void QLaunchArcOverlay::drawHeader(nxui::Renderer& r, nxui::Font* titleFont, nxu
     r.drawText(heading, {tx, ty}, titleFont, nxui::Color(0.99f, 0.99f, 1.00f, 0.97f * uiT), titleSc);
 
     if (subFont) {
-        std::string sub = "(OVERLAY)";
-        if (cat != OverlayCategory::Cartridges) {
-            sub = "(OVERLAY  •  " + std::to_string(count) + ")";
-        }
+        const char* sub = "(OVERLAY)";
         constexpr float subSc = 0.78f;
         const nxui::Vec2 ssz = subFont->measure(sub);
         const float sx = 640.f - ssz.x * subSc * 0.5f;
@@ -289,8 +282,7 @@ void QLaunchArcOverlay::drawTitlePill(nxui::Renderer& r, const cards::Game* focu
     const float alpha = uiT * std::clamp(params.pillCrossfade, 0.f, 1.f);
     if (alpha <= 0.01f) return;
 
-    const bool isCart = (params.category == OverlayCategory::Cartridges);
-    const bool isMounted = isCart && (params.mountedIndex >= 0 && params.mountedIndex == params.focusIndex);
+    const bool isMounted = (params.mountedIndex >= 0 && params.mountedIndex == params.focusIndex);
     const bool isRunning = (params.runningIndex >= 0 && params.runningIndex == params.focusIndex);
 
     std::string actionTxt = "Jugar";
@@ -301,11 +293,9 @@ void QLaunchArcOverlay::drawTitlePill(nxui::Renderer& r, const cards::Game* focu
     } else if (params.isEjecting) {
         actionTxt = "Desmontando...";
         showPlayTri = false;
-    } else if (params.category == OverlayCategory::AppletNro) {
-        actionTxt = "Abrir";
     } else if (isRunning) {
         actionTxt = "Reanudar";
-    } else if (isCart && !isMounted) {
+    } else if (!isMounted) {
         actionTxt = "Montar";
     }
 
@@ -463,16 +453,15 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
             if (chromeA > 0.005f) {
                 drawDimAndBlurBackdrop(r, chromeA, params.darkMode);
                 drawArcLine(r, chromeA, chromeA);
-                drawHeader(r, titleFont, subFont, params.category, static_cast<int>(items.size()), chromeA);
+                drawHeader(r, titleFont, subFont, chromeA);
             }
 
             const float secVis = arc::clamp01(1.f - mf.secondaryExitT);
             const int n = static_cast<int>(items.size());
             if (n > 0 && secVis > 0.005f) {
-                const bool isCart = (params.artStyle == xciflow::ArtStyle::Cartridge);
-                const float halfW = isCart ? (arc::kBaseCartW * 0.5f) : (arc::kBaseIconSize * 0.5f);
-                const float halfH = isCart ? (arc::kBaseCartH * 0.5f) : (arc::kBaseIconSize * 0.5f);
-                const float cornerRad = isCart ? 13.5f : 18.f;
+                constexpr float halfW = arc::kBaseCartW * 0.5f;
+                constexpr float halfH = arc::kBaseCartH * 0.5f;
+                constexpr float cornerRad = 13.5f;
                 const int center = std::clamp(static_cast<int>(std::lround(params.scroll)), 0, n - 1);
                 std::vector<int> drawOrder;
                 drawOrder.reserve(10);
@@ -491,7 +480,7 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
                 for (int idx : drawOrder) {
                     float d = static_cast<float>(idx) - params.scroll;
                     // Smoothly open space in the carousel for the returning ejected cartridge
-                    if (mf.carouselGapOpen > 0.001f && params.category == OverlayCategory::Cartridges) {
+                    if (mf.carouselGapOpen > 0.001f) {
                         if (params.ejectShiftLeft && idx < params.ejectInsertIdx) {
                             d -= mf.carouselGapOpen;
                         } else if (!params.ejectShiftLeft && idx >= params.ejectInsertIdx) {
@@ -509,7 +498,7 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
 
                     const Mat4 mvp = buildScreenQuadMvp(pose.x, pose.y, pose.rotZDeg, pose.scale);
                     float texFade = 0.f;
-                    const nxui::Texture* tex = artCache.find(g.id, params.artStyle, params.nowSec, texFade);
+                    const nxui::Texture* tex = artCache.find(g.id, xciflow::ArtStyle::Cartridge, params.nowSec, texFade);
                     const float shade = 0.86f + 0.14f * pose.focusFactor;
                     if (tex && tex->valid()) {
                         r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad,
@@ -576,13 +565,12 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
     drawArcLine(r, lineT, dimT);
 
     // 3. Minimalist top header ("MIS CARTUCHOS / (OVERLAY)")
-    drawHeader(r, titleFont, subFont, params.category, static_cast<int>(items.size()), hdrT);
+    drawHeader(r, titleFont, subFont, hdrT);
 
     // 4. Arched cartridge carousel (back-to-front sorted by distance from center)
-    const bool isCart = (params.artStyle == xciflow::ArtStyle::Cartridge);
-    const float halfW = isCart ? (arc::kBaseCartW * 0.5f) : (arc::kBaseIconSize * 0.5f);
-    const float halfH = isCart ? (arc::kBaseCartH * 0.5f) : (arc::kBaseIconSize * 0.5f);
-    const float cornerRad = isCart ? 13.5f : 18.f;
+    constexpr float halfW = arc::kBaseCartW * 0.5f;
+    constexpr float halfH = arc::kBaseCartH * 0.5f;
+    constexpr float cornerRad = 13.5f;
 
     // 4a. USB-disconnecting ghost cartridges gliding softly off-arc
     if (params.exitingItems && !params.exitingItems->empty()) {
@@ -596,7 +584,7 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
             if (a <= 0.01f) continue;
 
             float texFade = 0.f;
-            const nxui::Texture* tex = artCache.find(ex.id, params.artStyle, params.nowSec, texFade);
+            const nxui::Texture* tex = artCache.find(ex.id, xciflow::ArtStyle::Cartridge, params.nowSec, texFade);
             const Mat4 mvp = buildScreenQuadMvp(pose.x, pose.y, pose.rotZDeg, pose.scale);
             if (tex && tex->valid()) {
                 r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad,
@@ -638,7 +626,7 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
             if (pose.alpha <= 0.01f) continue;
 
             const auto& g = items[static_cast<std::size_t>(idx)];
-            const bool isMounted = isCart && (idx == params.mountedIndex);
+            const bool isMounted = (idx == params.mountedIndex);
             const bool isRunning = (idx == params.runningIndex);
             const bool isCenterBusy = (idx == params.focusIndex) && (params.isMounting || params.isEjecting);
 
@@ -681,9 +669,9 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
                              nxui::Color(0.24f, 0.90f, 0.66f, 0.34f * pose.alpha));
             }
 
-            // 3. Cartridge / Icon surface texture (asynchronous LRU cache)
+            // 3. Cartridge surface texture (asynchronous LRU cache)
             float texFade = 0.f;
-            const nxui::Texture* tex = artCache.find(g.id, params.artStyle, params.nowSec, texFade);
+            const nxui::Texture* tex = artCache.find(g.id, xciflow::ArtStyle::Cartridge, params.nowSec, texFade);
             // Slight depth-softening on far side cartridges keeps center crisp and prominent
             const float shade = 0.86f + 0.14f * pose.focusFactor;
 
@@ -748,13 +736,9 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
             }
         }
     } else if (subFont && hdrT > 0.1f) {
-        const char* emptyMsg = (params.category == OverlayCategory::Cartridges)
-            ? (params.hasMountedCartridge
-                   ? "Tu cartucho ya esta insertado  •  Pulsa Y para expulsarlo"
-                   : "No se encontraron archivos .xci en microSD ni USB")
-            : ((params.category == OverlayCategory::InstalledApps)
-                   ? "No hay aplicaciones instaladas"
-                   : "No se encontraron apps .nro en sdmc:/switch/");
+        const char* emptyMsg = params.hasMountedCartridge
+            ? "Tu cartucho ya esta insertado  •  Pulsa Y para expulsarlo"
+            : "No se encontraron archivos .xci en microSD ni USB";
         const nxui::Vec2 esz = subFont->measure(emptyMsg);
         const nxui::Rect pill{640.f - esz.x * 0.5f - 28.f, 348.f, esz.x + 56.f, 48.f};
         r.drawRoundedRect(pill, nxui::Color(0.10f, 0.12f, 0.16f, 0.80f * hdrT), 24.f);

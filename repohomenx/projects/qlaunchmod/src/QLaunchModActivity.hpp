@@ -111,24 +111,15 @@ private:
         bool known = false;
     };
 
-    static constexpr int kCatCount = static_cast<int>(OverlayCategory::Count);
-
-    std::vector<cards::Game>& activeList() { return m_lists[static_cast<std::size_t>(m_category)]; }
-    const std::vector<cards::Game>& activeList() const { return m_lists[static_cast<std::size_t>(m_category)]; }
-    int& activeSel() { return m_sel[static_cast<std::size_t>(m_category)]; }
-    int activeSel() const { return m_sel[static_cast<std::size_t>(m_category)]; }
-    float& activeScroll() { return m_scroll[static_cast<std::size_t>(m_category)]; }
-    float activeScroll() const { return m_scroll[static_cast<std::size_t>(m_category)]; }
+    std::vector<cards::Game>& overlayCartridges() { return m_overlayCartridges; }
+    const std::vector<cards::Game>& overlayCartridges() const { return m_overlayCartridges; }
     const cards::Game* focusedOverlayItem() const;
-    xciflow::ArtStyle activeArtStyle() const;
 
-    // Overlay open/close & navigation
-    void openArcOverlay(OverlayCategory cat, bool playSfx = true);
+    // Overlay open/close & navigation (cartridges only)
+    void openArcOverlay(bool playSfx = true);
     void closeArcOverlay(bool playSfx = true);
-    void switchCategory(int delta);
-    void setCategory(OverlayCategory cat, bool playSfx = true);
     void selectOverlayIndex(int idx, bool playSfx = true, bool allowLimitSfx = false);
-    void activateFocusedOverlayItem(bool titleOverride = false);
+    void activateFocusedOverlayItem();
     void activateHomeTile(int idx, bool titleOverride = false);
     void activateHomeAction(int idx);
     void setCartridgeSoundsEnabled(bool enabled);
@@ -170,14 +161,15 @@ private:
     void beginMount(const cards::Game& g);
     void beginEject(const std::string& thenMountPath = {});
     void beginLaunchTransition(const cards::Game& g, std::uint64_t launchTid, AccountUid uid,
-                               bool isResume, bool isCartridge);
+                               bool isResume, bool isCartridge, bool isAppletNro = false,
+                               int explicitTileIdx = -1);
     void executeLaunchHandoff();
     void drawLaunchTransition(nxui::Renderer& r);
-    void launchMountedCartridge(const cards::Game& g);
-    void launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid);
-    void launchInstalledApp(const cards::Game& g, bool titleOverride);
-    void launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool titleOverride);
-    void launchAppletNro(const cards::Game& g);
+    void launchMountedCartridge(const cards::Game& g, int tileIdx = -1);
+    void launchMountedCartridgeWithUser(const cards::Game& g, AccountUid uid, int tileIdx = -1);
+    void launchInstalledApp(const cards::Game& g, bool titleOverride, int tileIdx = -1);
+    void launchInstalledAppWithUser(const cards::Game& g, AccountUid uid, bool titleOverride, int tileIdx = -1);
+    void launchAppletNro(const cards::Game& g, bool animateFromTile = false, int tileIdx = -1);
 
     // User profile selection (official NACP policy)
     TitleUserPolicy queryTitleUserPolicy(std::uint64_t titleId) const;
@@ -271,13 +263,13 @@ private:
     int m_uiSoundVolume = 85;
 
     // Lists
-    OverlayCategory m_category = OverlayCategory::Cartridges;
-    std::vector<cards::Game> m_allCartridges; // Full scanned XCI list (including mounted)
-    std::array<std::vector<cards::Game>, kCatCount> m_lists{}; // m_lists[0] excludes currently mounted XCI
+    std::vector<cards::Game> m_allCartridges;      // Full scanned XCI list (including mounted)
+    std::vector<cards::Game> m_overlayCartridges;  // Available XCI cartridges shown in Y carousel (excludes mounted)
+    std::vector<cards::Game> m_installedApps;      // Filtered installed apps/games for the central HOME cover row
     std::vector<cards::Game> m_rawInstalledGames;
     std::vector<HomeTileEntry> m_homeTiles;
-    std::array<int, kCatCount> m_sel{0, 0, 0};
-    std::array<float, kCatCount> m_scroll{0.f, 0.f, 0.f};
+    int m_overlaySel = 0;
+    float m_overlayScroll = 0.f;
 
     // Base HOME focus state (active when overlay is closed)
     HomeFocusZone m_homeFocusZone = HomeFocusZone::Actions;
@@ -302,6 +294,7 @@ private:
     LaunchAnimState m_launchAnim{};
     AccountUid m_launchUid{};
     std::string m_launchTitleName;
+    std::string m_launchNroPath;
     std::string m_mountTargetName;
     float m_insertedBubbleTimer = 0.f;
     cards::XciMountResult m_mountResult{};
@@ -312,8 +305,6 @@ private:
     // Input repeat & touch state
     int m_repeatDir = 0;
     float m_repeatTimer = 0.f;
-    bool m_rDown = false;
-    bool m_rConsumed = false;
     bool m_touchOnArc = false;
     bool m_touchDragging = false;
     float m_touchStartScroll = 0.f;

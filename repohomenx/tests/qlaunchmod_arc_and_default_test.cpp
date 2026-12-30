@@ -249,39 +249,50 @@ int main() {
         assert(qlaunchmod::mount_anim::kSlotEmergedY > qlaunchmod::mount_anim::kSlotHalfInsertedY + 120.f);
     }
 
-    // 12. Switch HOME launch transition: tactile bounce -> origin expansion + black sweep -> black handoff
+    // 12. Switch HOME launch transition: strictly in-place tactile bounce (NO zoom-in / NO container expansion)
+    //     followed by smooth full-menu fade to pure black before handoff
     {
         qlaunchmod::LaunchAnimState ls{};
-        qlaunchmod::launch_anim::start(ls, 106.f, 192.f, 256.f, 256.f, 0,
+        qlaunchmod::launch_anim::start(ls, 378.f, 192.f, 256.f, 256.f, 1,
                                        0x0100123400000000ULL, 0x0100123400000000ULL,
-                                       /*isResume=*/false, /*isCartridge=*/true);
+                                       /*isResume=*/false, /*isCartridge=*/false);
         assert(ls.active() && ls.phase == qlaunchmod::LaunchAnimPhase::Bounce);
 
-        bool sawSquash = false, sawRebound = false, sawExpand = false, sawSweepAdvance = false;
-        bool sawHandoffAfterBlack = false;
-        float prevSweepX = -9999.f;
+        const float expectedCx = 378.f + 128.f;
+        const float expectedCy = 192.f + 128.f;
+        bool sawSquash = false, sawRebound = false, sawFadeOut = false, sawHandoffAfterBlack = false;
+        float prevFade = -1.f;
         for (int i = 0; i < 60; ++i) {
             const auto ev = qlaunchmod::launch_anim::step(ls, 0.016f);
             const auto lf = qlaunchmod::launch_anim::evaluate(ls);
-            if (ls.phase == qlaunchmod::LaunchAnimPhase::Bounce) {
-                if (lf.iconSize < 252.f) sawSquash = true;
-                if (lf.iconSize > 262.f) sawRebound = true;
+            if (lf.drawTile) {
+                // Strictly anchored at tile origin; never zooms or expands to fill screen!
+                assert(std::abs(lf.tileCx - expectedCx) < 0.01f);
+                assert(std::abs(lf.tileCy - expectedCy) < 0.01f);
+                assert(lf.tileScale >= 0.90f && lf.tileScale <= 1.06f);
+                assert(lf.tileSize <= 256.f * 1.06f);
             }
-            if (ls.phase == qlaunchmod::LaunchAnimPhase::ExpandSweep) {
-                if (lf.contW > 500.f && lf.iconSize > 340.f) sawExpand = true;
-                if (prevSweepX > -9000.f && lf.sweepFrontX > prevSweepX) sawSweepAdvance = true;
-                prevSweepX = lf.sweepFrontX;
-                assert(!ev.triggerHandoff); // Never hand off mid-transition
+            if (ls.phase == qlaunchmod::LaunchAnimPhase::Bounce) {
+                if (lf.tileSize < 248.f) sawSquash = true;
+                if (lf.tileSize > 260.f) sawRebound = true;
+                assert(!ev.triggerHandoff);
+            }
+            if (ls.phase == qlaunchmod::LaunchAnimPhase::FadeOut) {
+                sawFadeOut = true;
+                assert(std::abs(lf.tileScale - 1.0f) < 0.01f);
+                assert(lf.menuFadeAlpha >= prevFade - 0.001f);
+                prevFade = lf.menuFadeAlpha;
+                assert(!ev.triggerHandoff);
             }
             if (ev.triggerHandoff) {
-                assert(lf.fullyBlack && lf.menuFadeAlpha >= 0.99f && lf.contFillAlpha >= 0.99f);
+                assert(lf.fullyBlack && lf.menuFadeAlpha >= 0.99f);
                 sawHandoffAfterBlack = true;
                 break;
             }
         }
-        assert(sawSquash && sawRebound && sawExpand && sawSweepAdvance && sawHandoffAfterBlack);
+        assert(sawSquash && sawRebound && sawFadeOut && sawHandoffAfterBlack);
 
-        // Resume variant completes briskly and also reaches pure black before handoff
+        // Resume variant completes briskly and reaches pure black before handoff
         qlaunchmod::LaunchAnimState rs{};
         qlaunchmod::launch_anim::start(rs, 106.f, 192.f, 256.f, 256.f, 0,
                                        0x0100123400000000ULL, 0x0100123400000000ULL,

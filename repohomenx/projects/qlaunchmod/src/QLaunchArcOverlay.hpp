@@ -17,13 +17,6 @@
 
 namespace qlaunchmod {
 
-enum class OverlayCategory : int {
-    Cartridges = 0,
-    InstalledApps = 1,
-    AppletNro = 2,
-    Count = 3,
-};
-
 class QLaunchArcOverlay {
 public:
     struct ExitingItem {
@@ -33,8 +26,6 @@ public:
     };
 
     struct DrawParams {
-        OverlayCategory category = OverlayCategory::Cartridges;
-        xciflow::ArtStyle artStyle = xciflow::ArtStyle::Cartridge;
         float scroll = 0.f;
         int focusIndex = 0;
         int mountedIndex = -1;
@@ -71,7 +62,7 @@ public:
 
     // Touch hit-testing helpers (logical 1280x720 coordinates)
     static int hitTestArcItem(float tx, float ty, int count, float scroll,
-                              xciflow::ArtStyle artStyle, float overlayAnim, bool isClosing);
+                              float overlayAnim, bool isClosing);
     static bool hitTestTitlePill(float tx, float ty);
     static bool hitTestClosePill(float tx, float ty);
 
@@ -79,7 +70,7 @@ private:
     void drawDimAndBlurBackdrop(nxui::Renderer& r, float dimT, bool darkMode) const;
     void drawArcLine(nxui::Renderer& r, float lineT, float alpha) const;
     void drawHeader(nxui::Renderer& r, nxui::Font* titleFont, nxui::Font* subFont,
-                    OverlayCategory cat, int count, float uiT) const;
+                    float uiT) const;
     void drawTitlePill(nxui::Renderer& r, const cards::Game* focused,
                        nxui::Font* subFont, const DrawParams& params, float uiT) const;
     void drawBottomGuidePill(nxui::Renderer& r, nxui::Font* subFont,
