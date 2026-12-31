@@ -136,6 +136,76 @@ void drawPlayTriangle(nxui::Renderer& r, float cx, float cy, float sz, const nxu
                    col);
 }
 
+std::string formatCountDecimal(int n) {
+    if (n < 0) n = 0;
+    const std::string raw = std::to_string(n);
+    if (raw.size() <= 3) return raw;
+    std::string out;
+    out.reserve(raw.size() + raw.size() / 3);
+    const std::size_t rem = raw.size() % 3;
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (i > 0 && ((i - rem) % 3 == 0)) out.push_back(',');
+        out.push_back(raw[i]);
+    }
+    return out;
+}
+
+// 3-person group silhouette icon (cyan/turquoise) for OpenPak active users
+void drawUsersGroupIcon(nxui::Renderer& r, float cx, float cy, float sc,
+                        const nxui::Color& col) {
+    const nxui::Color sideCol = col.withAlpha(col.a * 0.68f);
+
+    // Left flanking user
+    r.drawCircle({cx - 6.9f * sc, cy - 2.3f * sc}, 2.25f * sc, sideCol, 14);
+    r.drawRoundedRect({cx - 10.3f * sc, cy + 1.3f * sc, 6.2f * sc, 5.2f * sc},
+                      sideCol, 3.0f * sc);
+
+    // Right flanking user
+    r.drawCircle({cx + 6.9f * sc, cy - 2.3f * sc}, 2.25f * sc, sideCol, 14);
+    r.drawRoundedRect({cx + 4.1f * sc, cy + 1.3f * sc, 6.2f * sc, 5.2f * sc},
+                      sideCol, 3.0f * sc);
+
+    // Center foreground user (slightly larger and higher for crisp silhouette separation)
+    r.drawCircle({cx, cy - 3.6f * sc}, 3.05f * sc, col, 16);
+    r.drawRoundedRect({cx - 4.9f * sc, cy + 0.8f * sc, 9.8f * sc, 6.3f * sc},
+                      col, 4.0f * sc);
+}
+
+// Wireframe globe/network icon (soft lavender/purple) for Pando Network active users
+void drawGlobeNetworkIcon(nxui::Renderer& r, float cx, float cy, float sc,
+                          const nxui::Color& col) {
+    const float rad = 7.6f * sc;
+    const float ringThick = 1.45f * sc;
+    const float innerThick = 1.10f * sc;
+    const nxui::Color softLine = col.withAlpha(col.a * 0.84f);
+
+    // Subtle tinted interior glow
+    r.drawCircle({cx, cy}, rad - 0.5f * sc, col.withAlpha(col.a * 0.14f), 22);
+
+    // Outer circle
+    r.drawRoundedRectOutline({cx - rad, cy - rad, rad * 2.f, rad * 2.f},
+                             col, rad, ringThick);
+
+    // Inner meridian oval
+    const float merRx = rad * 0.48f;
+    r.drawRoundedRectOutline({cx - merRx, cy - rad, merRx * 2.f, rad * 2.f},
+                             softLine, merRx, innerThick);
+
+    // Vertical prime meridian + horizontal equator
+    r.drawLine({cx, cy - rad + 0.8f * sc}, {cx, cy + rad - 0.8f * sc},
+               softLine, innerThick);
+    r.drawLine({cx - rad + 0.8f * sc, cy}, {cx + rad - 0.8f * sc, cy},
+               col, 1.2f * sc);
+
+    // Upper and lower latitude chords
+    const float latY = rad * 0.45f;
+    const float latHalfW = rad * 0.85f;
+    r.drawLine({cx - latHalfW, cy - latY}, {cx + latHalfW, cy - latY},
+               softLine, 1.0f * sc);
+    r.drawLine({cx - latHalfW, cy + latY}, {cx + latHalfW, cy + latY},
+               softLine, 1.0f * sc);
+}
+
 } // namespace
 
 int QLaunchArcOverlay::hitTestArcItem(float tx, float ty, int count, float scroll,
@@ -350,6 +420,101 @@ void QLaunchArcOverlay::drawTitlePill(nxui::Renderer& r, const cards::Game* focu
     }
 }
 
+void QLaunchArcOverlay::drawOnlineBreakdownPill(nxui::Renderer& r, const cards::Game* focused,
+                                                nxui::Font* subFont, const DrawParams& params,
+                                                float uiT, bool shiftForMountedBadge) const {
+    if (uiT <= 0.01f || !subFont || !focused || !params.showOnlineBreakdown) return;
+
+    const float alpha = arc::clamp01(uiT);
+    if (alpha <= 0.01f) return;
+
+    int openpak = 0;
+    int pando = 0;
+    if (params.nextendoPlayers) {
+        const std::uint64_t nxTid = cards::nextendoTitleId(*focused);
+        if (nxTid != 0) {
+            cards::OnlineTitleCounts oc{};
+            cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc);
+            openpak = oc.openpakCount();
+            pando = oc.pandoCount();
+        }
+    }
+
+    const std::string opText = formatCountDecimal(openpak) + " OpenPak";
+    const std::string pnText = formatCountDecimal(pando) + " Pando Network";
+
+    float textSc = 0.88f;
+    const nxui::Vec2 opSz = subFont->measure(opText);
+    const nxui::Vec2 pnSz = subFont->measure(pnText);
+
+    constexpr float kOpIconW = 21.f;
+    constexpr float kPnIconW = 16.f;
+    constexpr float kIconGap = 8.f;
+    constexpr float kSepGap  = 16.f;
+    constexpr float kSepW    = 1.3f;
+    constexpr float kPadX    = 22.f;
+
+    const float fixedExtras = kOpIconW + kIconGap + kSepGap + kSepW + kSepGap + kPnIconW + kIconGap;
+    const float rawTextW = opSz.x + pnSz.x;
+    const float maxTextW = 680.f - fixedExtras;
+    if (rawTextW * textSc > maxTextW && rawTextW > 1.f) {
+        textSc = std::clamp(maxTextW / rawTextW, 0.68f, 0.88f);
+    }
+
+    const float contentW = fixedExtras + rawTextW * textSc;
+    const float pillW = std::clamp(contentW + kPadX * 2.f, 290.f, 740.f);
+    const float pillH = 42.f;
+
+    const float sc = 0.94f + 0.06f * alpha;
+    const float yRise = 10.f * (1.f - alpha);
+    const float baseY = shiftForMountedBadge ? 540.f : 532.f;
+    const float w = pillW * sc;
+    const float h = pillH * sc;
+    const nxui::Rect pill{640.f - w * 0.5f, baseY + (pillH - h) * 0.5f + yRise, w, h};
+    const float rad = h * 0.5f;
+    const float cy = pill.y + pill.height * 0.5f;
+
+    const nxui::Color bgCol(0.095f, 0.110f, 0.148f, 0.80f * alpha);
+    const nxui::Color borderCol(0.86f, 0.91f, 0.98f, 0.28f * alpha);
+    const nxui::Color opIconCol(0.29f, 0.85f, 0.90f, 0.98f * alpha);
+    const nxui::Color opTextCol(0.35f, 0.88f, 0.93f, 0.98f * alpha);
+    const nxui::Color sepCol(1.f, 1.f, 1.f, 0.24f * alpha);
+    const nxui::Color pnIconCol(0.67f, 0.56f, 0.99f, 0.98f * alpha);
+    const nxui::Color pnTextCol(0.73f, 0.64f, 1.00f, 0.98f * alpha);
+    const nxui::Color textShadow(0.f, 0.f, 0.f, 0.30f * alpha);
+
+    // Subtle soft drop shadow + dark translucent capsule + thin translucent border
+    r.drawRoundedRect({pill.x, pill.y + 3.5f * sc, pill.width, pill.height},
+                      nxui::Color(0.f, 0.f, 0.f, 0.28f * alpha), rad);
+    r.drawRoundedRect(pill, bgCol, rad);
+    r.drawRoundedRectOutline(pill, borderCol, rad, 1.35f);
+
+    const float finalSc = textSc * sc;
+    float curX = 640.f - (contentW * sc) * 0.5f;
+
+    // 1. Left: OpenPak group icon + "<N> OpenPak" (cyan/turquoise)
+    drawUsersGroupIcon(r, curX + (kOpIconW * 0.5f) * sc, cy, sc, opIconCol);
+    curX += (kOpIconW + kIconGap) * sc;
+
+    const float opTy = cy - opSz.y * finalSc * 0.5f;
+    r.drawText(opText, {curX, opTy + 1.0f * sc}, subFont, textShadow, finalSc);
+    r.drawText(opText, {curX, opTy}, subFont, opTextCol, finalSc);
+    curX += opSz.x * finalSc + kSepGap * sc;
+
+    // 2. Center: thin low-opacity vertical divider
+    const float sepH = 20.f * sc;
+    r.drawRect({curX, cy - sepH * 0.5f, kSepW * sc, sepH}, sepCol);
+    curX += (kSepW + kSepGap) * sc;
+
+    // 3. Right: Pando Network globe icon + "<M> Pando Network" (soft purple/lavender)
+    drawGlobeNetworkIcon(r, curX + (kPnIconW * 0.5f) * sc, cy, sc, pnIconCol);
+    curX += (kPnIconW + kIconGap) * sc;
+
+    const float pnTy = cy - pnSz.y * finalSc * 0.5f;
+    r.drawText(pnText, {curX, pnTy + 1.0f * sc}, subFont, textShadow, finalSc);
+    r.drawText(pnText, {curX, pnTy}, subFont, pnTextCol, finalSc);
+}
+
 void QLaunchArcOverlay::drawBottomGuidePill(nxui::Renderer& r, nxui::Font* subFont,
                                             nxui::Font* badgeFont, bool showEjectHint, float uiT) const {
     if (uiT <= 0.01f || !subFont || !badgeFont) return;
@@ -518,6 +683,7 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
                     ? &items[static_cast<std::size_t>(pillIdx)]
                     : nullptr;
                 drawTitlePill(r, focused, subFont, params, chromeA);
+                drawOnlineBreakdownPill(r, focused, subFont, params, chromeA, false);
                 drawBottomGuidePill(r, subFont, badgeFont,
                                     params.hasMountedCartridge && !params.isEjecting, chromeA);
             }
@@ -753,6 +919,12 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
         ? &items[static_cast<std::size_t>(params.focusIndex)]
         : nullptr;
     drawTitlePill(r, focused, subFont, params, pillT);
+
+    // 5b. Active-users breakdown pill (OpenPak | Pando Network) centered directly beneath the selected cartridge
+    const bool focusedHasMountBadge = (focused != nullptr) &&
+        ((params.mountedIndex >= 0 && params.mountedIndex == params.focusIndex) ||
+         (params.runningIndex >= 0 && params.runningIndex == params.focusIndex));
+    drawOnlineBreakdownPill(r, focused, subFont, params, pillT, focusedHasMountBadge);
 
     // 6. Centered frosted bottom control guide pill (shows (Y) Expulsar only when a cartridge is mounted)
     drawBottomGuidePill(r, subFont, badgeFont,

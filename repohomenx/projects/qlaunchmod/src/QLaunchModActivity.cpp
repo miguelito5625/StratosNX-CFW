@@ -3623,6 +3623,7 @@ void QLaunchModActivity::onRender(nxui::Renderer& r) {
         op.enterProgress = enterProgress.empty() ? nullptr : &enterProgress;
         op.exitingItems = exitingItems.empty() ? nullptr : &exitingItems;
         op.nextendoPlayers = (m_nextendoEnabled && !m_nextendoPlayers.empty()) ? &m_nextendoPlayers : nullptr;
+        op.showOnlineBreakdown = m_nextendoEnabled;
         op.mountAnim = mountFrame.active ? &mountFrame : nullptr;
         op.mountTargetIndex = m_mountAnim.targetIndex;
         op.mountTargetId = m_mountAnim.targetGameId;

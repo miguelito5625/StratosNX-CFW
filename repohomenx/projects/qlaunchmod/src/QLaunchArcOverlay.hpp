@@ -41,6 +41,7 @@ public:
         const std::vector<float>* enterProgress = nullptr;
         const std::vector<ExitingItem>* exitingItems = nullptr;
         const cards::OnlineCountsMap* nextendoPlayers = nullptr;
+        bool showOnlineBreakdown = true;
         const MountAnimFrame* mountAnim = nullptr;
         int mountTargetIndex = -1;
         std::uint64_t mountTargetId = 0;
@@ -73,6 +74,9 @@ private:
                     float uiT) const;
     void drawTitlePill(nxui::Renderer& r, const cards::Game* focused,
                        nxui::Font* subFont, const DrawParams& params, float uiT) const;
+    void drawOnlineBreakdownPill(nxui::Renderer& r, const cards::Game* focused,
+                                 nxui::Font* subFont, const DrawParams& params,
+                                 float uiT, bool shiftForMountedBadge) const;
     void drawBottomGuidePill(nxui::Renderer& r, nxui::Font* subFont,
                              nxui::Font* badgeFont, bool showEjectHint, float uiT) const;
     void drawTileArrivalFeedback(nxui::Renderer& r, float flash) const;
