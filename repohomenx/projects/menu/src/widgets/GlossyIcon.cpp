@@ -722,25 +722,48 @@ void GlossyIcon::onRender(nxui::Renderer& ren) {
         ren.drawTriangle(p1, p2, p3, glow.withAlpha(0.98f * a));
     }
 
-    // OpenPak + Pando online players badge (top-right corner of game icons)
-    if (m_entryKind == GridEntryKind::Application && m_onlinePlayers > 0 && s > 0.5f && m_font) {
-        const std::string ctxt = (m_onlinePlayers > 999) ? "999+" : std::to_string(m_onlinePlayers);
-        const float sc = 0.56f * s;
-        const nxui::Vec2 csz = m_font->measure(ctxt);
-        const float bh = 20.f * s;
-        const float bw = std::max(34.f * s, 18.f * s + csz.x * sc + 8.f * s);
-        const nxui::Rect bp{r.x + r.width - bw - 7.f * s, r.y + 7.f * s, bw, bh};
-        ren.drawRoundedRect({bp.x + 1.f * s, bp.y + 2.f * s, bp.width, bp.height},
-                            nxui::Color(0.f, 0.f, 0.f, 0.42f * a), bh * 0.5f);
-        ren.drawRoundedRect(bp, nxui::Color(0.04f, 0.16f, 0.12f, 0.90f * a), bh * 0.5f);
-        ren.drawRoundedRectOutline(bp, nxui::Color(0.28f, 0.94f, 0.58f, 0.88f * a), bh * 0.5f, 1.2f * s);
+    // OpenPak + Pando dual-network players badge (top-right corner of game icons, never combined total)
+    if (m_entryKind == GridEntryKind::Application && m_hasOnlineCounts && s > 0.5f && m_font) {
+        const std::string opTxt = (m_openpakPlayers > 999) ? "OP 999+" : ("OP " + std::to_string(m_openpakPlayers));
+        const std::string pnTxt = (m_pandoPlayers > 999) ? "PN 999+" : ("PN " + std::to_string(m_pandoPlayers));
+        const float sc = 0.44f * s;
+        const nxui::Vec2 opSz = m_font->measure(opTxt);
+        const nxui::Vec2 pnSz = m_font->measure(pnTxt);
+        const float bh = 18.f * s;
+        const float rawBw = (7.f + 6.f + 3.5f + 7.5f + 6.f + 3.5f + 7.f) * s + opSz.x * sc + pnSz.x * sc;
+        const float bw = std::min(r.width - 10.f * s, rawBw);
+        const nxui::Rect bp{r.x + r.width - bw - 5.f * s, r.y + 5.f * s, bw, bh};
+        const bool anyActive = (m_openpakPlayers > 0 || m_pandoPlayers > 0);
+        ren.drawRoundedRect({bp.x + 1.f * s, bp.y + 1.8f * s, bp.width, bp.height},
+                            nxui::Color(0.f, 0.f, 0.f, 0.40f * a), bh * 0.5f);
+        ren.drawRoundedRect(bp, anyActive ? nxui::Color(0.04f, 0.16f, 0.12f, 0.90f * a)
+                                          : nxui::Color(0.08f, 0.11f, 0.16f, 0.80f * a), bh * 0.5f);
+        ren.drawRoundedRectOutline(bp, anyActive ? nxui::Color(0.28f, 0.94f, 0.58f, 0.84f * a)
+                                                 : nxui::Color(0.50f, 0.60f, 0.70f, 0.52f * a), bh * 0.5f, 1.1f * s);
         const float breathe = 0.5f + 0.5f * std::sin(m_suspendPulse * 1.1f);
-        const nxui::Vec2 dc{bp.x + 9.5f * s, bp.y + bh * 0.5f};
-        ren.drawCircle(dc, (3.2f + 1.8f * breathe) * s,
-                       nxui::Color(0.22f, 0.98f, 0.56f, 0.28f * (1.f - breathe) * a), 14);
-        ren.drawCircle(dc, 3.1f * s, nxui::Color(0.24f, 0.98f, 0.58f, a), 14);
-        ren.drawText(ctxt, {bp.x + 16.5f * s, bp.y + (bh - csz.y * sc) * 0.5f - 0.5f * s},
-                     m_font, nxui::Color(0.96f, 1.f, 0.98f, a), sc);
+        float dx = bp.x + 8.5f * s;
+        const float dy = bp.y + bh * 0.5f;
+        if (m_openpakPlayers > 0) {
+            ren.drawCircle({dx, dy}, (2.6f + 1.4f * breathe) * s,
+                           nxui::Color(0.22f, 0.98f, 0.56f, 0.28f * (1.f - breathe) * a), 12);
+            ren.drawCircle({dx, dy}, 2.6f * s, nxui::Color(0.24f, 0.98f, 0.58f, a), 12);
+        } else {
+            ren.drawCircle({dx, dy}, 2.3f * s, nxui::Color(0.52f, 0.62f, 0.72f, 0.82f * a), 10);
+        }
+        dx += 5.5f * s;
+        ren.drawText(opTxt, {dx, bp.y + (bh - opSz.y * sc) * 0.5f - 0.4f * s},
+                     m_font, nxui::Color(0.96f, 1.f, 0.98f, (m_openpakPlayers > 0 ? 1.f : 0.78f) * a), sc);
+        dx += opSz.x * sc + 8.f * s;
+        if (m_pandoPlayers > 0) {
+            ren.drawCircle({dx, dy}, (2.6f + 1.4f * breathe) * s,
+                           nxui::Color(0.24f, 0.82f, 1.f, 0.28f * (1.f - breathe) * a), 12);
+            ren.drawCircle({dx, dy}, 2.6f * s, nxui::Color(0.26f, 0.84f, 1.f, a), 12);
+        } else {
+            ren.drawCircle({dx, dy}, 2.3f * s, nxui::Color(0.52f, 0.62f, 0.72f, 0.82f * a), 10);
+        }
+        dx += 5.5f * s;
+        ren.drawText(pnTxt, {dx, bp.y + (bh - pnSz.y * sc) * 0.5f - 0.4f * s},
+                     m_font, nxui::Color(0.96f, 1.f, 0.98f, (m_pandoPlayers > 0 ? 1.f : 0.78f) * a), sc);
     }
 }
 

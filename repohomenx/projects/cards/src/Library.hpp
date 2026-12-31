@@ -288,8 +288,11 @@ struct OnlineTitleCounts {
     int openpak = -1; // -1 = not listed on OpenPak, >= 0 = active count (0 = supported, empty)
     int pando   = -1; // -1 = not listed on Pando Network, >= 0 = active count (0 = supported, empty)
 
+    int openpakCount() const { return openpak > 0 ? openpak : 0; }
+    int pandoCount() const   { return pando > 0 ? pando : 0; }
+    bool anyActive() const   { return openpak > 0 || pando > 0; }
     int total() const {
-        return (openpak > 0 ? openpak : 0) + (pando > 0 ? pando : 0);
+        return openpakCount() + pandoCount();
     }
     bool supported() const { return openpak >= 0 || pando >= 0; }
     bool hasOpenPak() const { return openpak >= 0; }
@@ -305,7 +308,6 @@ struct OnlineCountsSnapshot {
     bool openpakOk   = false;
     bool pandoOk     = false;
 
-    int totalPlayers() const { return openpakTotal + pandoTotal; }
     bool empty() const { return titles.empty(); }
 };
 
@@ -316,13 +318,11 @@ bool fetchOnlinePlayers(OnlineCountsSnapshot& out, const std::atomic<bool>* stop
 bool loadOnlineCache(OnlineCountsSnapshot& out, std::uint64_t& savedEpochSec);
 void saveOnlineCache(const OnlineCountsSnapshot& snap);
 
-// Formats a human-readable Spanish status string showing active players and network breakdown.
-// Examples:
-//   "29 activos · OpenPak 4 · Pando 25"
-//   "5 jugadores activos en OpenPak"
-//   "1 jugador activo en Pando"
-//   "0 activos (OpenPak / Pando)"
+// Formats per-network counts without ever summing the two networks together.
+// Always shows both networks even when 0: "OpenPak: 4 · Pando: 25", "OpenPak: 5 · Pando: 0", "OpenPak: 0 · Pando: 0".
 std::string formatOnlinePlayersLabel(const OnlineTitleCounts& c);
+// Compact dual-network format for tight badges: "OP 4 · PN 25", "OP 0 · PN 0".
+std::string formatOnlineCompactBadge(int openpak, int pando);
 
 // Compatibility wrappers backed by OpenPak + Pando Network.
 bool nextendoOnline(std::map<std::uint64_t, int>& out);

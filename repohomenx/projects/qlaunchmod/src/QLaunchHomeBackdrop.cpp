@@ -477,34 +477,58 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
             r.drawRoundedRectOutline(rc, p.darkMode ? nxui::Color(1.f, 1.f, 1.f, 0.08f)
                                                     : nxui::Color(0.f, 0.f, 0.f, 0.08f), 3.f, 1.f);
 
-            // OpenPak + Pando online player badge in upper-right corner of main Switch tile
+            // OpenPak + Pando dual-network player badge in upper-right corner of main Switch tile (always showing both networks, never total)
             cards::OnlineTitleCounts tileOnline{};
             bool hasTileOnline = false;
             if (p.onlinePlayers && !p.onlinePlayers->empty()) {
                 const std::uint64_t nxTid = cards::nextendoTitleId(entry.game);
-                if (nxTid != 0 && cards::findOnlineCounts(*p.onlinePlayers, nxTid, tileOnline)) {
+                if (nxTid != 0) {
+                    cards::findOnlineCounts(*p.onlinePlayers, nxTid, tileOnline);
                     hasTileOnline = true;
                 }
             }
-            if (hasTileOnline && tileOnline.total() > 0 && badgeFont) {
-                const int cnt = tileOnline.total();
-                const std::string ctxt = (cnt > 999) ? "999+" : std::to_string(cnt);
-                constexpr float bsc = 0.66f;
-                const nxui::Vec2 csz = badgeFont->measure(ctxt);
-                const float bh = 22.f;
-                const float bw = std::max(38.f, 20.f + csz.x * bsc + 9.f);
-                const nxui::Rect bp{rc.x + rc.width - bw - 8.f, rc.y + 8.f, bw, bh};
+            if (hasTileOnline && badgeFont) {
+                const int opCnt = tileOnline.openpakCount();
+                const int pnCnt = tileOnline.pandoCount();
+                const std::string opTxt = (opCnt > 999) ? "OP 999+" : ("OP " + std::to_string(opCnt));
+                const std::string pnTxt = (pnCnt > 999) ? "PN 999+" : ("PN " + std::to_string(pnCnt));
+                constexpr float bsc = 0.56f;
+                const nxui::Vec2 opSz = badgeFont->measure(opTxt);
+                const nxui::Vec2 pnSz = badgeFont->measure(pnTxt);
+                const float bh = 21.f;
+                const float bw = std::min(rc.width - 12.f, 8.f + 7.f + 4.f + opSz.x * bsc + 9.f + 7.f + 4.f + pnSz.x * bsc + 8.f);
+                const nxui::Rect bp{rc.x + rc.width - bw - 6.f, rc.y + 7.f, bw, bh};
+                const bool anyActive = (opCnt > 0 || pnCnt > 0);
                 r.drawRoundedRect({bp.x + 1.f, bp.y + 2.f, bp.width, bp.height},
-                                  nxui::Color(0.f, 0.f, 0.f, 0.42f), bh * 0.5f);
-                r.drawRoundedRect(bp, nxui::Color(0.04f, 0.16f, 0.12f, 0.90f), bh * 0.5f);
-                r.drawRoundedRectOutline(bp, nxui::Color(0.28f, 0.94f, 0.58f, 0.88f), bh * 0.5f, 1.2f);
+                                  nxui::Color(0.f, 0.f, 0.f, 0.40f), bh * 0.5f);
+                r.drawRoundedRect(bp, anyActive ? nxui::Color(0.04f, 0.16f, 0.12f, 0.90f)
+                                                : nxui::Color(0.09f, 0.12f, 0.16f, 0.80f), bh * 0.5f);
+                r.drawRoundedRectOutline(bp, anyActive ? nxui::Color(0.28f, 0.94f, 0.58f, 0.84f)
+                                                       : nxui::Color(0.50f, 0.60f, 0.70f, 0.54f), bh * 0.5f, 1.1f);
                 const float breathe = 0.5f + 0.5f * std::sin(p.nowSec * 3.0f);
-                const nxui::Vec2 dc{bp.x + 10.f, bp.y + bh * 0.5f};
-                r.drawCircle(dc, 3.6f + 2.0f * breathe,
-                             nxui::Color(0.22f, 0.98f, 0.56f, 0.28f * (1.f - breathe)), 16);
-                r.drawCircle(dc, 3.4f, nxui::Color(0.24f, 0.98f, 0.58f, 1.f), 16);
-                r.drawText(ctxt, {bp.x + 18.f, bp.y + (bh - csz.y * bsc) * 0.5f - 0.5f},
-                           badgeFont, nxui::Color(0.96f, 1.f, 0.98f, 1.f), bsc);
+                float dx = bp.x + 10.f;
+                const float dy = bp.y + bh * 0.5f;
+                if (opCnt > 0) {
+                    r.drawCircle({dx, dy}, 3.1f + 1.8f * breathe,
+                                 nxui::Color(0.22f, 0.98f, 0.56f, 0.28f * (1.f - breathe)), 14);
+                    r.drawCircle({dx, dy}, 3.0f, nxui::Color(0.24f, 0.98f, 0.58f, 1.f), 14);
+                } else {
+                    r.drawCircle({dx, dy}, 2.7f, nxui::Color(0.52f, 0.62f, 0.72f, 0.85f), 12);
+                }
+                dx += 6.5f;
+                r.drawText(opTxt, {dx, bp.y + (bh - opSz.y * bsc) * 0.5f - 0.5f},
+                           badgeFont, nxui::Color(0.96f, 1.f, 0.98f, opCnt > 0 ? 1.f : 0.80f), bsc);
+                dx += opSz.x * bsc + 9.5f;
+                if (pnCnt > 0) {
+                    r.drawCircle({dx, dy}, 3.1f + 1.8f * breathe,
+                                 nxui::Color(0.24f, 0.82f, 1.f, 0.28f * (1.f - breathe)), 14);
+                    r.drawCircle({dx, dy}, 3.0f, nxui::Color(0.26f, 0.84f, 1.f, 1.f), 14);
+                } else {
+                    r.drawCircle({dx, dy}, 2.7f, nxui::Color(0.52f, 0.62f, 0.72f, 0.85f), 12);
+                }
+                dx += 6.5f;
+                r.drawText(pnTxt, {dx, bp.y + (bh - pnSz.y * bsc) * 0.5f - 0.5f},
+                           badgeFont, nxui::Color(0.96f, 1.f, 0.98f, pnCnt > 0 ? 1.f : 0.80f), bsc);
             }
 
             // Mounted / Running micro status strip at bottom of tile when overlay is closed
@@ -570,7 +594,7 @@ void QLaunchHomeBackdrop::drawGameRow(nxui::Renderer& r, const std::vector<HomeT
                     const float ow = std::min(360.f, 22.f + osz.x * osc + 12.f);
                     const float ox = std::clamp(rc.x + (rc.width - ow) * 0.5f, 24.f, 1256.f - ow);
                     const float oy = rc.bottom() + 9.f;
-                    const bool active = tileOnline.total() > 0;
+                    const bool active = tileOnline.anyActive();
                     const nxui::Rect opPill{ox, oy, ow, oh};
                     const nxui::Color fillCol = active
                         ? (p.darkMode ? nxui::Color(0.05f, 0.18f, 0.12f, 0.92f)

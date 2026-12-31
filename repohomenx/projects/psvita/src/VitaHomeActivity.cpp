@@ -776,13 +776,14 @@ VitaLiveAreaCard::NextendoStatus VitaHomeActivity::buildLiveAreaNextendoStatus(c
     st.fetching = m_nextendoGridJob.valid() || m_nextendoLiveJob.valid();
     st.hasData = m_nextendoHasData;
     const std::uint64_t tid = cards::nextendoTitleId(g);
-    if (tid != 0) {
+    if (tid != 0 && m_nextendoHasData) {
         cards::OnlineTitleCounts oc{};
-        if (cards::findOnlineCounts(m_nextendoPlayers, tid, oc)) {
-            st.supported = true;
-            st.players = oc.total();
-            st.counts = oc;
-        }
+        cards::findOnlineCounts(m_nextendoPlayers, tid, oc);
+        st.supported = true;
+        st.players = oc.anyActive() ? 1 : 0;
+        st.counts = oc;
+    }
+    if (tid != 0) {
         float refTime = m_nextendoLastUpdateTime;
         if (m_nextendoLiveLastTid == tid && m_nextendoLiveLastUpdateTime > refTime) {
             refTime = m_nextendoLiveLastUpdateTime;

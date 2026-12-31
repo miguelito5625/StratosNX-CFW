@@ -4696,11 +4696,10 @@ std::shared_ptr<GlossyIcon> WiiUMenuApp::makeIcon(const AppEntry& entry) {
     icon->setFont(&m_fontNormal);
     icon->setTitle(entry.title);
     icon->setTitleId(entry.titleId);
-    if (!m_onlinePlayers.empty() && entry.titleId != 0 && (entry.titleId >> 56) < 0xFDULL) {
+    if (m_onlineHasData && entry.titleId != 0 && (entry.titleId >> 56) < 0xFDULL) {
         cards::OnlineTitleCounts oc{};
-        if (cards::findOnlineCounts(m_onlinePlayers, entry.titleId, oc)) {
-            icon->setOnlinePlayers(oc.total());
-        }
+        cards::findOnlineCounts(m_onlinePlayers, entry.titleId, oc);
+        icon->setOnlineCounts(true, oc.openpakCount(), oc.pandoCount());
     }
     icon->setAccessibilityLabel(entry.title);
     auto& i18n = nxui::I18n::instance();
@@ -7944,11 +7943,12 @@ void WiiUMenuApp::applyOnlineCountsToGrid() {
     for (const auto& icon : m_grid->allIcons()) {
         if (!icon || icon->entryKind() != GridEntryKind::Application) continue;
         const std::uint64_t tid = icon->titleId();
-        cards::OnlineTitleCounts oc{};
-        if (tid != 0 && (tid >> 56) < 0xFDULL && cards::findOnlineCounts(m_onlinePlayers, tid, oc)) {
-            icon->setOnlinePlayers(oc.total());
+        if (m_onlineHasData && tid != 0 && (tid >> 56) < 0xFDULL) {
+            cards::OnlineTitleCounts oc{};
+            cards::findOnlineCounts(m_onlinePlayers, tid, oc);
+            icon->setOnlineCounts(true, oc.openpakCount(), oc.pandoCount());
         } else {
-            icon->setOnlinePlayers(0);
+            icon->setOnlineCounts(false, 0, 0);
         }
     }
 }
@@ -8029,7 +8029,7 @@ void WiiUMenuApp::updateOnlinePlayers(float dt) {
 }
 
 void WiiUMenuApp::drawFocusedOnlinePill(nxui::Renderer& ren) {
-    if (m_editMode || !m_grid || !m_titlePill || !m_titlePill->isVisible() || m_onlinePlayers.empty()) {
+    if (m_editMode || !m_grid || !m_titlePill || !m_titlePill->isVisible() || !m_onlineHasData) {
         return;
     }
     if ((m_settings && m_settings->isActive()) || (m_themeShop && m_themeShop->isActive())) {
@@ -8041,7 +8041,7 @@ void WiiUMenuApp::drawFocusedOnlinePill(nxui::Renderer& ren) {
     if (!entry.isApplication() || entry.titleId == 0 || (entry.titleId >> 56) >= 0xFDULL) return;
 
     cards::OnlineTitleCounts oc{};
-    if (!cards::findOnlineCounts(m_onlinePlayers, entry.titleId, oc)) return;
+    cards::findOnlineCounts(m_onlinePlayers, entry.titleId, oc);
 
     const std::string lbl = cards::formatOnlinePlayersLabel(oc);
     constexpr float sc = 0.72f;
@@ -8055,7 +8055,7 @@ void WiiUMenuApp::drawFocusedOnlinePill(nxui::Renderer& ren) {
         px = std::clamp((1280.f - pw) * 0.5f, 32.f, 1248.f - pw);
         py = tp.y - ph - 6.f;
     }
-    const bool active = (oc.total() > 0);
+    const bool active = oc.anyActive();
     const nxui::Rect rc{px, py, pw, ph};
     ren.drawRoundedRect(rc,
                         active ? nxui::Color(0.05f, 0.20f, 0.14f, 0.90f)

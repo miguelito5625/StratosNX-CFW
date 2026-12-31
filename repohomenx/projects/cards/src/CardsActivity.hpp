@@ -696,7 +696,7 @@ private:
     bool m_statusFresh = false;
     int m_unread = 0;
     std::map<std::uint64_t, OnlineTitleCounts> m_players; // OpenPak + Pando, by title
-    int m_playersTotal = -1;                              // -1: not known yet
+    bool m_playersLoaded = false;
     int m_openpakTotal = 0;
     int m_pandoTotal = 0;
     nxui::Rect m_userHit{}, m_playersHit{};  // in the pill, for touch

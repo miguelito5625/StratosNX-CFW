@@ -1095,12 +1095,15 @@ std::string formatNextendoCount(int count) {
 } // namespace
 
 const nxui::Texture* CartridgeArtCache::getNextendoBadge(nxui::GpuDevice& gpu, nxui::Renderer& ren,
-                                                         int count, int& outW, int& outH) {
+                                                         int openpak, int pando, int& outW, int& outH) {
     outW = 0;
     outH = 0;
-    if (count <= 0) return nullptr;
+    if (openpak < 0) openpak = 0;
+    if (pando < 0) pando = 0;
 
-    if (auto it = m_nextendoBadges.find(count); it != m_nextendoBadges.end()) {
+    const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(openpak)) << 32)
+                            | static_cast<std::uint32_t>(pando);
+    if (auto it = m_nextendoBadges.find(key); it != m_nextendoBadges.end()) {
         if (it->second.tex && it->second.tex->valid()) {
             outW = it->second.w;
             outH = it->second.h;
@@ -1112,40 +1115,72 @@ const nxui::Texture* CartridgeArtCache::getNextendoBadge(nxui::GpuDevice& gpu, n
         m_nextendoBadges.clear();
     }
     if (!m_badgeFont && !m_fontPath.empty()) {
-        m_badgeFont = TTF_OpenFont(m_fontPath.c_str(), 32);
+        m_badgeFont = TTF_OpenFont(m_fontPath.c_str(), 26);
     }
 
-    const std::string label = formatNextendoCount(count);
-    int tw = static_cast<int>(label.size()) * 18;
-    int th = 32;
+    const std::string opLabel = "OP " + formatNextendoCount(openpak);
+    const std::string pnLabel = "PN " + formatNextendoCount(pando);
+    int opTw = static_cast<int>(opLabel.size()) * 14;
+    int pnTw = static_cast<int>(pnLabel.size()) * 14;
+    int th = 26;
     if (m_badgeFont) {
-        TTF_SizeUTF8(m_badgeFont, label.c_str(), &tw, &th);
+        TTF_SizeUTF8(m_badgeFont, opLabel.c_str(), &opTw, &th);
+        TTF_SizeUTF8(m_badgeFont, pnLabel.c_str(), &pnTw, &th);
     }
 
-    constexpr int H = 60;
-    const int W = std::clamp(16 + 18 + 12 + tw + 18, 104, 232);
+    constexpr int H = 56;
+    const int contentW = 14 + 16 + 8 + opTw + 18 + 16 + 8 + pnTw + 14;
+    const int W = std::clamp(contentW, 186, 336);
     std::vector<std::uint8_t> rgba(static_cast<std::size_t>(W) * H * 4, 0);
 
+    const bool anyActive = (openpak > 0 || pando > 0);
     const float rad = (static_cast<float>(H) - 3.f) * 0.5f;
-    // Dark charcoal-slate translucent pill with subtle rim (matches XCI Flow dark aesthetic)
     fillRoundedRect(rgba.data(), W, H, 1.5f, 1.5f, static_cast<float>(W) - 3.f,
-                    static_cast<float>(H) - 3.f, rad, 18, 24, 32, 232);
+                    static_cast<float>(H) - 3.f, rad,
+                    anyActive ? 16 : 18, anyActive ? 25 : 22, anyActive ? 32 : 30, anyActive ? 236 : 216);
     strokeRoundedRect(rgba.data(), W, H, 1.5f, 1.5f, static_cast<float>(W) - 3.f,
-                      static_cast<float>(H) - 3.f, rad, 2.2f, 140, 172, 168, 118);
+                      static_cast<float>(H) - 3.f, rad, 2.2f,
+                      anyActive ? 120 : 108, anyActive ? 196 : 126, anyActive ? 184 : 144, anyActive ? 148 : 96);
 
-    // Glowing emerald online dot on left
-    const float dotCx = 25.f;
-    const float dotCy = static_cast<float>(H) * 0.5f;
-    fillCircle(rgba.data(), W, H, dotCx, dotCy, 13.5f, 32, 232, 124, 78);
-    fillCircle(rgba.data(), W, H, dotCx, dotCy, 8.6f, 44, 242, 138, 255);
-    fillCircle(rgba.data(), W, H, dotCx - 2.3f, dotCy - 2.3f, 2.7f, 200, 255, 224, 185);
+    const float cy = static_cast<float>(H) * 0.5f;
+    const float totalInner = 16.f + 8.f + static_cast<float>(opTw) + 18.f + 16.f + 8.f + static_cast<float>(pnTw);
+    float x = (static_cast<float>(W) - totalInner) * 0.5f;
 
-    // Crisp bold white count on right with tight dark shadow
+    // OpenPak dot (bright emerald when > 0, muted slate when 0)
+    const float opDotX = x + 8.f;
+    if (openpak > 0) {
+        fillCircle(rgba.data(), W, H, opDotX, cy, 11.5f, 32, 232, 124, 82);
+        fillCircle(rgba.data(), W, H, opDotX, cy, 7.2f, 44, 242, 138, 255);
+        fillCircle(rgba.data(), W, H, opDotX - 1.8f, cy - 1.8f, 2.2f, 200, 255, 224, 185);
+    } else {
+        fillCircle(rgba.data(), W, H, opDotX, cy, 6.2f, 112, 134, 152, 210);
+    }
+    x += 24.f;
     if (m_badgeFont) {
-        const float textX = dotCx + 17.5f;
-        const float textY = static_cast<float>(H) * 0.5f - 0.5f;
-        drawTextRgba(rgba.data(), W, H, m_badgeFont, label, textX + 1.5f, textY + 2.0f, 6, 10, 14, 165, true);
-        drawTextRgba(rgba.data(), W, H, m_badgeFont, label, textX, textY, 248, 252, 255, 255, true);
+        const std::uint8_t ta = (openpak > 0) ? 255 : 205;
+        drawTextRgba(rgba.data(), W, H, m_badgeFont, opLabel, x + 1.2f, cy + 1.2f, 6, 10, 14, 165, true);
+        drawTextRgba(rgba.data(), W, H, m_badgeFont, opLabel, x, cy - 0.5f, 244, 252, 248, ta, true);
+    }
+    x += static_cast<float>(opTw) + 9.f;
+
+    // Subtle vertical divider dot between networks
+    fillCircle(rgba.data(), W, H, x, cy, 2.3f, 160, 184, 200, 150);
+    x += 9.f;
+
+    // Pando dot (bright cyan when > 0, muted slate when 0)
+    const float pnDotX = x + 8.f;
+    if (pando > 0) {
+        fillCircle(rgba.data(), W, H, pnDotX, cy, 11.5f, 36, 198, 255, 82);
+        fillCircle(rgba.data(), W, H, pnDotX, cy, 7.2f, 58, 212, 255, 255);
+        fillCircle(rgba.data(), W, H, pnDotX - 1.8f, cy - 1.8f, 2.2f, 215, 246, 255, 185);
+    } else {
+        fillCircle(rgba.data(), W, H, pnDotX, cy, 6.2f, 112, 134, 152, 210);
+    }
+    x += 24.f;
+    if (m_badgeFont) {
+        const std::uint8_t ta = (pando > 0) ? 255 : 205;
+        drawTextRgba(rgba.data(), W, H, m_badgeFont, pnLabel, x + 1.2f, cy + 1.2f, 6, 10, 14, 165, true);
+        drawTextRgba(rgba.data(), W, H, m_badgeFont, pnLabel, x, cy - 0.5f, 244, 250, 255, ta, true);
     }
 
     auto tex = std::make_unique<nxui::Texture>();
@@ -1157,7 +1192,7 @@ const nxui::Texture* CartridgeArtCache::getNextendoBadge(nxui::GpuDevice& gpu, n
     entry.w = W;
     entry.h = H;
     const nxui::Texture* ptr = entry.tex.get();
-    m_nextendoBadges[count] = std::move(entry);
+    m_nextendoBadges[key] = std::move(entry);
     outW = W;
     outH = H;
     return ptr;

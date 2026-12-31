@@ -1882,32 +1882,21 @@ std::string formatWithCommas(int n) {
 } // namespace
 
 std::string formatOnlinePlayersLabel(const OnlineTitleCounts& c) {
-    const int op = c.openpak;
-    const int pn = c.pando;
-    const int total = c.total();
+    const int op = c.openpakCount();
+    const int pn = c.pandoCount();
+    return "OpenPak: " + formatWithCommas(op) + " \xC2\xB7 Pando: " + formatWithCommas(pn);
+}
 
-    if (op > 0 && pn > 0) {
-        return formatWithCommas(total) + " activos \xC2\xB7 OpenPak " + formatWithCommas(op)
-             + " \xC2\xB7 Pando " + formatWithCommas(pn);
-    }
-    if (op > 0) {
-        return (op == 1) ? "1 jugador activo en OpenPak"
-                         : (formatWithCommas(op) + " jugadores activos en OpenPak");
-    }
-    if (pn > 0) {
-        return (pn == 1) ? "1 jugador activo en Pando"
-                         : (formatWithCommas(pn) + " jugadores activos en Pando");
-    }
-    if (op == 0 && pn == 0) {
-        return "0 jugadores activos (OpenPak / Pando)";
-    }
-    if (op == 0) {
-        return "0 jugadores activos en OpenPak";
-    }
-    if (pn == 0) {
-        return "0 jugadores activos en Pando";
-    }
-    return "0 jugadores activos";
+std::string formatOnlineCompactBadge(int openpak, int pando) {
+    auto fmtShort = [](int n) -> std::string {
+        if (n < 0) n = 0;
+        if (n < 1000) return std::to_string(n);
+        char buf[16]{};
+        const float k = static_cast<float>(n) / 1000.f;
+        std::snprintf(buf, sizeof(buf), k >= 100.f ? "%.0fK" : "%.1fK", k);
+        return buf;
+    };
+    return "OP " + fmtShort(openpak) + " \xC2\xB7 PN " + fmtShort(pando);
 }
 
 bool fetchOnlinePlayers(OnlineCountsSnapshot& out, const std::atomic<bool>* stop) {

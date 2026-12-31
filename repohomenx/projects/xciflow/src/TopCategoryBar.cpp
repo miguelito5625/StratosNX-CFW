@@ -873,13 +873,9 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
                    subFont, nxui::Color(0.94f, 0.98f, 1.0f, ma), textScale);
     }
 
-    // Second row directly below Update/Size: OpenPak + Pando active players pill for selected title
+    // Second row directly below Update/Size: OpenPak + Pando per-network players pill (never combined total)
     if (showNextendo) {
-        const std::string nxLabel = meta.onlineCounts.supported()
-            ? cards::formatOnlinePlayersLabel(meta.onlineCounts)
-            : ((meta.nextendoPlayers == 1)
-                ? std::string("1 jugador activo online")
-                : (std::to_string(meta.nextendoPlayers) + " jugadores activos online"));
+        const std::string nxLabel = cards::formatOnlinePlayersLabel(meta.onlineCounts);
 
         const float nxScale = 0.76f;
         const float nxH = 27.f;
@@ -896,7 +892,7 @@ void drawFocusedMetaBadges(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* s
         const float nxX = lerpVal((1280.f - nxW) * 0.5f, kHeroX, heroAlignT);
         const nxui::Rect nxPill{nxX, nxY, nxW, nxH};
         outBottomY = nxY + nxH;
-        const bool active = (meta.nextendoPlayers > 0);
+        const bool active = meta.onlineCounts.anyActive();
 
         if (active) {
             r.drawRoundedRect({nxPill.x - 4.0f, nxPill.y - 4.0f, nxPill.width + 8.f, nxPill.height + 8.f},

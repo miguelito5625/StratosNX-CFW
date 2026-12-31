@@ -1553,7 +1553,7 @@ void CardsActivity::takeArt() {
             m_players = m_playersIn.titles;
             m_openpakTotal = m_playersIn.openpakTotal;
             m_pandoTotal = m_playersIn.pandoTotal;
-            m_playersTotal = m_playersIn.totalPlayers();
+            m_playersLoaded = true;
             m_playersFresh = false;
             app().requestRedraw();
         }
@@ -7974,11 +7974,10 @@ void CardsActivity::activateTop(int index) {
             break;
         case kTopUser: openUsers(); break;
         case kTopPlayers:
-            say(m_playersTotal < 0
-                    ? "Counting online players (OpenPak / Pando)..."
-                    : (std::to_string(m_playersTotal) + " players online (OpenPak: "
-                       + std::to_string(m_openpakTotal) + " \xC2\xB7 Pando: "
-                       + std::to_string(m_pandoTotal) + ")"));
+            say(!m_playersLoaded
+                    ? "Consultando jugadores online (OpenPak / Pando)..."
+                    : ("OpenPak: " + std::to_string(m_openpakTotal)
+                       + " \xC2\xB7 Pando: " + std::to_string(m_pandoTotal)));
             break;
         case kTopBell: openNotifications(); break;
         case kTopMusic: openMusic(); break;
@@ -9656,10 +9655,12 @@ void CardsActivity::drawTopBar(nxui::Renderer& r, float a) {
 #endif
     glassCircle(r, kSortX, y, kCircle, top && m_topSel == kTopSort, "sort", 34.f, a, pressedOf(kTopSort));
 
-    // The pill: you (and whether you're online), the time, battery, free space, Nextendo.
+    // The pill: you (and whether you're online), the time, battery, free space, OpenPak / Pando.
     const float face = 34.f, gap = 16.f;
     const bool showFree = m_settings.showFree && !m_free.empty();
-    const std::string players = m_playersTotal < 0 ? "?" : std::to_string(m_playersTotal);
+    const std::string players = !m_playersLoaded
+        ? "OP ? \xC2\xB7 PN ?"
+        : ("OP " + std::to_string(m_openpakTotal) + " \xC2\xB7 PN " + std::to_string(m_pandoTotal));
     const float wClock = measured(m_fPill, m_clock).x, wBattery = measured(m_fPill, m_battery).x;
     const float wFree = showFree ? measured(m_fPill, m_free).x : 0.f;
     const float wPlayers = 30.f + 6.f + measured(m_fPill, players).x;
@@ -10107,19 +10108,40 @@ void CardsActivity::drawCardExtras(nxui::Renderer& r) {
             textMid(r, m_fBadge, word, pill.x + 34.f, pill.y + 16.f, kWhite.withAlpha(alpha));
         }
 
-        if (!m_settings.players) continue;
+        if (!m_settings.players || !m_playersLoaded) continue;
         const std::uint64_t onlineTid = nextendoTitleId(g);
+        if (onlineTid == 0) continue;
         OnlineTitleCounts oc{};
-        if (onlineTid == 0 || !findOnlineCounts(m_players, onlineTid, oc) || oc.total() <= 0) continue;
-        const std::string n = std::to_string(oc.total());
-        const nxui::Rect badge{card.x + 14.f, card.y + 14.f, 34.f + measured(m_fCount, n).x + 14.f, 34.f};
-        frost(r, badge, 17.f, nxui::Color(0.05f, 0.07f, 0.09f, 0.42f * alpha));
-        r.drawRoundedRectOutline(badge, nxui::Color(1.f, 1.f, 1.f, 0.16f * alpha), 17.f, 1.5f);
+        findOnlineCounts(m_players, onlineTid, oc);
+        const int opCnt = oc.openpakCount();
+        const int pnCnt = oc.pandoCount();
+        const std::string opTxt = "OP " + std::to_string(opCnt);
+        const std::string pnTxt = "PN " + std::to_string(pnCnt);
+        constexpr float sc = 0.72f;
+        const float opTw = measured(m_fBadge, opTxt).x * sc;
+        const float pnTw = measured(m_fBadge, pnTxt).x * sc;
+        const float bw = 10.f + 10.f + 5.f + opTw + 12.f + 10.f + 5.f + pnTw + 10.f;
+        const float bh = 28.f;
+        const float by = g.isXci() ? (card.y + 34.f) : (card.y + 12.f);
+        const nxui::Rect badge{card.x + 12.f, by, bw, bh};
+        const bool anyActive = (opCnt > 0 || pnCnt > 0);
+        frost(r, badge, 14.f, nxui::Color(0.05f, 0.07f, 0.09f, (anyActive ? 0.54f : 0.40f) * alpha));
+        r.drawRoundedRectOutline(badge, nxui::Color(1.f, 1.f, 1.f, (anyActive ? 0.22f : 0.14f) * alpha), 14.f, 1.3f);
         const float breathe = m_settings.motion ? 0.5f + 0.5f * std::sin(m_decoTime * 3.f) : 0.5f;
-        r.drawCircle({badge.x + 18.f, badge.y + 17.f}, 8.f + 4.f * breathe, kGreen.withAlpha(0.25f * (1.f - breathe) * alpha), 24);
-        r.drawCircle({badge.x + 18.f, badge.y + 17.f}, 8.f, kGreen.withAlpha(alpha), 24);
-        textMid(r, m_fCount, n, badge.x + 33.f, badge.y + 17.f, kWhite.withAlpha(alpha));
-        if (i < sel() && !m_moving) r.drawRoundedRect(badge, nxui::Color(0.f, 0.f, 0.f, 0.30f * (1.f - t) * alpha), 17.f);
+        const nxui::Color opCol = (opCnt > 0) ? kGreen : nxui::Color(0.50f, 0.58f, 0.66f, 0.85f);
+        const nxui::Color pnCol = (pnCnt > 0) ? nxui::Color(0.22f, 0.78f, 1.f, 1.f) : nxui::Color(0.50f, 0.58f, 0.66f, 0.85f);
+        float cx = badge.x + 14.f;
+        const float cy = badge.y + bh * 0.5f;
+        if (opCnt > 0) r.drawCircle({cx, cy}, 5.f + 2.5f * breathe, opCol.withAlpha(0.26f * (1.f - breathe) * alpha), 18);
+        r.drawCircle({cx, cy}, 4.5f, opCol.withAlpha(alpha), 18);
+        cx += 9.5f;
+        textMid(r, m_fBadge, opTxt, cx, cy, kWhite.withAlpha((opCnt > 0 ? 1.f : 0.78f) * alpha), sc);
+        cx += opTw + 12.f;
+        if (pnCnt > 0) r.drawCircle({cx, cy}, 5.f + 2.5f * breathe, pnCol.withAlpha(0.26f * (1.f - breathe) * alpha), 18);
+        r.drawCircle({cx, cy}, 4.5f, pnCol.withAlpha(alpha), 18);
+        cx += 9.5f;
+        textMid(r, m_fBadge, pnTxt, cx, cy, kWhite.withAlpha((pnCnt > 0 ? 1.f : 0.78f) * alpha), sc);
+        if (i < sel() && !m_moving) r.drawRoundedRect(badge, nxui::Color(0.f, 0.f, 0.f, 0.30f * (1.f - t) * alpha), 14.f);
     }
 }
 

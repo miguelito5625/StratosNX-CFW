@@ -844,22 +844,21 @@ void FlowCarousel::draw(nxui::Renderer& r,
             r.drawQuad3D(tex, mvp.m, halfW, halfH, cornerRad, cL, cR);
         }
 
-        // Perspective-locked OpenPak + Pando active players pill in the top-right corner of the cartridge header
+        // Perspective-locked OpenPak + Pando dual-network pill in the top-right corner of the cartridge header
         if (params.nextendoPlayers && !params.nextendoPlayers->empty()) {
             const std::uint64_t nxTid = cards::nextendoTitleId(item);
-            cards::OnlineTitleCounts oc{};
-            if (nxTid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc)
-                && oc.total() > 0) {
-                const int onlineCount = oc.total();
+            if (nxTid != 0) {
+                cards::OnlineTitleCounts oc{};
+                cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc);
                 int bw = 0, bh = 0;
-                if (const nxui::Texture* badgeTex = artCache.getNextendoBadge(r.gpu(), r, onlineCount, bw, bh);
+                if (const nxui::Texture* badgeTex = artCache.getNextendoBadge(r.gpu(), r, oc.openpakCount(), oc.pandoCount(), bw, bh);
                     badgeTex && bw > 0 && bh > 0) {
                     float localX = 0.f, localY = 0.f, bHalfW = 0.f, bHalfH = 0.f;
                     if (params.style == ArtStyle::Cartridge) {
                         constexpr float kTexToLocalX = (2.f * kCartHalfW) / static_cast<float>(CartridgeArtCache::kCartW);
                         constexpr float kTexToLocalY = (2.f * kCartHalfH) / static_cast<float>(CartridgeArtCache::kCartH);
-                        constexpr float kPillH_px = 31.f;
-                        const float pillW_px = std::min(118.f, kPillH_px * (static_cast<float>(bw) / static_cast<float>(bh)));
+                        constexpr float kPillH_px = 30.f;
+                        const float pillW_px = std::min(164.f, kPillH_px * (static_cast<float>(bw) / static_cast<float>(bh)));
                         const float right_px = 295.f;
                         const float top_px = 31.f;
                         const float cx_px = right_px - pillW_px * 0.5f;
@@ -869,15 +868,15 @@ void FlowCarousel::draw(nxui::Renderer& r,
                         bHalfW = pillW_px * 0.5f * kTexToLocalX;
                         bHalfH = kPillH_px * 0.5f * kTexToLocalY;
                     } else if (params.style == ArtStyle::BoxCase) {
-                        bHalfH = 13.5f;
-                        bHalfW = std::min(54.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
-                        localX = halfW - 12.f - bHalfW;
-                        localY = halfH - 14.f - bHalfH;
-                    } else {
-                        bHalfH = 14.0f;
-                        bHalfW = std::min(56.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
+                        bHalfH = 13.0f;
+                        bHalfW = std::min(74.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
                         localX = halfW - 10.f - bHalfW;
-                        localY = halfH - 10.f - bHalfH;
+                        localY = halfH - 13.f - bHalfH;
+                    } else {
+                        bHalfH = 13.0f;
+                        bHalfW = std::min(78.f, bHalfH * (static_cast<float>(bw) / static_cast<float>(bh)));
+                        localX = halfW - 8.f - bHalfW;
+                        localY = halfH - 9.f - bHalfH;
                     }
                     const Mat4 badgeModel = Mat4::multiply(modelBase, Mat4::translate(localX, localY, 0.5f));
                     const Mat4 badgeMvp = Mat4::multiply(vp, badgeModel);

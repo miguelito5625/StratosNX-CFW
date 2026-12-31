@@ -456,8 +456,7 @@ void drawMetadataPillRow(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* sub
     const bool showSize = (item.xciSizeBytes > 0);
     const bool showInserted = (category == Category::Cartridges) && isMounted;
     const bool showRunning = (category == Category::InstalledApps) && isRunning;
-    const int nextendoPlayers = onlineCounts.total();
-    const bool showNx = hasNextendo && onlineCounts.supported();
+    const bool showNx = hasNextendo;
 
     if (!showVer && !showDlc && !showSize && !showInserted && !showRunning && !showNx) return;
 
@@ -546,24 +545,27 @@ void drawMetadataPillRow(nxui::Renderer& r, nxui::Font* tabFont, nxui::Font* sub
         pills.push_back(std::move(p));
     }
 
-    if (showNx && nextendoPlayers > 0) {
+    if (showNx) {
+        const bool anyActive = onlineCounts.anyActive();
         PillSpec p;
-        if (onlineCounts.openpak > 0 && onlineCounts.pando > 0) {
-            p.text = std::to_string(nextendoPlayers) + " online (OP "
-                   + std::to_string(onlineCounts.openpak) + " \xC2\xB7 PN "
-                   + std::to_string(onlineCounts.pando) + ")";
-        } else if (onlineCounts.openpak > 0) {
-            p.text = std::to_string(onlineCounts.openpak) + " OpenPak";
-        } else {
-            p.text = std::to_string(onlineCounts.pando) + " Pando";
-        }
-        p.bg = lerpColor(nxui::Color(0.86f, 0.97f, 0.91f, 0.98f * alpha),
-                         nxui::Color(0.08f, 0.24f, 0.16f, 0.96f * alpha), darkT);
-        p.border = nxui::Color(0.24f, 0.84f, 0.50f, 0.92f * alpha);
-        p.fg = lerpColor(nxui::Color(0.08f, 0.46f, 0.24f, alpha),
-                         nxui::Color(0.76f, 0.98f, 0.84f, alpha), darkT);
+        p.text = cards::formatOnlinePlayersLabel(onlineCounts);
+        p.bg = anyActive
+            ? lerpColor(nxui::Color(0.86f, 0.97f, 0.91f, 0.98f * alpha),
+                        nxui::Color(0.08f, 0.24f, 0.16f, 0.96f * alpha), darkT)
+            : lerpColor(nxui::Color(0.90f, 0.93f, 0.96f, 0.96f * alpha),
+                        nxui::Color(0.11f, 0.15f, 0.21f, 0.92f * alpha), darkT);
+        p.border = anyActive
+            ? nxui::Color(0.24f, 0.84f, 0.50f, 0.92f * alpha)
+            : nxui::Color(0.48f, 0.58f, 0.68f, 0.72f * alpha);
+        p.fg = anyActive
+            ? lerpColor(nxui::Color(0.08f, 0.46f, 0.24f, alpha),
+                        nxui::Color(0.76f, 0.98f, 0.84f, alpha), darkT)
+            : lerpColor(nxui::Color(0.24f, 0.34f, 0.44f, alpha),
+                        nxui::Color(0.78f, 0.86f, 0.94f, alpha), darkT);
         p.hasDot = true;
-        p.dotCol = nxui::Color(0.20f, 0.88f, 0.48f, alpha);
+        p.dotCol = anyActive
+            ? nxui::Color(0.20f, 0.88f, 0.48f, alpha)
+            : nxui::Color(0.50f, 0.62f, 0.74f, alpha);
         p.width = subFont->measure(p.text).x * textScale + 28.f;
         pills.push_back(std::move(p));
     }
@@ -1496,7 +1498,9 @@ void WiiChannelView::drawSingleChannelTile(nxui::Renderer& r,
                                            bool isFocused,
                                            bool isMounted,
                                            bool isRunning,
-                                           int nextendoCount,
+                                           bool hasOnline,
+                                           int openpakCount,
+                                           int pandoCount,
                                            nxui::Font* tabFont,
                                            nxui::Font* subFont,
                                            float nowSec,
@@ -1634,17 +1638,32 @@ void WiiChannelView::drawSingleChannelTile(nxui::Renderer& r,
                        subFont, nxui::Color(1.f, 1.f, 1.f, alpha), sc);
         }
 
-        if (nextendoCount > 0) {
+        if (hasOnline) {
             constexpr float bh = 20.f;
-            const std::string lbl = std::to_string(nextendoCount);
-            const float sc = 0.58f;
-            const float bw = subFont->measure(lbl).x * sc + 22.f;
-            const nxui::Rect brc{inner.x + 9.f, inner.y + 9.f, bw, bh};
-            r.drawRoundedRect(brc, nxui::Color(0.08f, 0.14f, 0.20f, 0.88f * alpha), bh * 0.5f);
-            r.drawCircle({brc.x + 9.f, brc.y + bh * 0.5f}, 3.1f, nxui::Color(0.24f, 0.94f, 0.54f, alpha), 10);
-            const nxui::Vec2 sz = subFont->measure(lbl);
-            r.drawText(lbl, {brc.x + 15.f, brc.y + (bh - sz.y * sc) * 0.5f},
-                       subFont, nxui::Color(1.f, 1.f, 1.f, alpha), sc);
+            const std::string opLbl = "OP " + std::to_string(std::max(0, openpakCount));
+            const std::string pnLbl = "PN " + std::to_string(std::max(0, pandoCount));
+            const float sc = 0.52f;
+            const nxui::Vec2 opSz = subFont->measure(opLbl);
+            const nxui::Vec2 pnSz = subFont->measure(pnLbl);
+            const float bw = 8.f + 7.f + 4.f + opSz.x * sc + 8.f + 7.f + 4.f + pnSz.x * sc + 8.f;
+            const nxui::Rect brc{inner.x + 8.f, inner.y + 8.f, bw, bh};
+            const bool anyActive = (openpakCount > 0 || pandoCount > 0);
+            r.drawRoundedRect(brc, nxui::Color(0.07f, 0.12f, 0.18f, (anyActive ? 0.90f : 0.78f) * alpha), bh * 0.5f);
+            float cx = brc.x + 9.5f;
+            const float cy = brc.y + bh * 0.5f;
+            r.drawCircle({cx, cy}, 2.8f,
+                         (openpakCount > 0 ? nxui::Color(0.24f, 0.94f, 0.54f, alpha)
+                                           : nxui::Color(0.50f, 0.60f, 0.70f, 0.85f * alpha)), 10);
+            cx += 6.5f;
+            r.drawText(opLbl, {cx, brc.y + (bh - opSz.y * sc) * 0.5f},
+                       subFont, nxui::Color(1.f, 1.f, 1.f, (openpakCount > 0 ? 1.f : 0.80f) * alpha), sc);
+            cx += opSz.x * sc + 8.5f;
+            r.drawCircle({cx, cy}, 2.8f,
+                         (pandoCount > 0 ? nxui::Color(0.24f, 0.82f, 1.f, alpha)
+                                         : nxui::Color(0.50f, 0.60f, 0.70f, 0.85f * alpha)), 10);
+            cx += 6.5f;
+            r.drawText(pnLbl, {cx, brc.y + (bh - pnSz.y * sc) * 0.5f},
+                       subFont, nxui::Color(1.f, 1.f, 1.f, (pandoCount > 0 ? 1.f : 0.80f) * alpha), sc);
         }
     }
 }
@@ -1722,16 +1741,18 @@ void WiiChannelView::drawGridPage(nxui::Renderer& r,
         return nxui::Rect{cx - w * 0.5f, cy - h * 0.5f, w, h};
     };
 
-    auto lookupNextendo = [&](const cards::Game& g, bool& hasNx, int& count) {
+    auto lookupNextendo = [&](const cards::Game& g, bool& hasNx, int& opCnt, int& pnCnt) {
         hasNx = false;
-        count = 0;
+        opCnt = 0;
+        pnCnt = 0;
         if (!params.nextendoEnabled || !params.nextendoPlayers || params.nextendoPlayers->empty()) return;
         const std::uint64_t tid = cards::nextendoTitleId(g);
+        if (tid == 0) return;
         cards::OnlineTitleCounts oc{};
-        if (tid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, tid, oc)) {
-            hasNx = true;
-            count = oc.total();
-        }
+        cards::findOnlineCounts(*params.nextendoPlayers, tid, oc);
+        hasNx = true;
+        opCnt = oc.openpakCount();
+        pnCnt = oc.pandoCount();
     };
 
     // Pass 1: Non-focused tiles
@@ -1749,7 +1770,7 @@ void WiiChannelView::drawGridPage(nxui::Renderer& r,
         if (tileAlpha <= 0.005f) continue;
 
         if (!occupied) {
-            drawSingleChannelTile(r, cell, nullptr, nullptr, 0.f, false, false, false, 0,
+            drawSingleChannelTile(r, cell, nullptr, nullptr, 0.f, false, false, false, false, 0, 0,
                                   tabFont, subFont, params.nowSec, tileAlpha);
             continue;
         }
@@ -1757,13 +1778,13 @@ void WiiChannelView::drawGridPage(nxui::Renderer& r,
         float fade = 1.f;
         const nxui::Texture* tex = artCache.find(g.id, ArtStyle::WiiChannel, params.nowSec, fade);
         bool hasNx = false;
-        int nxCnt = 0;
-        lookupNextendo(g, hasNx, nxCnt);
+        int opCnt = 0, pnCnt = 0;
+        lookupNextendo(g, hasNx, opCnt, pnCnt);
 
         drawSingleChannelTile(r, cell, &g, tex, fade, false,
                               (params.activeCategory == Category::Cartridges && idx == params.mountedIndex),
                               (params.activeCategory == Category::InstalledApps && idx == params.runningIndex),
-                              hasNx ? nxCnt : 0,
+                              hasNx, opCnt, pnCnt,
                               tabFont, subFont, params.nowSec, tileAlpha);
     }
 
@@ -1779,13 +1800,13 @@ void WiiChannelView::drawGridPage(nxui::Renderer& r,
             float fade = 1.f;
             const nxui::Texture* tex = artCache.find(g.id, ArtStyle::WiiChannel, params.nowSec, fade);
             bool hasNx = false;
-            int nxCnt = 0;
-            lookupNextendo(g, hasNx, nxCnt);
+            int opCnt = 0, pnCnt = 0;
+            lookupNextendo(g, hasNx, opCnt, pnCnt);
             const bool isMnt = (params.activeCategory == Category::Cartridges && idx == params.mountedIndex);
             const bool isRun = (params.activeCategory == Category::InstalledApps && idx == params.runningIndex);
 
             drawSingleChannelTile(r, cell, &g, tex, fade, true, isMnt, isRun,
-                                  hasNx ? nxCnt : 0,
+                                  hasNx, opCnt, pnCnt,
                                   tabFont, subFont, params.nowSec, tileAlpha);
         }
     }
@@ -1938,7 +1959,8 @@ void WiiChannelView::drawFullScreenChannel(nxui::Renderer& r,
         cards::OnlineTitleCounts nxCounts{};
         if (params.nextendoEnabled && params.nextendoPlayers && !params.nextendoPlayers->empty()) {
             const std::uint64_t tid = cards::nextendoTitleId(item);
-            if (tid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, tid, nxCounts)) {
+            if (tid != 0) {
+                cards::findOnlineCounts(*params.nextendoPlayers, tid, nxCounts);
                 hasNx = true;
             }
         }

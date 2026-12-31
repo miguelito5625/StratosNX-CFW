@@ -1096,17 +1096,18 @@ void vgcV2NextendoApplyToCatalog(const VgcV2NextendoTable *tbl, VgcV2Catalog *ca
         VgcV2GameEntry *g = &cat->games[i];
         g->has_nextendo     = false;
         g->nextendo_players = 0;
-        g->openpak_players  = -1;
-        g->pando_players    = -1;
-        if (!tbl || tbl->count <= 0) continue;
+        g->openpak_players  = 0;
+        g->pando_players    = 0;
+        if (!tbl || !tbl->has_data || tbl->count <= 0) continue;
 
         uint64_t tid = isValidSwitchTitleId(g->title_id) ? g->title_id : extractHexTitleIdFromName(g->filename);
-        int op = -1, pn = -1, total = 0;
-        if (tid != 0 && vgcV2OnlineLookupBreakdown(tbl, tid, &op, &pn, &total) && total >= 0) {
+        if (tid != 0) {
+            int op = -1, pn = -1, total = 0;
+            vgcV2OnlineLookupBreakdown(tbl, tid, &op, &pn, &total);
             g->has_nextendo     = true;
-            g->nextendo_players = total;
-            g->openpak_players  = op;
-            g->pando_players    = pn;
+            g->openpak_players  = (op > 0) ? op : 0;
+            g->pando_players    = (pn > 0) ? pn : 0;
+            g->nextendo_players = (g->openpak_players > 0 || g->pando_players > 0) ? 1 : 0;
         }
     }
 }
@@ -1122,31 +1123,10 @@ static void formatCountCommas(int n, char *out, size_t out_sz) {
 
 void vgcV2FormatOnlineLabel(int openpak_players, int pando_players, int total_players,
                             char *out, size_t out_sz) {
+    (void)total_players;
     if (!out || out_sz == 0) return;
-    char tbuf[24], obuf[24], pbuf[24];
-    if (openpak_players > 0 && pando_players > 0) {
-        int tot = openpak_players + pando_players;
-        formatCountCommas(tot, tbuf, sizeof(tbuf));
-        formatCountCommas(openpak_players, obuf, sizeof(obuf));
-        formatCountCommas(pando_players, pbuf, sizeof(pbuf));
-        snprintf(out, out_sz, "%s activos \xC2\xB7 OpenPak %s \xC2\xB7 Pando %s", tbuf, obuf, pbuf);
-    } else if (openpak_players > 0) {
-        formatCountCommas(openpak_players, obuf, sizeof(obuf));
-        if (openpak_players == 1) snprintf(out, out_sz, "1 jugador activo en OpenPak");
-        else                      snprintf(out, out_sz, "%s jugadores activos en OpenPak", obuf);
-    } else if (pando_players > 0) {
-        formatCountCommas(pando_players, pbuf, sizeof(pbuf));
-        if (pando_players == 1) snprintf(out, out_sz, "1 jugador activo en Pando");
-        else                    snprintf(out, out_sz, "%s jugadores activos en Pando", pbuf);
-    } else if (openpak_players == 0 && pando_players == 0) {
-        snprintf(out, out_sz, "0 jugadores activos (OpenPak / Pando)");
-    } else if (openpak_players == 0) {
-        snprintf(out, out_sz, "0 jugadores activos en OpenPak");
-    } else if (pando_players == 0) {
-        snprintf(out, out_sz, "0 jugadores activos en Pando");
-    } else {
-        formatCountCommas(total_players, tbuf, sizeof(tbuf));
-        if (total_players == 1) snprintf(out, out_sz, "1 jugador activo online");
-        else                    snprintf(out, out_sz, "%s jugadores activos online", tbuf);
-    }
+    char obuf[24], pbuf[24];
+    formatCountCommas((openpak_players > 0) ? openpak_players : 0, obuf, sizeof(obuf));
+    formatCountCommas((pando_players   > 0) ? pando_players   : 0, pbuf, sizeof(pbuf));
+    snprintf(out, out_sz, "OpenPak: %s \xC2\xB7 Pando: %s", obuf, pbuf);
 }

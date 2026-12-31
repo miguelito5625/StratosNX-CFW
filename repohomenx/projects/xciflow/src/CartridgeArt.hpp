@@ -76,9 +76,9 @@ public:
     void requeueItem(const cards::Game& g, ArtStyle style);
 
     // Returns (lazily building & caching on GPU thread) a crisp 2x supersampled
-    // dark-glass pill texture ("● 29", "● 1.2K") for 3D rendering on cartridges/icons.
+    // dark-glass dual-network pill texture ("● OP X · ● PN Y") for 3D rendering on cartridges/icons.
     const nxui::Texture* getNextendoBadge(nxui::GpuDevice& gpu, nxui::Renderer& ren,
-                                          int count, int& outW, int& outH);
+                                          int openpak, int pando, int& outW, int& outH);
 
     // Returns (lazily building & caching once on GPU thread) the translucent interior
     // tray texture of an opened Nintendo Switch game case (with empty cartridge holder).
@@ -140,7 +140,7 @@ private:
     cards::XciManager* m_xci = nullptr;
     std::string m_fontPath;
     TTF_Font* m_badgeFont = nullptr;
-    std::unordered_map<int, BadgeEntry> m_nextendoBadges;
+    std::unordered_map<std::uint64_t, BadgeEntry> m_nextendoBadges;
     std::unique_ptr<nxui::Texture> m_boxInteriorTex;
     std::unique_ptr<nxui::Texture> m_boxSpineTex;
 

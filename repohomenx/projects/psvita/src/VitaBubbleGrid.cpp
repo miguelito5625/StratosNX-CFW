@@ -515,30 +515,53 @@ void VitaBubbleGrid::drawPage(nxui::Renderer& r,
                                    badgeFont, nxui::Color(0.10f, 0.06f, 0.02f, ba), sc);
                     }
 
-                    // Discrete OpenPak + Pando online players pill (top-left rim of bubble, only when > 0 active)
+                    // Discrete OpenPak + Pando dual-network pill (top rim of bubble, always showing both networks even when 0)
                     if (params.nextendoPlayers && !params.nextendoPlayers->empty()) {
                         const std::uint64_t nxTid = cards::nextendoTitleId(g);
-                        cards::OnlineTitleCounts oc{};
-                        if (nxTid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc)
-                            && oc.total() > 0) {
-                            const int onlineCount = oc.total();
-                            const std::string countTxt = (onlineCount > 999) ? "999+" : std::to_string(onlineCount);
-                            const float sc = 0.60f;
-                            const nxui::Vec2 csz = badgeFont->measure(countTxt);
-                            const float bh = 19.f;
-                            const float bw = std::max(34.f, 19.f + csz.x * sc + 8.f);
-                            const nxui::Rect np{cx - radius * 0.90f, cy - radius * 0.86f, bw, bh};
-                            r.drawRoundedRect({np.x + 1.2f, np.y + 2.0f, np.width, np.height},
-                                              nxui::Color(0.0f, 0.03f, 0.08f, 0.48f * ba), bh * 0.5f);
-                            r.drawRoundedRect(np, nxui::Color(0.03f, 0.15f, 0.14f, 0.90f * ba), bh * 0.5f);
-                            r.drawRoundedRectOutline(np, nxui::Color(0.36f, 0.96f, 0.66f, 0.82f * ba), bh * 0.5f, 1.2f);
+                        if (nxTid != 0) {
+                            cards::OnlineTitleCounts oc{};
+                            cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc);
+                            const int opCnt = oc.openpakCount();
+                            const int pnCnt = oc.pandoCount();
+                            const std::string opTxt = (opCnt > 999) ? "OP 999+" : ("OP " + std::to_string(opCnt));
+                            const std::string pnTxt = (pnCnt > 999) ? "PN 999+" : ("PN " + std::to_string(pnCnt));
+                            const float sc = 0.50f;
+                            const nxui::Vec2 opSz = badgeFont->measure(opTxt);
+                            const nxui::Vec2 pnSz = badgeFont->measure(pnTxt);
+                            const float bh = 18.f;
+                            const float bw = 7.f + 7.f + 3.5f + opSz.x * sc + 8.f + 7.f + 3.5f + pnSz.x * sc + 7.f;
+                            const nxui::Rect np{cx - bw * 0.5f, cy - radius - 4.f, bw, bh};
+                            const bool anyActive = (opCnt > 0 || pnCnt > 0);
+                            r.drawRoundedRect({np.x + 1.0f, np.y + 1.8f, np.width, np.height},
+                                              nxui::Color(0.0f, 0.03f, 0.08f, 0.45f * ba), bh * 0.5f);
+                            r.drawRoundedRect(np, anyActive ? nxui::Color(0.03f, 0.14f, 0.15f, 0.92f * ba)
+                                                            : nxui::Color(0.05f, 0.10f, 0.16f, 0.80f * ba), bh * 0.5f);
+                            r.drawRoundedRectOutline(np, anyActive ? nxui::Color(0.36f, 0.96f, 0.66f, 0.80f * ba)
+                                                                   : nxui::Color(0.48f, 0.64f, 0.78f, 0.52f * ba), bh * 0.5f, 1.1f);
                             const float breathe = 0.5f + 0.5f * std::sin(params.nowSec * 3.0f);
-                            const nxui::Vec2 dotC{np.x + 9.5f, np.y + bh * 0.5f};
-                            r.drawCircle(dotC, 3.3f + 2.2f * breathe,
-                                         nxui::Color(0.22f, 0.96f, 0.56f, 0.30f * (1.f - breathe) * ba), 16);
-                            r.drawCircle(dotC, 3.2f, nxui::Color(0.24f, 0.98f, 0.58f, ba), 16);
-                            r.drawText(countTxt, {np.x + 16.5f, np.y + (bh - csz.y * sc) * 0.5f - 0.5f},
-                                       badgeFont, nxui::Color(0.96f, 1.f, 0.98f, ba), sc);
+                            float dx = np.x + 9.5f;
+                            const float dy = np.y + bh * 0.5f;
+                            if (opCnt > 0) {
+                                r.drawCircle({dx, dy}, 2.8f + 1.6f * breathe,
+                                             nxui::Color(0.22f, 0.96f, 0.56f, 0.28f * (1.f - breathe) * ba), 14);
+                                r.drawCircle({dx, dy}, 2.8f, nxui::Color(0.24f, 0.98f, 0.58f, ba), 14);
+                            } else {
+                                r.drawCircle({dx, dy}, 2.5f, nxui::Color(0.50f, 0.62f, 0.74f, 0.82f * ba), 12);
+                            }
+                            dx += 6.f;
+                            r.drawText(opTxt, {dx, np.y + (bh - opSz.y * sc) * 0.5f - 0.5f},
+                                       badgeFont, nxui::Color(0.96f, 1.f, 0.98f, (opCnt > 0 ? 1.f : 0.78f) * ba), sc);
+                            dx += opSz.x * sc + 8.5f;
+                            if (pnCnt > 0) {
+                                r.drawCircle({dx, dy}, 2.8f + 1.6f * breathe,
+                                             nxui::Color(0.24f, 0.82f, 1.f, 0.28f * (1.f - breathe) * ba), 14);
+                                r.drawCircle({dx, dy}, 2.8f, nxui::Color(0.26f, 0.84f, 1.f, ba), 14);
+                            } else {
+                                r.drawCircle({dx, dy}, 2.5f, nxui::Color(0.50f, 0.62f, 0.74f, 0.82f * ba), 12);
+                            }
+                            dx += 6.f;
+                            r.drawText(pnTxt, {dx, np.y + (bh - pnSz.y * sc) * 0.5f - 0.5f},
+                                       badgeFont, nxui::Color(0.96f, 1.f, 0.98f, (pnCnt > 0 ? 1.f : 0.78f) * ba), sc);
                         }
                     }
                 }

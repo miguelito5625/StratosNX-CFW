@@ -1578,13 +1578,17 @@ static void formatNextendoCompactCount(int count, char *out, size_t out_sz) {
     }
 }
 
-/* Obtiene o construye en cache el sprite RGBA de la mini-pildora Nextendo ("● N") en espacio de cartucho */
-static const uint32_t *getOrBuildCartNextendoBadge(VgcV2Renderer *r, int count,
+/* Obtiene o construye en cache el sprite RGBA de la mini-pildora dual OpenPak/Pando ("● OP X · ● PN Y") */
+static const uint32_t *getOrBuildCartNextendoBadge(VgcV2Renderer *r, int openpak, int pando,
                                                    int *out_w, int *out_h, float *out_pill_w) {
-    if (!r || count <= 0) return NULL;
+    if (!r) return NULL;
+    if (openpak < 0) openpak = 0;
+    if (pando   < 0) pando   = 0;
 
     for (int i = 0; i < r->cart_nx_badge_count; i++) {
-        if (r->cart_nx_badges[i].count == count && r->cart_nx_badges[i].spr) {
+        if (r->cart_nx_badges[i].openpak == openpak &&
+            r->cart_nx_badges[i].pando   == pando &&
+            r->cart_nx_badges[i].spr) {
             if (out_w) *out_w = r->cart_nx_badges[i].w;
             if (out_h) *out_h = r->cart_nx_badges[i].h;
             if (out_pill_w) *out_pill_w = r->cart_nx_badges[i].pill_w;
@@ -1592,16 +1596,23 @@ static const uint32_t *getOrBuildCartNextendoBadge(VgcV2Renderer *r, int count,
         }
     }
 
-    char label[24];
-    formatNextendoCompactCount(count, label, sizeof(label));
+    char op_num[16], pn_num[16];
+    formatNextendoCompactCount(openpak, op_num, sizeof(op_num));
+    formatNextendoCompactCount(pando,   pn_num, sizeof(pn_num));
+    char op_lbl[24], pn_lbl[24];
+    snprintf(op_lbl, sizeof(op_lbl), "OP %s", op_num);
+    snprintf(pn_lbl, sizeof(pn_lbl), "PN %s", pn_num);
 
-    const float text_sc = 0.78f;
-    const float dot_r   = 3.4f;
-    const float dot_gap = 5.5f;
-    const float tw      = measureTextScaled(&g_font_badge_b, label, text_sc, 0.2f);
-    const float ph      = 21.0f;
+    const float text_sc = 0.64f;
+    const float dot_r   = 2.8f;
+    const float dot_gap = 4.0f;
+    const float mid_gap = 8.5f;
+    const float op_tw   = measureTextScaled(&g_font_badge_b, op_lbl, text_sc, 0.15f);
+    const float pn_tw   = measureTextScaled(&g_font_badge_b, pn_lbl, text_sc, 0.15f);
+    const float inner_w = dot_r * 2.0f + dot_gap + op_tw + mid_gap + dot_r * 2.0f + dot_gap + pn_tw;
+    const float ph      = 19.5f;
     const float pr      = ph * 0.5f;
-    const float pw      = clampf(10.0f + dot_r * 2.0f + dot_gap + tw + 10.0f, 44.0f, 92.0f);
+    const float pw      = clampf(inner_w + 15.0f, 76.0f, 152.0f);
 
     const int pad = 7;
     int W = (int)ceilf(pw) + pad * 2;
@@ -1615,30 +1626,56 @@ static const uint32_t *getOrBuildCartNextendoBadge(VgcV2Renderer *r, int count,
     const float px = ((float)W - pw) * 0.5f;
     const float py = ((float)H - ph) * 0.5f;
     const float cy = py + ph * 0.5f;
+    const bool  any_active = (openpak > 0 || pando > 0);
 
-    /* Sombra suave + pildora oscura translucida con borde sutil (identica a XCI Flow) */
     drawPillOuterGlow(spr, (uint32_t)W, W, H, px, py, pw, ph, pr,
-                      1.2f, 4.5f, 4, 8, 14, 130.0f, true);
+                      1.1f, 4.2f, 4, 8, 14, any_active ? 132.0f : 105.0f, true);
     fillRoundedRectAA(spr, (uint32_t)W, W, H, px, py, pw, ph, pr,
-                      RGBA8(22, 29, 39, 236), RGBA8(14, 20, 28, 238), true);
+                      any_active ? RGBA8(20, 28, 38, 238) : RGBA8(22, 26, 34, 218),
+                      any_active ? RGBA8(13, 20, 28, 240) : RGBA8(15, 19, 26, 222), true);
     strokeRoundedRectAA(spr, (uint32_t)W, W, H, px + 0.5f, py + 0.5f, pw - 1.0f, ph - 1.0f,
-                        pr - 0.5f, 1.15f, RGBA8(136, 178, 168, 150), true);
+                        pr - 0.5f, 1.1f,
+                        any_active ? RGBA8(126, 194, 178, 156) : RGBA8(116, 134, 152, 108), true);
 
-    /* Punto verde esmeralda luminoso a la izquierda */
-    const float inner_w = dot_r * 2.0f + dot_gap + tw;
-    const float x0      = px + (pw - inner_w) * 0.5f;
-    const float dot_cx  = x0 + dot_r;
-    fillCircleAA(spr, (uint32_t)W, W, H, dot_cx, cy, dot_r + 2.2f, RGBA8(32, 232, 124, 86), true);
-    fillCircleAA(spr, (uint32_t)W, W, H, dot_cx, cy, dot_r,        RGBA8(44, 242, 138, 255), true);
-    fillCircleAA(spr, (uint32_t)W, W, H, dot_cx - 0.9f, cy - 0.9f, 1.1f, RGBA8(206, 255, 228, 195), true);
+    float x = px + (pw - inner_w) * 0.5f;
+    const float tb = cy + 4.1f;
 
-    /* Numero blanco nitido con sombra oscura compacta */
-    const float tx = x0 + dot_r * 2.0f + dot_gap;
-    const float tb = cy + 4.8f;
+    /* OpenPak: punto esmeralda (activo) o pizarra (0) */
+    const float op_dot_cx = x + dot_r;
+    if (openpak > 0) {
+        fillCircleAA(spr, (uint32_t)W, W, H, op_dot_cx, cy, dot_r + 1.9f, RGBA8(32, 232, 124, 86), true);
+        fillCircleAA(spr, (uint32_t)W, W, H, op_dot_cx, cy, dot_r,        RGBA8(44, 242, 138, 255), true);
+        fillCircleAA(spr, (uint32_t)W, W, H, op_dot_cx - 0.7f, cy - 0.7f, 0.9f, RGBA8(206, 255, 228, 195), true);
+    } else {
+        fillCircleAA(spr, (uint32_t)W, W, H, op_dot_cx, cy, dot_r - 0.3f, RGBA8(122, 142, 160, 210), true);
+    }
+    x += dot_r * 2.0f + dot_gap;
     drawTextBuffer(spr, (uint32_t)W, W, H, &g_font_badge_b,
-                   tx + 0.8f, tb + 1.0f, label, RGBA8(6, 10, 14, 165), text_sc, 0.2f, true);
+                   x + 0.7f, tb + 0.9f, op_lbl, RGBA8(6, 10, 14, 165), text_sc, 0.15f, true);
     drawTextBuffer(spr, (uint32_t)W, W, H, &g_font_badge_b,
-                   tx, tb, label, RGBA8(248, 252, 255, 255), text_sc, 0.2f, true);
+                   x, tb, op_lbl, (openpak > 0) ? RGBA8(246, 253, 250, 255) : RGBA8(204, 216, 226, 224),
+                   text_sc, 0.15f, true);
+    x += op_tw + mid_gap * 0.5f;
+
+    /* Separador central sutil */
+    fillCircleAA(spr, (uint32_t)W, W, H, x, cy, 1.15f, RGBA8(160, 184, 200, 155), true);
+    x += mid_gap * 0.5f;
+
+    /* Pando: punto cian (activo) o pizarra (0) */
+    const float pn_dot_cx = x + dot_r;
+    if (pando > 0) {
+        fillCircleAA(spr, (uint32_t)W, W, H, pn_dot_cx, cy, dot_r + 1.9f, RGBA8(36, 198, 255, 86), true);
+        fillCircleAA(spr, (uint32_t)W, W, H, pn_dot_cx, cy, dot_r,        RGBA8(58, 212, 255, 255), true);
+        fillCircleAA(spr, (uint32_t)W, W, H, pn_dot_cx - 0.7f, cy - 0.7f, 0.9f, RGBA8(215, 246, 255, 195), true);
+    } else {
+        fillCircleAA(spr, (uint32_t)W, W, H, pn_dot_cx, cy, dot_r - 0.3f, RGBA8(122, 142, 160, 210), true);
+    }
+    x += dot_r * 2.0f + dot_gap;
+    drawTextBuffer(spr, (uint32_t)W, W, H, &g_font_badge_b,
+                   x + 0.7f, tb + 0.9f, pn_lbl, RGBA8(6, 10, 14, 165), text_sc, 0.15f, true);
+    drawTextBuffer(spr, (uint32_t)W, W, H, &g_font_badge_b,
+                   x, tb, pn_lbl, (pando > 0) ? RGBA8(244, 250, 255, 255) : RGBA8(204, 216, 226, 224),
+                   text_sc, 0.15f, true);
 
     int slot = 0;
     if (r->cart_nx_badge_count < 24) {
@@ -1648,11 +1685,12 @@ static const uint32_t *getOrBuildCartNextendoBadge(VgcV2Renderer *r, int count,
         r->cart_nx_badge_next = (r->cart_nx_badge_next + 1) % 24;
         free(r->cart_nx_badges[slot].spr);
     }
-    r->cart_nx_badges[slot].count  = count;
-    r->cart_nx_badges[slot].w      = W;
-    r->cart_nx_badges[slot].h      = H;
-    r->cart_nx_badges[slot].pill_w = pw;
-    r->cart_nx_badges[slot].spr    = spr;
+    r->cart_nx_badges[slot].openpak = openpak;
+    r->cart_nx_badges[slot].pando   = pando;
+    r->cart_nx_badges[slot].w       = W;
+    r->cart_nx_badges[slot].h       = H;
+    r->cart_nx_badges[slot].pill_w  = pw;
+    r->cart_nx_badges[slot].spr     = spr;
 
     if (out_w) *out_w = W;
     if (out_h) *out_h = H;
@@ -3257,7 +3295,7 @@ static void drawSelectedGameMetaPills(uint32_t *fb, uint32_t stride_px, int fb_w
         const float inner_w  = dot_r * 2.0f + dot_gap + nx_tw;
         const float nx_w     = inner_w + 28.0f * S;
         const float nx_x     = cx - nx_w * 0.5f;
-        const bool  active   = (g->nextendo_players > 0);
+        const bool  active   = (g->openpak_players > 0 || g->pando_players > 0);
 
         if (active) {
             drawPillOuterGlow(fb, stride_px, fb_w, fb_h,
@@ -5762,11 +5800,13 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                 }
             }
 
-            /* Mini-pildora verde Nextendo ("● N") en esquina superior derecha del cartucho si hay jugadores activos */
-            if (cat->games[vis[i].idx].has_nextendo && cat->games[vis[i].idx].nextendo_players > 0) {
+            /* Mini-pildora dual OpenPak/Pando ("● OP X · ● PN Y") en esquina superior derecha del cartucho */
+            if (cat->games[vis[i].idx].has_nextendo) {
                 int bw = 0, bh = 0;
                 float bpw = 0.0f;
-                const uint32_t *nx_spr = getOrBuildCartNextendoBadge(r, cat->games[vis[i].idx].nextendo_players,
+                const uint32_t *nx_spr = getOrBuildCartNextendoBadge(r,
+                                                                     cat->games[vis[i].idx].openpak_players,
+                                                                     cat->games[vis[i].idx].pando_players,
                                                                      &bw, &bh, &bpw);
                 if (nx_spr && bw > 0 && bh > 0) {
                     const float local_bx = 82.0f - bpw * 0.5f;
@@ -5855,11 +5895,12 @@ void vgcV2RenderFrame(VgcV2Renderer *r, uint32_t *fb, uint32_t stride_px,
                                      c_x, c_y, c_ang, c_sc,
                                      false, cart_clip, card_opacity, pal.cart_shadow_rgb);
 
-                /* Mini-pildora verde Nextendo ("● N") en esquina superior derecha del cartucho central */
-                if (cg->has_nextendo && cg->nextendo_players > 0) {
+                /* Mini-pildora dual OpenPak/Pando ("● OP X · ● PN Y") en esquina superior derecha del cartucho central */
+                if (cg->has_nextendo) {
                     int bw = 0, bh = 0;
                     float bpw = 0.0f;
-                    const uint32_t *nx_spr = getOrBuildCartNextendoBadge(r, cg->nextendo_players, &bw, &bh, &bpw);
+                    const uint32_t *nx_spr = getOrBuildCartNextendoBadge(r, cg->openpak_players, cg->pando_players,
+                                                                         &bw, &bh, &bpw);
                     if (nx_spr && bw > 0 && bh > 0) {
                         const float local_bx = 82.0f - bpw * 0.5f;
                         const float local_by = -114.0f;

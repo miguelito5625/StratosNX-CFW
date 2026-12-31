@@ -659,13 +659,9 @@ void VitaLiveAreaCard::drawLiveAreaSheet(nxui::Renderer& r,
             nxui::Color dotCol(0.56f, 0.70f, 0.84f, 1.f);
             bool pulseDot = false;
 
-            if (m_nextendo.supported && m_nextendo.players >= 0) {
-                mainTxt = m_nextendo.counts.supported()
-                    ? cards::formatOnlinePlayersLabel(m_nextendo.counts)
-                    : ((m_nextendo.players == 1)
-                        ? std::string("1 jugador activo online")
-                        : (std::to_string(m_nextendo.players) + " jugadores activos online"));
-                if (m_nextendo.players > 0) {
+            if (m_nextendo.supported) {
+                mainTxt = cards::formatOnlinePlayersLabel(m_nextendo.counts);
+                if (m_nextendo.counts.anyActive()) {
                     pillBg  = {0.03f, 0.19f, 0.16f, 0.88f};
                     pillRim = {0.34f, 0.96f, 0.66f, 0.86f};
                     dotCol  = {0.22f, 0.98f, 0.58f, 1.f};

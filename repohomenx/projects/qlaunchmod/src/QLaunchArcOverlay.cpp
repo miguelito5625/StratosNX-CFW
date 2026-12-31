@@ -693,17 +693,17 @@ void QLaunchArcOverlay::draw(nxui::Renderer& r,
                              rimCol, 2.8f);
             }
 
-            // 5. OpenPak + Pando online player badge on upper-right of cartridge (if available)
+            // 5. OpenPak + Pando dual-network player badge on upper-right of cartridge (never combined total)
             if (params.nextendoPlayers && !params.nextendoPlayers->empty() && pose.alpha > 0.35f) {
                 const std::uint64_t nxTid = cards::nextendoTitleId(g);
-                cards::OnlineTitleCounts oc{};
-                if (nxTid != 0 && cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc) && oc.total() > 0) {
-                    const int nxCount = oc.total();
+                if (nxTid != 0) {
+                    cards::OnlineTitleCounts oc{};
+                    cards::findOnlineCounts(*params.nextendoPlayers, nxTid, oc);
                     int bw = 0, bh = 0;
-                    if (const nxui::Texture* bTex = artCache.getNextendoBadge(r.gpu(), r, nxCount, bw, bh)) {
-                        const float bHalfW = bw * 0.25f;
-                        const float bHalfH = bh * 0.25f;
-                        const float localX = halfW - bHalfW - 10.f;
+                    if (const nxui::Texture* bTex = artCache.getNextendoBadge(r.gpu(), r, oc.openpakCount(), oc.pandoCount(), bw, bh)) {
+                        const float bHalfH = std::min(13.5f, bh * 0.24f);
+                        const float bHalfW = std::min(halfW - 10.f, bHalfH * (static_cast<float>(bw) / std::max(1.f, static_cast<float>(bh))));
+                        const float localX = halfW - bHalfW - 8.f;
                         const float localY = halfH - bHalfH - 10.f;
                         const float rad = pose.rotZDeg * arc::kPi / 180.f;
                         const float c = std::cos(rad);

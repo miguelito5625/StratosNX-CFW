@@ -3954,10 +3954,11 @@ void XciFlowActivity::onRender(nxui::Renderer& r) {
             }
             if (m_nextendoEnabled && !m_nextendoPlayers.empty()) {
                 const std::uint64_t nxTid = cards::nextendoTitleId(*cur);
-                cards::OnlineTitleCounts oc{};
-                if (nxTid != 0 && cards::findOnlineCounts(m_nextendoPlayers, nxTid, oc)) {
+                if (nxTid != 0) {
+                    cards::OnlineTitleCounts oc{};
+                    cards::findOnlineCounts(m_nextendoPlayers, nxTid, oc);
                     hdr.focused.hasNextendo = true;
-                    hdr.focused.nextendoPlayers = oc.total();
+                    hdr.focused.nextendoPlayers = oc.anyActive() ? 1 : 0;
                     hdr.focused.onlineCounts = oc;
                 }
             }

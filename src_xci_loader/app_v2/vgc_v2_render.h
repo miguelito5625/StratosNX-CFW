@@ -243,9 +243,10 @@ typedef struct {
     int       cart_ins_w;
     int       cart_ins_h;
 
-    /* Cache de mini-pildoras Nextendo ("● N") en esquina superior derecha de cartuchos activos */
+    /* Cache de mini-pildoras duales OpenPak/Pando ("● OP X · ● PN Y") en esquina superior derecha de cartuchos */
     struct {
-        int       count;
+        int       openpak;
+        int       pando;
         int       w;
         int       h;
         float     pill_w;
