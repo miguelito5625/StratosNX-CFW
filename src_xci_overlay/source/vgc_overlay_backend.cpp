@@ -2,6 +2,7 @@
 
 #include "vgc_core.h"
 #include "vgc_debug.h"
+#include "vgc_ipc.h"
 #include "vgc_usb_state.h"
 
 #ifdef __SWITCH__
@@ -22,57 +23,22 @@
 namespace vgc_ovl {
 namespace {
 
-constexpr const char* kMountedStatePath   = "sdmc:/atmosphere/vgc_mounted.bin";
-constexpr const char* kCmdPath            = "sdmc:/atmosphere/vgc_cmd.bin";
-constexpr const char* kCmdTmpPath         = "sdmc:/atmosphere/vgc_cmd.tmp";
-constexpr const char* kStatusPath         = "sdmc:/atmosphere/vgc_status.bin";
 constexpr const char* kBootFlagPath       = "sdmc:/atmosphere/vgc_boot_ok.flag";
 constexpr const char* kIndexDir           = "sdmc:/config/xci_overlay";
 constexpr const char* kIndexPath          = "sdmc:/config/xci_overlay/index.bin";
 constexpr const char* kIndexTmpPath       = "sdmc:/config/xci_overlay/index.tmp";
 
-constexpr std::uint32_t kMountedMagic     = 0x5647434Du; // 'VGCM'
-constexpr std::uint32_t kCommandMagic     = 0x56474343u; // 'VGCC'
-constexpr std::uint32_t kStatusMagic      = 0x56474353u; // 'VGCS'
+constexpr std::uint32_t kCommandMagic     = VGC_IPC_COMMAND_MAGIC;
 constexpr std::uint32_t kCoverCacheMagic  = 0x56474342u; // 'VGCB'
 constexpr std::uint32_t kIndexMagic       = 0x494F4756u; // 'VGOI'
 constexpr std::uint32_t kIndexVersion     = 3u;
 
+using VgcMountedState      = VgcIpcMountedState;
+using VgcCommandPacket     = VgcIpcCommandPacket;
+using VgcFastCommandPacket = VgcIpcFastCommandPacket;
+using VgcStatusPacket      = VgcIpcStatusPacket;
+
 #pragma pack(push, 1)
-struct VgcMountedState {
-    std::uint32_t magic;
-    std::uint32_t virtual_handle;
-    std::uint64_t secure_offset;
-    std::uint64_t secure_size;
-    std::uint64_t title_id;
-    char          xci_path[512];
-};
-
-struct VgcCommandPacket {
-    std::uint32_t magic;
-    std::uint32_t command; // 1=Mount, 2=Unmount, 3=Ping, 4=FastMount
-    char          target_path[512];
-};
-
-struct VgcFastCommandPacket {
-    std::uint32_t magic;
-    std::uint32_t command; // 4=FastMount
-    char          target_path[512];
-    std::uint64_t secure_offset;
-    std::uint64_t secure_size;
-    std::uint64_t title_id;
-    char          title_name[128];
-};
-
-struct VgcStatusPacket {
-    std::uint32_t magic;
-    std::uint32_t status; // 1=Mounted, 2=Unmounted, 0=Error
-    std::uint64_t secure_offset;
-    std::uint64_t secure_size;
-    std::uint64_t title_id;
-    char          xci_path[512];
-};
-
 // First 440 bytes of sdmc:/atmosphere/vgc_cache/covers/K<key>.vgcc (skips 256 KB RGBA bitmap!)
 struct VgcCoverCacheHeader {
     std::uint32_t magic;
@@ -296,52 +262,15 @@ void formatCleanVersionTag(char* dst, std::size_t dstSz, const char* raw) {
 }
 
 bool readMountedFile(VgcMountedState& out) {
-    FILE* f = std::fopen(kMountedStatePath, "rb");
-    if (!f) return false;
-    const std::size_t rb = std::fread(&out, 1, sizeof(out), f);
-    std::fclose(f);
-    if (rb != sizeof(out) || out.magic != kMountedMagic) return false;
-    out.xci_path[sizeof(out.xci_path) - 1] = '\0';
-    return true;
+    return vgcIpcReadMountedState(&out);
 }
 
 bool readStatusFile(VgcStatusPacket& out) {
-    FILE* f = std::fopen(kStatusPath, "rb");
-    if (!f) return false;
-    const std::size_t rb = std::fread(&out, 1, sizeof(out), f);
-    std::fclose(f);
-    if (rb != sizeof(out) || out.magic != kStatusMagic) return false;
-    out.xci_path[sizeof(out.xci_path) - 1] = '\0';
-    return true;
+    return vgcIpcReadStatus(&out);
 }
 
 bool writeCmdAtomic(const void* pkt, std::size_t size) {
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        if (FILE* tf = std::fopen(kCmdTmpPath, "wb")) {
-            const std::size_t wr = std::fwrite(pkt, 1, size, tf);
-            std::fflush(tf);
-            std::fclose(tf);
-            if (wr == size) {
-                std::remove(kCmdPath);
-                if (std::rename(kCmdTmpPath, kCmdPath) == 0) {
-                    return true;
-                }
-            }
-            std::remove(kCmdTmpPath);
-        }
-        if (FILE* cf = std::fopen(kCmdPath, "wb")) {
-            const std::size_t wr = std::fwrite(pkt, 1, size, cf);
-            std::fflush(cf);
-            std::fclose(cf);
-            if (wr == size) {
-                return true;
-            }
-        }
-#ifdef __SWITCH__
-        svcSleepThread(15000000ULL);
-#endif
-    }
-    return false;
+    return vgcIpcSendCommand(pkt, size);
 }
 
 bool readCoverCacheHeader(std::uint64_t cacheKey, GameEntry& g) {
@@ -459,6 +388,17 @@ void saveIndexFile(const std::vector<GameEntry>& games) {
 std::uint64_t computeSdFileSize(const char* path, bool isSplit) {
     if (!path || !path[0]) return 0;
     if (isSplit) {
+        if (vgcIsSplitDirectory(path)) {
+            std::uint64_t total = 0;
+            for (std::uint32_t i = 0; i < VGC_MAX_SPLIT_FILES; ++i) {
+                char partPath[528];
+                std::snprintf(partPath, sizeof(partPath), "%s/%02u", path, static_cast<unsigned>(i));
+                struct stat st{};
+                if (stat(partPath, &st) != 0 || st.st_size < 0) break;
+                total += static_cast<std::uint64_t>(st.st_size);
+            }
+            if (total > 0) return total;
+        }
         const std::size_t plen = std::strlen(path);
         if (plen > 4) {
             char prefix[512];
@@ -468,7 +408,10 @@ std::uint64_t computeSdFileSize(const char* path, bool isSplit) {
                 char partPath[528];
                 std::snprintf(partPath, sizeof(partPath), "%s.xc%u", prefix, static_cast<unsigned>(i));
                 struct stat st{};
-                if (stat(partPath, &st) != 0 || st.st_size < 0) break;
+                if (stat(partPath, &st) != 0 || st.st_size < 0) {
+                    std::snprintf(partPath, sizeof(partPath), "%s.XC%u", prefix, static_cast<unsigned>(i));
+                    if (stat(partPath, &st) != 0 || st.st_size < 0) break;
+                }
                 total += static_cast<std::uint64_t>(st.st_size);
             }
             if (total > 0) return total;
@@ -518,15 +461,22 @@ void scanSdDirRecursive(const char* dirPath, int maxDepth, std::vector<Discovere
 
         if (isXci || isXc0) {
             struct stat st{};
-            if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            if (stat(full, &st) != 0) continue;
+            const bool isSplitDir = (isXci && S_ISDIR(st.st_mode) && vgcIsSplitDirectory(full));
+            if (!S_ISREG(st.st_mode) && !isSplitDir) {
+                if (S_ISDIR(st.st_mode) && maxDepth > 0) {
+                    scanSdDirRecursive(full, maxDepth - 1, out);
+                }
+                continue;
+            }
             if (hasDiscoveredPath(out, full)) continue;
 
             DiscoveredFile df{};
             std::snprintf(df.path, sizeof(df.path), "%s", full);
             df.is_usb      = 0;
             df.usb_fs_type = VGC_USB_FS_NONE;
-            df.is_split    = isXc0 ? 1 : 0;
-            df.size_bytes  = computeSdFileSize(full, isXc0);
+            df.is_split    = (isXc0 || isSplitDir) ? 1 : 0;
+            df.size_bytes  = computeSdFileSize(full, df.is_split != 0);
             out.push_back(df);
         } else if (maxDepth > 0) {
             struct stat st{};
@@ -696,145 +646,7 @@ void queryRunningApp(const MountedInfo& mounted, RuntimeStatus& outStatus) {
 
 bool waitForHorizonMountComplete(const char* expectedPath, std::uint32_t expectedHandle, std::uint64_t expectedTid) {
 #ifdef __SWITCH__
-    Result ncmRc = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
-    Result nsRc  = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
-    {
-        ScopedSmSession sm;
-        if (sm.ok()) {
-            ncmRc = ncmInitialize();
-            nsRc  = nsInitialize();
-        }
-    }
-
-    FsDeviceOperator devop{};
-    const Result devopRc = fsOpenDeviceOperator(&devop);
-
-    auto gcKeys   = std::make_unique<NcmApplicationContentMetaKey[]>(32);
-    auto nsStatus = std::make_unique<NsApplicationContentMetaStatus[]>(64);
-    auto nsRecs   = std::make_unique<NsApplicationRecord[]>(256);
-
-    std::uint64_t targetTid = isValidAppTitleId(expectedTid) ? (expectedTid & ~0xFFFULL) : 0ULL;
-    bool fsDevopOk = R_FAILED(devopRc);
-    bool ncmGcOk   = R_FAILED(ncmRc);
-    bool nsGcOk    = R_FAILED(nsRc);
-    int  ncmReadyIter = -1;
-    std::uint32_t waitedMs = 0;
-
-    // Wait up to 16.0 s (400 x 40 ms) so fs.mitm + ncm + ns complete GameCard activation cleanly.
-    for (int i = 0; i < 400; ++i) {
-        if ((i % 10) == 0) {
-            VgcMountedState cur{};
-            if (!readMountedFile(cur) ||
-                (expectedPath && expectedPath[0] && strcasecmp(cur.xci_path, expectedPath) != 0)) {
-                break;
-            }
-            if (expectedHandle == 0 && cur.virtual_handle != 0) {
-                expectedHandle = cur.virtual_handle;
-            }
-        }
-
-        if (R_SUCCEEDED(devopRc)) {
-            bool inserted = false;
-            FsGameCardHandle gh{};
-            if (R_SUCCEEDED(fsDeviceOperatorIsGameCardInserted(&devop, &inserted)) && inserted &&
-                R_SUCCEEDED(fsDeviceOperatorGetGameCardHandle(&devop, &gh))) {
-                fsDevopOk = (expectedHandle == 0 || gh.value == expectedHandle);
-            } else {
-                fsDevopOk = false;
-            }
-        }
-
-        if (fsDevopOk && R_SUCCEEDED(ncmRc)) {
-            NcmContentMetaDatabase gcDb{};
-            if (R_SUCCEEDED(ncmOpenContentMetaDatabase(&gcDb, NcmStorageId_GameCard))) {
-                s32 total = 0, written = 0;
-                if (R_SUCCEEDED(ncmContentMetaDatabaseListApplication(&gcDb, &total, &written,
-                                                                      gcKeys.get(), 32,
-                                                                      NcmContentMetaType_Application)) &&
-                    written > 0) {
-                    bool matched = false;
-                    for (s32 k = 0; k < written; ++k) {
-                        std::uint64_t appId = gcKeys[k].application_id & ~0xFFFULL;
-                        if (appId == 0) appId = gcKeys[k].key.id & ~0xFFFULL;
-                        if (targetTid == 0) {
-                            if (isValidAppTitleId(appId)) targetTid = appId;
-                            matched = true;
-                            break;
-                        } else if (appId == targetTid) {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    ncmGcOk = matched;
-                } else {
-                    ncmGcOk = false;
-                }
-                ncmContentMetaDatabaseClose(&gcDb);
-            } else {
-                ncmGcOk = false;
-            }
-            if (ncmGcOk && ncmReadyIter < 0) {
-                ncmReadyIter = i;
-            }
-        }
-
-        if (fsDevopOk && ncmGcOk && R_SUCCEEDED(nsRc)) {
-            if (targetTid == 0) {
-                nsGcOk = true;
-            } else {
-                s32 outCnt = 0;
-                nsGcOk = false;
-                if (R_SUCCEEDED(nsListApplicationContentMetaStatus(targetTid, 0, nsStatus.get(), 64, &outCnt)) &&
-                    outCnt > 0) {
-                    for (s32 s = 0; s < outCnt; ++s) {
-                        if (nsStatus[s].storageID == NcmStorageId_GameCard) {
-                            nsGcOk = true;
-                            break;
-                        }
-                    }
-                }
-                if (!nsGcOk && ncmReadyIter >= 0 && (i - ncmReadyIter) >= 6) {
-                    s32 recCnt = 0;
-                    if (R_SUCCEEDED(nsListApplicationRecord(nsRecs.get(), 256, 0, &recCnt)) && recCnt > 0) {
-                        for (s32 r = 0; r < recCnt; ++r) {
-                            if (nsRecs[r].application_id == targetTid) {
-                                nsGcOk = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!nsGcOk && ncmReadyIter >= 0 && (i - ncmReadyIter) >= 50) {
-                    nsGcOk = true;
-                }
-            }
-        }
-
-        if (fsDevopOk && ncmGcOk && nsGcOk) {
-            break;
-        }
-        svcSleepThread(40000000ULL);
-        waitedMs += 40;
-    }
-
-    if (R_SUCCEEDED(devopRc)) fsDeviceOperatorClose(&devop);
-    if (R_SUCCEEDED(nsRc))    nsExit();
-    if (R_SUCCEEDED(ncmRc))   ncmExit();
-
-    if (fsDevopOk && ncmGcOk) {
-        vgcLog("[XCI-OVL][MOUNT-VERIFY] OK waited=%ums ncm_rc=0x%X ns_rc=0x%X ns_ok=%d h=0x%08X tid=0x%016llX",
-               static_cast<unsigned>(waitedMs), static_cast<unsigned>(ncmRc),
-               static_cast<unsigned>(nsRc), nsGcOk ? 1 : 0,
-               static_cast<unsigned>(expectedHandle), static_cast<unsigned long long>(targetTid));
-        svcSleepThread(120000000ULL); // brief settle for HOME icon update
-        return true;
-    }
-    vgcLog("[XCI-OVL][MOUNT-VERIFY][WARN] Incompleto waited=%ums fs_devop=%d ncm_gc=%d(rc=0x%X) ns_gc=%d(rc=0x%X) h=0x%08X tid=0x%016llX",
-           static_cast<unsigned>(waitedMs), fsDevopOk ? 1 : 0,
-           ncmGcOk ? 1 : 0, static_cast<unsigned>(ncmRc),
-           nsGcOk ? 1 : 0, static_cast<unsigned>(nsRc),
-           static_cast<unsigned>(expectedHandle), static_cast<unsigned long long>(targetTid));
-    return false;
+    return vgcIpcWaitForHorizonMountComplete("[XCI-OVL]", expectedPath, expectedHandle, expectedTid, 16000u, true);
 #else
     (void)expectedPath;
     (void)expectedHandle;
@@ -1061,12 +873,12 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
         std::vector<DiscoveredFile> discovered;
         discovered.reserve(32);
 
-        // 1. Scan microSD (same directories/depths as XCI Loader NX V2)
-        scanSdDirRecursive("sdmc:/games", 1, discovered);
-        scanSdDirRecursive("sdmc:/xci",   1, discovered);
+        // 1. Scan microSD (depth 2 inside /games and /xci + root)
+        scanSdDirRecursive("sdmc:/games", 2, discovered);
+        scanSdDirRecursive("sdmc:/xci",   2, discovered);
         scanSdDirRecursive("sdmc:/",      0, discovered);
 
-        // 2. Read USB state published by fs.mitm
+        // 2. Read USB state published by fs.mitm (prefer extended 256-file list vgc_usb_files.bin)
         std::unique_ptr<VgcUsbStateFile> usb;
         if (readUsbStateHeap(usb) && forceRefresh) {
             if (progress) progress("Actualizando USB (fs.mitm)...");
@@ -1077,21 +889,51 @@ CatalogSnapshot Backend::scanCatalog(bool forceRefresh, const ProgressCallback& 
         fillUsbRuntimeStatus(usb.get(), snap.status);
 
         if (usb && usb->has_usable_usb) {
-            const std::uint32_t fcnt = std::min<std::uint32_t>(usb->file_count, VGC_USB_MAX_FILES);
-            for (std::uint32_t i = 0; i < fcnt && discovered.size() < kMaxGames; ++i) {
-                const auto& fe = usb->files[i];
-                if (fe.fs_type != VGC_USB_FS_EXFAT && fe.fs_type != VGC_USB_FS_NTFS) continue;
-                const std::size_t flen = std::strlen(fe.filename);
-                if (flen <= 4 || strcasecmp(fe.filename + flen - 4, ".xci") != 0) continue;
-                if (hasDiscoveredPath(discovered, fe.path)) continue;
+            bool loadedExt = false;
+            if (FILE* ef = std::fopen(VGC_USB_EXT_FILES_PATH, "rb")) {
+                VgcUsbExtFilesHeader ehdr{};
+                if (std::fread(&ehdr, 1, sizeof(ehdr), ef) == sizeof(ehdr) &&
+                    ehdr.magic == VGC_USB_EXT_FILES_MAGIC &&
+                    ehdr.version == VGC_USB_EXT_FILES_VERSION &&
+                    ehdr.generation == usb->generation) {
+                    const std::uint32_t ecnt = std::min<std::uint32_t>(ehdr.file_count, VGC_USB_EXT_MAX_FILES);
+                    loadedExt = true;
+                    for (std::uint32_t i = 0; i < ecnt && discovered.size() < kMaxGames; ++i) {
+                        VgcUsbFileEntry fe{};
+                        if (std::fread(&fe, 1, sizeof(fe), ef) != sizeof(fe)) break;
+                        if (fe.fs_type != VGC_USB_FS_EXFAT && fe.fs_type != VGC_USB_FS_NTFS) continue;
+                        const std::size_t flen = std::strlen(fe.filename);
+                        if (flen <= 4 || strcasecmp(fe.filename + flen - 4, ".xci") != 0) continue;
+                        if (hasDiscoveredPath(discovered, fe.path)) continue;
 
-                DiscoveredFile df{};
-                std::snprintf(df.path, sizeof(df.path), "%s", fe.path);
-                df.size_bytes  = fe.size_bytes;
-                df.is_usb      = 1;
-                df.usb_fs_type = fe.fs_type;
-                df.is_split    = 0;
-                discovered.push_back(df);
+                        DiscoveredFile df{};
+                        std::snprintf(df.path, sizeof(df.path), "%s", fe.path);
+                        df.size_bytes  = fe.size_bytes;
+                        df.is_usb      = 1;
+                        df.usb_fs_type = fe.fs_type;
+                        df.is_split    = 0;
+                        discovered.push_back(df);
+                    }
+                }
+                std::fclose(ef);
+            }
+            if (!loadedExt) {
+                const std::uint32_t fcnt = std::min<std::uint32_t>(usb->file_count, VGC_USB_MAX_FILES);
+                for (std::uint32_t i = 0; i < fcnt && discovered.size() < kMaxGames; ++i) {
+                    const auto& fe = usb->files[i];
+                    if (fe.fs_type != VGC_USB_FS_EXFAT && fe.fs_type != VGC_USB_FS_NTFS) continue;
+                    const std::size_t flen = std::strlen(fe.filename);
+                    if (flen <= 4 || strcasecmp(fe.filename + flen - 4, ".xci") != 0) continue;
+                    if (hasDiscoveredPath(discovered, fe.path)) continue;
+
+                    DiscoveredFile df{};
+                    std::snprintf(df.path, sizeof(df.path), "%s", fe.path);
+                    df.size_bytes  = fe.size_bytes;
+                    df.is_usb      = 1;
+                    df.usb_fs_type = fe.fs_type;
+                    df.is_split    = 0;
+                    discovered.push_back(df);
+                }
             }
         }
         usb.reset(); // Release ~26.5 KB immediately before parsing headers!
@@ -1294,62 +1136,75 @@ ActionResult Backend::mountGame(const GameEntry& game, const ProgressCallback& p
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[XCI-OVL] Solicitando montaje: %s", game.path);
 
-    if (progress) progress("Validando cabecera XCI...");
+    std::uint64_t secOff = 0, secSz = 0;
+    std::uint64_t pkgId = game.package_id;
 
-    auto ctx = std::make_unique<VgcContext>();
-    VgcResult openRes = vgcOpen(ctx.get(), game.path);
+    // Fast path for already-indexed SD XCIs: avoid redundant full HFS0 re-parse on mount.
+    bool usedFastCache = false;
+    if (!game.is_usb && game.valid_xci && game.secure_offset >= 0x200 && game.secure_size >= 0x10) {
+        struct stat st{};
+        if (stat(game.path, &st) == 0 && (S_ISREG(st.st_mode) || vgcIsSplitDirectory(game.path))) {
+            secOff = game.secure_offset;
+            secSz  = game.secure_size;
+            usedFastCache = true;
+        }
+    }
+
+    if (!usedFastCache) {
+        if (progress) progress("Validando cabecera XCI...");
+
+        auto ctx = std::make_unique<VgcContext>();
+        VgcResult openRes = vgcOpen(ctx.get(), game.path);
 
 #ifdef __SWITCH__
-    // If a USB drive momentarily reset/re-enumerated (e.g. RTL9210 idle reset), wait up to 4.5s and retry once.
-    if (openRes != VGC_OK && game.is_usb) {
-        vgcLog("[XCI-OVL][WARN] vgcOpen USB fallo (%d) para '%s'; esperando posible reconexion USB...",
-               static_cast<int>(openRes), game.path);
-        if (progress) progress("Esperando reconexi\xC3\xB3""n USB...");
-        for (int waitIter = 0; waitIter < 45; ++waitIter) {
-            svcSleepThread(100000000ULL); // 100 ms
-            std::unique_ptr<VgcUsbStateFile> uSt;
-            if (readUsbStateHeap(uSt) && uSt->has_usable_usb) {
-                svcSleepThread(150000000ULL); // 150 ms settle
-                openRes = vgcOpen(ctx.get(), game.path);
-                if (openRes == VGC_OK) {
-                    vgcLog("[XCI-OVL][OK] Reintento vgcOpen USB exitoso tras %d ms.", (waitIter + 1) * 100);
-                    break;
+        // If a USB drive momentarily reset/re-enumerated (e.g. RTL9210 idle reset), wait up to 4.5s and retry once.
+        if (openRes != VGC_OK && game.is_usb) {
+            vgcLog("[XCI-OVL][WARN] vgcOpen USB fallo (%d) para '%s'; esperando posible reconexion USB...",
+                   static_cast<int>(openRes), game.path);
+            if (progress) progress("Esperando reconexi\xC3\xB3""n USB...");
+            for (int waitIter = 0; waitIter < 45; ++waitIter) {
+                svcSleepThread(100000000ULL); // 100 ms
+                std::unique_ptr<VgcUsbStateFile> uSt;
+                if (readUsbStateHeap(uSt) && uSt->has_usable_usb) {
+                    svcSleepThread(150000000ULL); // 150 ms settle
+                    openRes = vgcOpen(ctx.get(), game.path);
+                    if (openRes == VGC_OK) {
+                        vgcLog("[XCI-OVL][OK] Reintento vgcOpen USB exitoso tras %d ms.", (waitIter + 1) * 100);
+                        break;
+                    }
                 }
             }
         }
-    }
 #endif
 
-    if (openRes != VGC_OK) {
-        vgcLog("[XCI-OVL][ERROR] vgcOpen('%s') fallo (%d)", game.path, static_cast<int>(openRes));
-        res.ok = false;
-        if (game.is_usb) {
-            std::unique_ptr<VgcUsbStateFile> uSt;
-            const bool usbGone = (!readUsbStateHeap(uSt) || !uSt->has_usable_usb);
-            res.message = usbGone
-                ? "USB desconectado: reconecta y pulsa [X]"
-                : "Error al leer XCI en USB";
-        } else {
-            res.message = "Error al abrir archivo XCI";
+        if (openRes != VGC_OK) {
+            vgcLog("[XCI-OVL][ERROR] vgcOpen('%s') fallo (%d)", game.path, static_cast<int>(openRes));
+            res.ok = false;
+            if (game.is_usb) {
+                std::unique_ptr<VgcUsbStateFile> uSt;
+                const bool usbGone = (!readUsbStateHeap(uSt) || !uSt->has_usable_usb);
+                res.message = usbGone
+                    ? "USB desconectado: reconecta y pulsa [X]"
+                    : "Error al leer XCI en USB";
+            } else {
+                res.message = "Error al abrir archivo XCI";
+            }
+            return res;
         }
-        return res;
-    }
 
-    std::uint64_t secOff = 0, secSz = 0;
-    const VgcResult partRes = vgcGetPartitionInfo(ctx.get(), VGC_PARTITION_SECURE, &secOff, &secSz);
-    const std::uint64_t pkgId = ctx->header.package_id;
-    vgcClose(ctx.get());
-    ctx.reset();
+        const VgcResult partRes = vgcGetPartitionInfo(ctx.get(), VGC_PARTITION_SECURE, &secOff, &secSz);
+        pkgId = ctx->header.package_id;
+        vgcClose(ctx.get());
+        ctx.reset();
 
-    if (partRes != VGC_OK) {
-        res.ok      = false;
-        res.message = "XCI sin partici\xC3\xB3""n secure v\xC3\xA1""lida";
-        return res;
+        if (partRes != VGC_OK) {
+            res.ok      = false;
+            res.message = "XCI sin partici\xC3\xB3""n secure v\xC3\xA1""lida";
+            return res;
+        }
     }
 
     if (progress) progress("Montando cartucho virtual...");
-
-    std::remove(kStatusPath);
 
     VgcFastCommandPacket pkt{};
     pkt.magic         = kCommandMagic;
@@ -1472,8 +1327,6 @@ ActionResult Backend::ejectGame(const ProgressCallback& progress) {
     vgcLog("[XCI-OVL] Solicitando expulsion del cartucho virtual.");
 
     if (progress) progress("Expulsando cartucho virtual...");
-
-    std::remove(kStatusPath);
 
     VgcCommandPacket pkt{};
     pkt.magic   = kCommandMagic;

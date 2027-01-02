@@ -9,7 +9,7 @@
 
 namespace vgc_ovl {
 
-constexpr std::size_t kMaxGames = 64;
+constexpr std::size_t kMaxGames = 256;
 constexpr std::uint64_t kSysmoduleProgramId = 0x4200000000000562ULL;
 constexpr std::uint64_t kMk8dBaseTitleId    = 0x0100152000022000ULL;
 

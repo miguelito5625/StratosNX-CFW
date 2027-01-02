@@ -11,46 +11,16 @@
 #include <stddef.h>
 
 #include "../common/vgc_core.h"
+#include "../common/vgc_ipc.h"
 #include "../common/vgc_usb_state.h"
 
-#define VGC_V2_MAX_GAMES   64
+#define VGC_V2_MAX_GAMES   256
 #define VGC_V2_COVER_SIZE  256
 
-#pragma pack(push, 1)
-typedef struct {
-    uint32_t magic;                 /* 'VGCM' (0x5647434D) */
-    uint32_t virtual_handle;        /* 0x56474301 */
-    uint64_t secure_offset;
-    uint64_t secure_size;
-    uint64_t title_id;
-    char     xci_path[512];
-} VgcV2MountedState;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping, 4 = FastMount */
-    char     target_path[512];
-} VgcV2CommandPacket;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 4 = FastMount */
-    char     target_path[512];
-    uint64_t secure_offset;
-    uint64_t secure_size;
-    uint64_t title_id;
-    char     title_name[128];
-} VgcV2FastCommandPacket;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCS' (0x56474353) */
-    uint32_t status;                /* 1 = Mounted, 2 = Unmounted, 0 = Error */
-    uint64_t secure_offset;
-    uint64_t secure_size;
-    uint64_t title_id;
-    char     xci_path[512];
-} VgcV2StatusPacket;
-#pragma pack(pop)
+typedef VgcIpcMountedState      VgcV2MountedState;
+typedef VgcIpcCommandPacket     VgcV2CommandPacket;
+typedef VgcIpcFastCommandPacket VgcV2FastCommandPacket;
+typedef VgcIpcStatusPacket      VgcV2StatusPacket;
 
 typedef struct {
     char      path[512];

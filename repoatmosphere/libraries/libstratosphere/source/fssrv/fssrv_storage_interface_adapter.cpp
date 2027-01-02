@@ -74,9 +74,32 @@ namespace ams::fssrv::impl {
     }
     
     Result StorageInterfaceAdapterForBatchRead::BatchRead(const ams::sf::OutNonSecureBuffer &out0, const ams::sf::OutNonSecureBuffer &out1, const ams::sf::OutNonSecureBuffer &out2, const ams::sf::OutNonSecureBuffer &out3, const ams::sf::OutNonSecureBuffer &out4, const ams::sf::OutNonSecureBuffer &out5, const ams::sf::OutNonSecureBuffer &out6, const ams::sf::InBuffer &in)  {
-        /* TODO */
-        AMS_UNUSED(out0, out1, out2, out3, out4, out5, out6, in);
-        R_THROW(fs::ResultUnsupportedOperation());
+        /* HOS 23.0.0+: `in` contiene de 0 a 7 offsets absolutos (s64), emparejados 1:1 con out0..out6. */
+        constexpr size_t MaxBatchBuffers = 7;
+        R_UNLESS((in.GetSize() % sizeof(s64)) == 0, fs::ResultInvalidSize());
+        const size_t count = in.GetSize() / sizeof(s64);
+        R_UNLESS(count <= MaxBatchBuffers, fs::ResultInvalidSize());
+        if (count == 0) {
+            R_SUCCEED();
+        }
+        const u8 *in_ptr = static_cast<const u8 *>(static_cast<const void *>(in.GetPointer()));
+        R_UNLESS(in_ptr != nullptr, fs::ResultNullptrArgument());
+
+        const ams::sf::OutNonSecureBuffer * const outs[MaxBatchBuffers] = {
+            std::addressof(out0), std::addressof(out1), std::addressof(out2),
+            std::addressof(out3), std::addressof(out4), std::addressof(out5),
+            std::addressof(out6),
+        };
+
+        for (size_t i = 0; i < count; i++) {
+            s64 offset = 0;
+            std::memcpy(std::addressof(offset), in_ptr + i * sizeof(s64), sizeof(s64));
+            const size_t sz = outs[i]->GetSize();
+            if (sz > 0) {
+                R_TRY(this->Read(offset, *outs[i], static_cast<s64>(sz)));
+            }
+        }
+        R_SUCCEED();
     }
 
 }

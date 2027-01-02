@@ -47,17 +47,34 @@ namespace ams::mitm::fs::vgc {
     void SyncActiveVirtualHandle(u32 handle);
     void InvalidateMountedStateCache();
     void NotifyVgcStateChanged();
+    void ClearRamMountedStateFromUsbDrop();
     void NotifyGameCardFileSystemClosed(u64 client_pid, u32 bound_handle, u32 partition);
     bool GetVirtualMountedState(MountedState *out_state);
+
+    /* Canal de control en RAM @VgcCtrl:/ (0 E/S microSD) y sondeador directo @VgcProbe:/ (sin copia temporal a SD). */
+    bool IsVgcCtrlPath(const char *path);
+    bool TryHandleVgcCtrlPath(const char *path, u64 program_id, Result *out_rc);
+    Result OpenVgcCtrlFileSystem(const char *path, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
+    bool IsVgcProbePath(const char *path);
+    Result OpenVgcProbeNcaFileSystem(const char *probe_path, u32 file_system_proxy_type, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
+    Result GetVgcProbeProgramId(const char *probe_path, u64 *out_program_id);
+
+    /* Seguimiento de programas lanzados desde almacenamiento instalado (SD/NAND) para evitar colision con XCI montado. */
+    void MarkProgramLaunchedNonVgc(u64 program_id);
+    void ClearProgramLaunchedNonVgc(u64 program_id);
+    bool IsProgramLaunchedNonVgc(u64 program_id);
+
+    /* Composicion hibrida: Base NCA en XCI virtual + Patch NCA instalado en SD (@SdCardContent:/...). */
+    Result TryOpenExternalPatchFileSystemForMountedXci(const char *sd_content_path, u64 program_id, u32 file_system_proxy_type, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
+
+    /* Sistema de archivos HFS0 tolerante para OpenGameCardFileSystem (soporta splits, trim y hashes HFS0 modificados). */
+    Result OpenGameCardHfs0FileSystem(const char *xci_path, u64 base_offset, u64 part_size, u32 active_handle, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs);
 
     /* Busca una particion (update/normal/secure/logo) en el HFS0 raiz del XCI. */
     bool FindXciPartition(const char *xci_path, const char *name, u64 *out_offset, u64 *out_size);
 
     /* Busca un archivo (.nca / .cnmt.nca) dentro de una particion HFS0 del XCI. */
     bool FindFileInHfs0Partition(const char *xci_path, u64 partition_offset, const char *file_name, u64 *out_offset, u64 *out_size);
-
-    /* Resuelve una ruta @Gc*:/<archivo.nca> hacia @Sdcard:/atmosphere/vgc_cache/<archivo.nca> (extrayendo bajo demanda si no esta en cache). */
-    bool ResolveVirtualGameCardNcaPath(const char *in_path, fssrv::sf::Path *out_sd_path, bool allow_header_only = false);
 
     /* Motor NCA nativo VGC (via ams::fssystem + spl:fs) para montar/leer NCAs de @Gc*:/ o @Sdcard:/atmosphere/vgc_cache/ sin bloqueo DistributionType::GameCard. */
     bool IsVgcNcaInterceptPath(const char *path);
@@ -103,29 +120,34 @@ namespace ams::mitm::fs::vgc {
             }
             virtual Result BatchRead(void *out0, void *out1, void *out2, void *out3, void *out4, void *out5, void *out6, const void *in) override {
                 AMS_UNUSED(out0, out1, out2, out3, out4, out5, out6, in);
+                /* Nota: StorageInterfaceAdapterForBatchRead::BatchRead despacha directamente los buffers con sus tamanos a Read(). */
                 R_THROW(ams::fs::ResultUnsupportedOperation());
             }
     };
 
-    /* Lee bytes crudos del XCI en la microSD. */
+    /* Lee bytes crudos del XCI en la microSD (soporta archivo unico, splits .xc0/.xc1 y carpetas Archive 00/01) o USB. */
     bool ReadXciBytes(const char *xci_path, u64 offset, void *dst, size_t size);
 
-    /* Log a sdmc:/atmosphere/logs/vgc_debug.log (abre/cierra por mensaje). */
+    /* Log a sdmc:/atmosphere/logs/vgc_debug.log (con rotacion automatica de 2 MB). */
     void VgcLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
     /* Telemetria de arranque: registra programas consultados en FsMitmService::ShouldMitm y los vuelca al montar. */
     void RecordShouldMitmQuery(u64 program_id, bool allowed);
     void DumpShouldMitmQueries();
 
+    struct SplitSdFileImpl;
+
     class VirtualGameCardStorage : public ams::fs::IStorage {
         private:
-            FsFile m_file;
+            std::shared_ptr<SplitSdFileImpl> m_sd_split;
             bool m_is_open;
             bool m_is_usb;
             std::shared_ptr<const usb::UsbOpenFile> m_usb_file;
+            char m_path[512];
             u64 m_base_offset;
             u64 m_size;
             u32 m_bound_handle;
+            std::atomic<u32> m_err_log_count{0};
             os::SdkMutex m_io_lock;
         public:
             VirtualGameCardStorage(const char *path, u64 base_offset, u64 size, u32 bound_handle = 0);

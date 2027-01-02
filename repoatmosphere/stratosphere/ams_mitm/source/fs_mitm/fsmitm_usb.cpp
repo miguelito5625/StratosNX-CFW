@@ -59,6 +59,21 @@ namespace ams::mitm::fs::vgc::usb {
             UsbFileStateEntry   files[MaxUsbFiles];
         };
 
+        struct UsbExtFilesHeader {
+            u32 magic;
+            u32 version;
+            u32 generation;
+            u32 file_count;
+        };
+        static_assert(sizeof(UsbExtFilesHeader) == 16);
+
+        struct UsbPublishedSnapshots {
+            std::unique_ptr<UsbStateSnapshot> snap;
+            std::vector<UsbFileStateEntry>    ext_files;
+            size_t                            overlay_dir_count = 0;
+            std::string                       overlay_dir_list;
+        };
+
         /* Eventos de notificacion nativa de conexion/desconexion USB (vgc_usb_notify.bin) */
         constexpr u32    UsbNotifyMagic   = 0x5553424Eu; /* 'NBSU' */
         constexpr u32    UsbNotifyVersion = 1u;
@@ -252,7 +267,7 @@ namespace ams::mitm::fs::vgc::usb {
         /* ---------------- Contextos de Dispositivos USB y Volumenes ---------------- */
         constexpr size_t MaxUsbDevices = 4;
         constexpr size_t UsbDmaBufSize = 0x20000; /* 128 KB alineado a 0x1000 */
-        constexpr size_t MaxXferPerScsi = 0x10000; /* 64 KB por transferencia SCSI (alta compatibilidad USB) */
+        constexpr size_t MaxXferPerScsi = 0x20000; /* 128 KB por defecto (con fallback automatico a 64 KB si el puente USB falla) */
 
         struct UsbDeviceCtx {
             bool active;
@@ -265,7 +280,10 @@ namespace ams::mitm::fs::vgc::usb {
             u8   ep_out_addr;
             u16  ep_in_max_pkt;
             u16  ep_out_max_pkt;
+            u32  max_scsi_xfer;
             u32  csw_tag;
+            struct usb_endpoint_descriptor ep_in_desc;
+            struct usb_endpoint_descriptor ep_out_desc;
             ::UsbHsClientIfSession if_sess;
             ::UsbHsClientEpSession ep_in;
             ::UsbHsClientEpSession ep_out;
@@ -331,8 +349,8 @@ namespace ams::mitm::fs::vgc::usb {
             NtfsMount  ntfs;
         };
 
-        /* Cache LRU de bloques de 16 KB (16 slots = 256 KB) para acelerar FAT/MFT/HFS0/IVFC/NCA */
-        constexpr size_t BlockCacheSlots = 16;
+        /* Cache LRU de bloques de 16 KB (32 slots = 512 KB) para acelerar FAT/MFT/HFS0/IVFC/NCA */
+        constexpr size_t BlockCacheSlots = 32;
         constexpr size_t BlockCacheSize  = 0x4000; /* 16 KB */
         struct BlockCacheSlot {
             bool valid;
@@ -479,6 +497,9 @@ namespace ams::mitm::fs::vgc::usb {
             char label[64];
         };
         SleepSavedUsbDevice g_sleep_saved_dev = {};
+        constinit std::atomic_bool g_usb_sleep_suspended{false};
+        char g_sleep_vgc_xci_path[512] = {};
+        s64  g_sleep_wake_grace_deadline_tick = 0;
 
         void UsbPscThreadFunc(void *) {
             while (true) {
@@ -573,6 +594,30 @@ namespace ams::mitm::fs::vgc::usb {
             BotClearEndpointHalt(dev, dev.ep_out_addr);
             os::SleepThread(TimeSpan::FromMilliSeconds(50));
             return rc;
+        }
+
+        void RecoverDeviceAfterTimeoutLocked(UsbDeviceCtx &dev) {
+            if (!dev.active) return;
+            VgcLog("[mitm][USB][WARN] Timeout DMA detectado en %04X:%04X (if_id=%d) -> cerrando/reabriendo endpoints para cancelar URBs",
+                   dev.vid, dev.pid, dev.if_id);
+            /* Cerrar endpoints cancela cualquier transferencia asincrona en vuelo sobre g_usb_cbw_buf / g_usb_dma_buf */
+            if (dev.ep_in_open)  { ::usbHsEpClose(std::addressof(dev.ep_in));  dev.ep_in_open  = false; }
+            if (dev.ep_out_open) { ::usbHsEpClose(std::addressof(dev.ep_out)); dev.ep_out_open = false; }
+            BotMassStorageReset(dev);
+            if (dev.ep_in_desc.bLength != 0 && dev.ep_out_desc.bLength != 0) {
+                if (R_SUCCEEDED(::usbHsIfOpenUsbEp(std::addressof(dev.if_sess), std::addressof(dev.ep_in), 1,
+                                                   dev.ep_in_desc.wMaxPacketSize, std::addressof(dev.ep_in_desc)))) {
+                    dev.ep_in_open = true;
+                }
+                if (dev.ep_in_open &&
+                    R_SUCCEEDED(::usbHsIfOpenUsbEp(std::addressof(dev.if_sess), std::addressof(dev.ep_out), 1,
+                                                   dev.ep_out_desc.wMaxPacketSize, std::addressof(dev.ep_out_desc)))) {
+                    dev.ep_out_open = true;
+                } else if (dev.ep_in_open) {
+                    ::usbHsEpClose(std::addressof(dev.ep_in));
+                    dev.ep_in_open = false;
+                }
+            }
         }
 
         u8 BotGetMaxLun(UsbDeviceCtx &dev) {
@@ -672,7 +717,7 @@ namespace ams::mitm::fs::vgc::usb {
                 Result rc = BotEpTransferWithTimeout(std::addressof(dev.ep_out), g_usb_cbw_buf, sizeof(cbw), std::addressof(transferred), UsbBotCtrlTimeoutNs, std::addressof(timed_out));
                 if (R_FAILED(rc) || transferred != sizeof(cbw)) {
                     VgcLog("[mitm][USB][ERR] CBW cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), transferred, timed_out ? 1 : 0, attempt + 1);
-                    if (timed_out) return ams::fs::ResultTargetNotFound();
+                    if (timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                     BotMassStorageReset(dev);
                     continue;
                 }
@@ -687,7 +732,7 @@ namespace ams::mitm::fs::vgc::usb {
                         const u32 want = data_len - data_transferred;
                         data_rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_dma_buf, want, std::addressof(chunk_xfer), UsbBotDataTimeoutNs, std::addressof(data_timed_out));
                         if (R_FAILED(data_rc)) {
-                            if (data_timed_out) return ams::fs::ResultTargetNotFound();
+                            if (data_timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                             BotClearEndpointHalt(dev, dev.ep_in_addr);
                             /* Aunque la fase de datos haya hecho STALL, la especificacion BOT exige leer el CSW */
                             break;
@@ -718,7 +763,7 @@ namespace ams::mitm::fs::vgc::usb {
                 }
                 if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
                     VgcLog("[mitm][USB][ERR] CSW cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), csw_xfer, csw_timed_out ? 1 : 0, attempt + 1);
-                    if (csw_timed_out) return ams::fs::ResultTargetNotFound();
+                    if (csw_timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                     BotMassStorageReset(dev);
                     continue;
                 }
@@ -769,7 +814,7 @@ namespace ams::mitm::fs::vgc::usb {
                 Result rc = BotEpTransferWithTimeout(std::addressof(dev.ep_out), g_usb_cbw_buf, sizeof(cbw), std::addressof(transferred), UsbBotCtrlTimeoutNs, std::addressof(timed_out));
                 if (R_FAILED(rc) || transferred != sizeof(cbw)) {
                     VgcLog("[mitm][USB][ERR] CBW-OUT cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), transferred, timed_out ? 1 : 0, attempt + 1);
-                    if (timed_out) return ams::fs::ResultTargetNotFound();
+                    if (timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                     BotMassStorageReset(dev);
                     continue;
                 }
@@ -784,7 +829,7 @@ namespace ams::mitm::fs::vgc::usb {
                         const u32 want = data_len - data_sent;
                         data_rc = BotEpTransferWithTimeout(std::addressof(dev.ep_out), g_usb_dma_buf + data_sent, want, std::addressof(chunk_xfer), UsbBotDataTimeoutNs, std::addressof(data_timed_out));
                         if (R_FAILED(data_rc)) {
-                            if (data_timed_out) return ams::fs::ResultTargetNotFound();
+                            if (data_timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                             BotClearEndpointHalt(dev, dev.ep_out_addr);
                             break;
                         }
@@ -808,7 +853,7 @@ namespace ams::mitm::fs::vgc::usb {
                 }
                 if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
                     VgcLog("[mitm][USB][ERR] CSW-OUT cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), csw_xfer, csw_timed_out ? 1 : 0, attempt + 1);
-                    if (csw_timed_out) return ams::fs::ResultTargetNotFound();
+                    if (csw_timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                     BotMassStorageReset(dev);
                     continue;
                 }
@@ -838,7 +883,8 @@ namespace ams::mitm::fs::vgc::usb {
         bool ScsiWriteBlocks(UsbDeviceCtx &dev, u8 lun, u32 block_size, u64 lba, u32 block_count, const void *src) {
             if (block_count == 0) return true;
             if (block_size == 0 || !src) return false;
-            const u32 max_blocks_per_xfer = std::max<u32>(1u, static_cast<u32>(MaxXferPerScsi / block_size));
+            constexpr size_t MaxWriteXferPerScsi = 0x10000; /* 64 KB para escrituras seguras */
+            const u32 max_blocks_per_xfer = std::max<u32>(1u, static_cast<u32>(MaxWriteXferPerScsi / block_size));
             const u8 *in = static_cast<const u8 *>(src);
             u64 cur_lba = lba;
             u32 rem = block_count;
@@ -1013,12 +1059,15 @@ namespace ams::mitm::fs::vgc::usb {
             u8 *out = static_cast<u8 *>(dst);
             u64 cur_lba = start_lba;
             u32 remain  = num_blocks;
-            const u32 max_blocks_per_req = std::max<u32>(1, static_cast<u32>(MaxXferPerScsi / block_size));
 
             while (remain > 0) {
+                const u32 cur_max_xfer = (dev.max_scsi_xfer >= 0x10000u && dev.max_scsi_xfer <= UsbDmaBufSize)
+                                         ? dev.max_scsi_xfer : 0x10000u;
+                const u32 max_blocks_per_req = std::max<u32>(1u, cur_max_xfer / block_size);
                 const u32 chunk = std::min<u32>(remain, max_blocks_per_req);
                 const u32 bytes = chunk * block_size;
                 bool chunk_ok = false;
+                bool downgrade_64k = false;
 
                 for (int retry = 0; retry < 3; retry++) {
                     u8 st = 0xFF;
@@ -1069,6 +1118,13 @@ namespace ams::mitm::fs::vgc::usb {
                     }
                     VgcLog("[mitm][USB][WARN] ScsiReadBlocks fallo lba=%llu blks=%u rc=0x%X st=%u xfer=%u/%u sk=0x%X asc=0x%02X (intento %d)",
                            static_cast<unsigned long long>(cur_lba), chunk, rc.GetValue(), st, xfer_len, bytes, sk, asc, retry + 1);
+                    /* Si el puente USB rechaza transferencias > 64 KB, degradar una vez a 64 KB y reintentar de inmediato */
+                    if (bytes > 0x10000u && dev.max_scsi_xfer > 0x10000u) {
+                        dev.max_scsi_xfer = 0x10000u;
+                        downgrade_64k = true;
+                        VgcLog("[mitm][USB][WARN] Degradando MaxXfer SCSI a 64 KB para %04X:%04X tras fallo 128 KB", dev.vid, dev.pid);
+                        break;
+                    }
                     if (retry < 2) {
                         if (sk == 0x02 || sk == 0x06) {
                             os::SleepThread(TimeSpan::FromMilliSeconds(50));
@@ -1076,6 +1132,9 @@ namespace ams::mitm::fs::vgc::usb {
                     }
                 }
 
+                if (downgrade_64k) {
+                    continue;
+                }
                 if (!chunk_ok) {
                     VgcLog("[mitm][USB][ERR] ScsiReadBlocks abortado lba=%llu blks=%u", static_cast<unsigned long long>(cur_lba), chunk);
                     return false;
@@ -2756,12 +2815,13 @@ namespace ams::mitm::fs::vgc::usb {
             }
         }
 
-        /* ---------------- Publicacion de vgc_usb_state.bin y escaneo de .xci ---------------- */
+        /* ---------------- Publicacion de vgc_usb_state.bin y vgc_usb_files.bin (256 XCIs) ---------------- */
 
         void ScanXciDirIntoSnapshotLocked(const UsbVolume &vol, int vol_idx, const char *sub_prefix,
-                                          const std::vector<DirItem> &items, UsbStateSnapshot &snap) {
+                                          const std::vector<DirItem> &items, UsbStateSnapshot &snap,
+                                          std::vector<UsbFileStateEntry> &ext_files) {
             for (const auto &it : items) {
-                if (snap.file_count >= MaxUsbFiles) break;
+                if (ext_files.size() >= MaxUsbExtFiles) break;
                 if (it.is_dir || !EndsWithXci(it.name)) continue;
 
                 /* Resolver tamano real para NTFS si la entrada de indice tenia tamano desactualizado/0 */
@@ -2781,25 +2841,32 @@ namespace ams::mitm::fs::vgc::usb {
 
                 /* Evitar duplicados */
                 bool dup = false;
-                for (u32 j = 0; j < snap.file_count; j++) {
-                    if (StrCaseEq(snap.files[j].path, full_path)) { dup = true; break; }
+                for (const auto &ex : ext_files) {
+                    if (StrCaseEq(ex.path, full_path)) { dup = true; break; }
                 }
                 if (dup) continue;
 
-                auto &dst = snap.files[snap.file_count++];
-                std::memset(std::addressof(dst), 0, sizeof(dst));
-                std::strncpy(dst.path, full_path, sizeof(dst.path) - 1);
-                std::strncpy(dst.filename, it.name, sizeof(dst.filename) - 1);
-                dst.size_bytes = fsz;
-                dst.fs_type    = static_cast<u8>(vol.fs_type);
-                dst.vol_index  = static_cast<u8>(vol_idx);
+                UsbFileStateEntry ent{};
+                std::strncpy(ent.path, full_path, sizeof(ent.path) - 1);
+                std::strncpy(ent.filename, it.name, sizeof(ent.filename) - 1);
+                ent.size_bytes = fsz;
+                ent.fs_type    = static_cast<u8>(vol.fs_type);
+                ent.vol_index  = static_cast<u8>(vol_idx);
+
+                ext_files.push_back(ent);
+                if (snap.file_count < MaxUsbFiles) {
+                    snap.files[snap.file_count++] = ent;
+                }
             }
         }
 
-        void PublishUsbStateSnapshotLocked() {
-            auto snap = std::make_unique<UsbStateSnapshot>();
-            if (!snap) return;
-            std::memset(snap.get(), 0, sizeof(UsbStateSnapshot));
+        /* Construye snapshots de estado en RAM bajo g_usb_lock (CERO E/S microSD mientras se retiene el mutex). */
+        UsbPublishedSnapshots BuildUsbStateSnapshotsLocked() {
+            UsbPublishedSnapshots pub{};
+            pub.snap = std::make_unique<UsbStateSnapshot>();
+            if (!pub.snap) return pub;
+            UsbStateSnapshot *snap = pub.snap.get();
+            std::memset(snap, 0, sizeof(UsbStateSnapshot));
             snap->magic             = UsbStateMagic;
             snap->version           = UsbStateVersion;
             snap->generation        = ++g_state_generation;
@@ -2838,14 +2905,14 @@ namespace ams::mitm::fs::vgc::usb {
                 if (!vol.usable) continue;
                 snap->has_usable_usb = 1;
 
-                /* Escanear raiz, /games y /xci en el volumen NTFS/exFAT, y recopilar carpetas raiz expuestas al overlay */
+                /* Escanear raiz, /games y /xci (hasta 2 niveles de subcarpetas) en NTFS/exFAT */
                 std::vector<DirItem> root_items;
                 bool ok = (vol.fs_type == UsbFsType_ExFat)
                     ? ExFatListDirLocked(vol, vol.exfat.root_dir_cluster, 0, false, root_items)
                     : NtfsListDirLocked(vol, 5, root_items);
 
                 if (ok) {
-                    ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), "", root_items, *snap);
+                    ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), "", root_items, *snap, pub.ext_files);
                     for (const auto &it : root_items) {
                         if (!it.is_dir) continue;
                         if (!IsReservedUsbRootDirName(it.name)) {
@@ -2863,44 +2930,37 @@ namespace ams::mitm::fs::vgc::usb {
                                 ? ExFatListDirLocked(vol, it.first_cluster, it.size, it.no_fat_chain, sub_items)
                                 : NtfsListDirLocked(vol, it.mft_index, sub_items);
                             if (sub_ok) {
-                                ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), it.name, sub_items, *snap);
-                                /* Escanear 1 nivel de subcarpetas dentro de /games y /xci */
+                                ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), it.name, sub_items, *snap, pub.ext_files);
+                                /* Nivel 1 de subcarpetas dentro de /games y /xci */
                                 for (const auto &sub : sub_items) {
-                                    if (!sub.is_dir || sub.name[0] == '.' || snap->file_count >= MaxUsbFiles) continue;
-                                    std::vector<DirItem> nested_items;
-                                    bool nested_ok = (vol.fs_type == UsbFsType_ExFat)
-                                        ? ExFatListDirLocked(vol, sub.first_cluster, sub.size, sub.no_fat_chain, nested_items)
-                                        : NtfsListDirLocked(vol, sub.mft_index, nested_items);
-                                    if (nested_ok) {
-                                        char nested_prefix[192];
-                                        std::snprintf(nested_prefix, sizeof(nested_prefix), "%s/%s", it.name, sub.name);
-                                        ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), nested_prefix, nested_items, *snap);
+                                    if (!sub.is_dir || sub.name[0] == '.' || pub.ext_files.size() >= MaxUsbExtFiles) continue;
+                                    std::vector<DirItem> nested1;
+                                    bool n1_ok = (vol.fs_type == UsbFsType_ExFat)
+                                        ? ExFatListDirLocked(vol, sub.first_cluster, sub.size, sub.no_fat_chain, nested1)
+                                        : NtfsListDirLocked(vol, sub.mft_index, nested1);
+                                    if (n1_ok) {
+                                        char p1[192];
+                                        std::snprintf(p1, sizeof(p1), "%s/%s", it.name, sub.name);
+                                        ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), p1, nested1, *snap, pub.ext_files);
+                                        /* Nivel 2 de subcarpetas dentro de /games/<sub1>/<sub2> */
+                                        for (const auto &sub2 : nested1) {
+                                            if (!sub2.is_dir || sub2.name[0] == '.' || pub.ext_files.size() >= MaxUsbExtFiles) continue;
+                                            std::vector<DirItem> nested2;
+                                            bool n2_ok = (vol.fs_type == UsbFsType_ExFat)
+                                                ? ExFatListDirLocked(vol, sub2.first_cluster, sub2.size, sub2.no_fat_chain, nested2)
+                                                : NtfsListDirLocked(vol, sub2.mft_index, nested2);
+                                            if (n2_ok) {
+                                                char p2[224];
+                                                std::snprintf(p2, sizeof(p2), "%s/%s/%s", it.name, sub.name, sub2.name);
+                                                ScanXciDirIntoSnapshotLocked(vol, static_cast<int>(vi), p2, nested2, *snap, pub.ext_files);
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            /* Escribir vgc_usb_state.bin en la SD de forma segura */
-            FsFileSystem sd_fs{};
-            if (R_SUCCEEDED(::fsOpenSdCardFileSystem(std::addressof(sd_fs)))) {
-                const char *tmp_path = "/atmosphere/vgc_usb_state.tmp";
-                const char *dst_path = "/atmosphere/vgc_usb_state.bin";
-                ::fsFsDeleteFile(std::addressof(sd_fs), tmp_path);
-                if (R_SUCCEEDED(::fsFsCreateFile(std::addressof(sd_fs), tmp_path, sizeof(UsbStateSnapshot), 0))) {
-                    FsFile f{};
-                    if (R_SUCCEEDED(::fsFsOpenFile(std::addressof(sd_fs), tmp_path, FsOpenMode_Write, std::addressof(f)))) {
-                        const Result wrc = ::fsFileWrite(std::addressof(f), 0, snap.get(), sizeof(UsbStateSnapshot), FsWriteOption_Flush);
-                        ::fsFileClose(std::addressof(f));
-                        if (R_SUCCEEDED(wrc)) {
-                            ::fsFsDeleteFile(std::addressof(sd_fs), dst_path);
-                            ::fsFsRenameFile(std::addressof(sd_fs), tmp_path, dst_path);
-                        }
-                    }
-                }
-                ::fsFsClose(std::addressof(sd_fs));
             }
 
             {
@@ -2910,44 +2970,118 @@ namespace ams::mitm::fs::vgc::usb {
             g_has_exposed_usb_dirs.store(!new_exposed_dirs.empty(), std::memory_order_release);
             g_has_usable_usb.store(snap->has_usable_usb != 0, std::memory_order_release);
 
-            VgcLog("[mitm][USB] Estado publicado (gen=%u, conn=%u, usable=%u, fat32=%u, vols=%u, xcis=%u, overlay_dirs=%zu)",
-                   snap->generation, snap->device_connected, snap->has_usable_usb, snap->has_fat32_usb,
-                   snap->volume_count, snap->file_count, new_exposed_dirs.size());
-            if (!new_exposed_dirs.empty()) {
-                std::string list_str;
-                for (size_t i = 0; i < new_exposed_dirs.size(); i++) {
-                    if (i > 0) list_str += ", ";
-                    list_str += new_exposed_dirs[i];
+            pub.overlay_dir_count = new_exposed_dirs.size();
+            for (size_t i = 0; i < new_exposed_dirs.size(); i++) {
+                if (i > 0) pub.overlay_dir_list += ", ";
+                pub.overlay_dir_list += new_exposed_dirs[i];
+            }
+            return pub;
+        }
+
+        /* Persiste vgc_usb_state.bin (V1, 64 XCIs) y vgc_usb_files.bin (VBF2, hasta 256 XCIs) FUERA de g_usb_lock. */
+        void WriteUsbStateSnapshotsToSd(const UsbPublishedSnapshots &pub) {
+            if (!pub.snap) return;
+            const UsbStateSnapshot *snap = pub.snap.get();
+
+            FsFileSystem sd_fs{};
+            if (R_SUCCEEDED(::fsOpenSdCardFileSystem(std::addressof(sd_fs)))) {
+                /* 1. vgc_usb_state.bin (100% compatible con repohomenx / V1) */
+                {
+                    const char *tmp_path = "/atmosphere/vgc_usb_state.tmp";
+                    const char *dst_path = "/atmosphere/vgc_usb_state.bin";
+                    ::fsFsDeleteFile(std::addressof(sd_fs), tmp_path);
+                    if (R_SUCCEEDED(::fsFsCreateFile(std::addressof(sd_fs), tmp_path, sizeof(UsbStateSnapshot), 0))) {
+                        FsFile f{};
+                        if (R_SUCCEEDED(::fsFsOpenFile(std::addressof(sd_fs), tmp_path, FsOpenMode_Write, std::addressof(f)))) {
+                            const Result wrc = ::fsFileWrite(std::addressof(f), 0, snap, sizeof(UsbStateSnapshot), FsWriteOption_Flush);
+                            ::fsFileClose(std::addressof(f));
+                            if (R_SUCCEEDED(wrc)) {
+                                ::fsFsDeleteFile(std::addressof(sd_fs), dst_path);
+                                ::fsFsRenameFile(std::addressof(sd_fs), tmp_path, dst_path);
+                            }
+                        }
+                    }
                 }
-                VgcLog("[mitm][USB][OVERLAY] Carpetas USB expuestas en sdmc:/ -> [%s]", list_str.c_str());
+                /* 2. vgc_usb_files.bin (lista extendida hasta 256 XCIs) */
+                {
+                    const u32 cnt = static_cast<u32>(std::min<size_t>(pub.ext_files.size(), MaxUsbExtFiles));
+                    UsbExtFilesHeader ehdr{};
+                    ehdr.magic      = UsbExtFilesMagic;
+                    ehdr.version    = UsbExtFilesVersion;
+                    ehdr.generation = snap->generation;
+                    ehdr.file_count = cnt;
+                    const size_t total_sz = sizeof(UsbExtFilesHeader) + static_cast<size_t>(cnt) * sizeof(UsbFileStateEntry);
+                    const char *tmp_path = "/atmosphere/vgc_usb_files.tmp";
+                    const char *dst_path = "/atmosphere/vgc_usb_files.bin";
+                    ::fsFsDeleteFile(std::addressof(sd_fs), tmp_path);
+                    if (R_SUCCEEDED(::fsFsCreateFile(std::addressof(sd_fs), tmp_path, static_cast<s64>(total_sz), 0))) {
+                        FsFile f{};
+                        if (R_SUCCEEDED(::fsFsOpenFile(std::addressof(sd_fs), tmp_path, FsOpenMode_Write, std::addressof(f)))) {
+                            Result wrc = ::fsFileWrite(std::addressof(f), 0, std::addressof(ehdr), sizeof(ehdr),
+                                                       (cnt == 0) ? FsWriteOption_Flush : FsWriteOption_None);
+                            if (R_SUCCEEDED(wrc) && cnt > 0) {
+                                wrc = ::fsFileWrite(std::addressof(f), static_cast<s64>(sizeof(ehdr)), pub.ext_files.data(),
+                                                    static_cast<size_t>(cnt) * sizeof(UsbFileStateEntry), FsWriteOption_Flush);
+                            }
+                            ::fsFileClose(std::addressof(f));
+                            if (R_SUCCEEDED(wrc)) {
+                                ::fsFsDeleteFile(std::addressof(sd_fs), dst_path);
+                                ::fsFsRenameFile(std::addressof(sd_fs), tmp_path, dst_path);
+                            }
+                        }
+                    }
+                }
+                ::fsFsClose(std::addressof(sd_fs));
+            }
+
+            VgcLog("[mitm][USB] Estado publicado (gen=%u, conn=%u, usable=%u, fat32=%u, vols=%u, xcis=%u/%zu, overlay_dirs=%zu)",
+                   snap->generation, snap->device_connected, snap->has_usable_usb, snap->has_fat32_usb,
+                   snap->volume_count, snap->file_count, pub.ext_files.size(), pub.overlay_dir_count);
+            if (!pub.overlay_dir_list.empty()) {
+                VgcLog("[mitm][USB][OVERLAY] Carpetas USB expuestas en sdmc:/ -> [%s]", pub.overlay_dir_list.c_str());
+            }
+        }
+
+        void EvictVgcMountedFilesFromSd() {
+            FsFileSystem sd_fs{};
+            if (R_SUCCEEDED(::fsOpenSdCardFileSystem(std::addressof(sd_fs)))) {
+                ::fsFsDeleteFile(std::addressof(sd_fs), "/atmosphere/vgc_mounted.bin");
+                ::fsFsDeleteFile(std::addressof(sd_fs), "/atmosphere/vgc_status.bin");
+                ::fsFsClose(std::addressof(sd_fs));
             }
         }
 
         /* ---------------- Ciclo de vida de conexion / desconexion USB ---------------- */
 
-        void CloseDeviceLocked(int idx, bool suppress_notify = false) {
+        void CloseDeviceLocked(int idx, bool suppress_notify = false, bool *out_evict_vgc_sd = nullptr) {
             if (idx < 0 || idx >= static_cast<int>(MaxUsbDevices) || !g_devices[idx].active) return;
 
             const bool awake_before = g_usb_full_awake.load(std::memory_order_acquire);
             const u32  epoch_before = g_usb_sleep_epoch.load(std::memory_order_acquire);
             const auto tick_before  = os::GetSystemTick();
+            const bool sleep_transition = suppress_notify || !awake_before;
 
-            /* Comprobar si el XCI actualmente montado residia en este USB -> expulsar limpiamente */
+            /* Comprobar si el XCI actualmente montado residia en este USB:
+             * - Si es entrada a reposo (PSC): preservar el cartucho virtual para reconexion transparente al despertar.
+             * - Si es desconexion fisica real despierto: expulsar de inmediato en RAM y marcar limpieza SD. */
             MountedState mst{};
             if (GetVirtualMountedState(std::addressof(mst)) && IsUsbPath(mst.xci_path)) {
                 int mvol = -1;
                 if (ParseUsbPath(mst.xci_path, std::addressof(mvol), nullptr) &&
                     mvol >= 0 && mvol < static_cast<int>(MaxUsbVolumes) &&
                     g_volumes[mvol].active && g_volumes[mvol].dev_index == idx) {
-                    VgcLog("[mitm][USB][WARN] USB desconectado con XCI montado ('%s') -> expulsando cartucho virtual", mst.xci_path);
-                    FsFileSystem sd_fs{};
-                    if (R_SUCCEEDED(::fsOpenSdCardFileSystem(std::addressof(sd_fs)))) {
-                        ::fsFsDeleteFile(std::addressof(sd_fs), "/atmosphere/vgc_mounted.bin");
-                        ::fsFsDeleteFile(std::addressof(sd_fs), "/atmosphere/vgc_status.bin");
-                        ::fsFsClose(std::addressof(sd_fs));
+                    if (sleep_transition) {
+                        std::strncpy(g_sleep_vgc_xci_path, mst.xci_path, sizeof(g_sleep_vgc_xci_path) - 1);
+                        g_sleep_vgc_xci_path[sizeof(g_sleep_vgc_xci_path) - 1] = '\0';
+                        g_usb_sleep_suspended.store(true, std::memory_order_release);
+                        VgcLog("[mitm][USB] Suspension por reposo con XCI USB montado ('%s') -> conservando cartucho virtual", mst.xci_path);
+                    } else {
+                        VgcLog("[mitm][USB][WARN] USB desconectado con XCI montado ('%s') -> expulsando cartucho virtual", mst.xci_path);
+                        g_sleep_vgc_xci_path[0] = '\0';
+                        g_usb_sleep_suspended.store(false, std::memory_order_release);
+                        vgc::ClearRamMountedStateFromUsbDrop();
+                        if (out_evict_vgc_sd) *out_evict_vgc_sd = true;
                     }
-                    vgc::InvalidateMountedStateCache();
-                    vgc::NotifyVgcStateChanged();
                 }
             }
 
@@ -3061,10 +3195,13 @@ namespace ams::mitm::fs::vgc::usb {
                 return false;
             }
 
-            dev.ep_in_addr    = in_desc->bEndpointAddress;
-            dev.ep_out_addr   = out_desc->bEndpointAddress;
-            dev.ep_in_max_pkt = in_desc->wMaxPacketSize;
+            dev.ep_in_addr     = in_desc->bEndpointAddress;
+            dev.ep_out_addr    = out_desc->bEndpointAddress;
+            dev.ep_in_max_pkt  = in_desc->wMaxPacketSize;
             dev.ep_out_max_pkt = out_desc->wMaxPacketSize;
+            dev.max_scsi_xfer  = static_cast<u32>(MaxXferPerScsi);
+            dev.ep_in_desc     = *in_desc;
+            dev.ep_out_desc    = *out_desc;
 
             rc = ::usbHsIfOpenUsbEp(std::addressof(dev.if_sess), std::addressof(dev.ep_in), 1, in_desc->wMaxPacketSize, in_desc);
             if (R_FAILED(rc)) {
@@ -3195,6 +3332,8 @@ namespace ams::mitm::fs::vgc::usb {
             return true;
         }
 
+        std::shared_ptr<const UsbOpenFile> OpenUsbFileCachedLocked(const char *path);
+
         void UsbWatcherThreadFunc(void *) {
             /* Esperar a que qlaunch haya iniciado para evitar cualquier bloqueo temprano con el servicio usb */
             for (int w = 0; w < 150 && !g_qlaunch_ready.load(); w++) {
@@ -3209,9 +3348,13 @@ namespace ams::mitm::fs::vgc::usb {
             }
             if (R_FAILED(rc)) {
                 VgcLog("[mitm][USB][ERR] usbHsInitialize() fallo definitivamente rc=0x%X", rc.GetValue());
-                std::scoped_lock lk(g_usb_lock);
-                g_usb_service_ready = false;
-                PublishUsbStateSnapshotLocked();
+                UsbPublishedSnapshots pub;
+                {
+                    std::scoped_lock lk(g_usb_lock);
+                    g_usb_service_ready = false;
+                    pub = BuildUsbStateSnapshotsLocked();
+                }
+                WriteUsbStateSnapshotsToSd(pub);
                 return;
             }
 
@@ -3228,11 +3371,15 @@ namespace ams::mitm::fs::vgc::usb {
             ::Event *state_ev  = ::usbHsGetInterfaceStateChangeEvent();
 
             {
-                std::scoped_lock lk(g_usb_lock);
-                g_usb_service_ready = true;
-                VgcLog("[mitm][USB] Servicio usb:hs listo (avail_ev_rc=0x%X). Esperando dispositivos USB NTFS/exFAT...", ev_rc.GetValue());
-                ResetUsbNotifyFileLocked();
-                PublishUsbStateSnapshotLocked();
+                UsbPublishedSnapshots pub;
+                {
+                    std::scoped_lock lk(g_usb_lock);
+                    g_usb_service_ready = true;
+                    VgcLog("[mitm][USB] Servicio usb:hs listo (avail_ev_rc=0x%X). Esperando dispositivos USB NTFS/exFAT...", ev_rc.GetValue());
+                    ResetUsbNotifyFileLocked();
+                    pub = BuildUsbStateSnapshotsLocked();
+                }
+                WriteUsbStateSnapshotsToSd(pub);
             }
 
             StartUsbPscMonitor();
@@ -3251,20 +3398,24 @@ namespace ams::mitm::fs::vgc::usb {
                 }
                 if (!g_usb_full_awake.load(std::memory_order_acquire)) {
                     /* En modo reposo o despertar silencioso (MinimumAwake, pantalla apagada):
-                     * cerrar limpiamente cualquier dispositivo USB abierto sin generar notificaciones
-                     * y NO despertar ni montar discos USB hasta volver a FullAwake real. */
+                     * cerrar limpiamente cualquier dispositivo USB abierto sin expulsar el VGC USB ni notificar. */
+                    g_usb_sleep_suspended.store(true, std::memory_order_release);
                     bool closed_any = false;
+                    UsbPublishedSnapshots sleep_pub;
                     {
                         std::scoped_lock lk(g_usb_lock);
                         for (size_t i = 0; i < MaxUsbDevices; i++) {
                             if (g_devices[i].active) {
-                                CloseDeviceLocked(static_cast<int>(i), true);
+                                CloseDeviceLocked(static_cast<int>(i), true, nullptr);
                                 closed_any = true;
                             }
                         }
                         if (closed_any) {
-                            PublishUsbStateSnapshotLocked();
+                            sleep_pub = BuildUsbStateSnapshotsLocked();
                         }
+                    }
+                    if (closed_any) {
+                        WriteUsbStateSnapshotsToSd(sleep_pub);
                     }
                     if (state_ev && R_SUCCEEDED(::eventWait(state_ev, 0))) {
                         ::eventClear(state_ev);
@@ -3285,6 +3436,17 @@ namespace ams::mitm::fs::vgc::usb {
 
                 if (was_asleep_loop) {
                     was_asleep_loop = false;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        if (g_sleep_vgc_xci_path[0] != '\0') {
+                            /* Ventana de gracia de 5 s tras despertar para que usb:hs re-enumere el disco USB del XCI montado */
+                            g_sleep_wake_grace_deadline_tick = (os::GetSystemTick() + os::ConvertToTick(TimeSpan::FromSeconds(5))).GetInt64Value();
+                            g_usb_sleep_suspended.store(true, std::memory_order_release);
+                        } else {
+                            g_sleep_wake_grace_deadline_tick = 0;
+                            g_usb_sleep_suspended.store(false, std::memory_order_release);
+                        }
+                    }
                     os::SleepThread(TimeSpan::FromMilliSeconds(300));
                     check_removed = true;
                     check_added   = true;
@@ -3310,11 +3472,12 @@ namespace ams::mitm::fs::vgc::usb {
                         }
                     }
                 }
-                if ((poll_ticks % 8u) == 0u) {
+                if ((poll_ticks % 8u) == 0u || g_usb_sleep_suspended.load(std::memory_order_acquire)) {
                     check_added = true;
                 }
 
                 bool state_changed = false;
+                bool evict_vgc_sd  = false;
 
                 if (check_removed) {
                     s32 acq_cnt = 0;
@@ -3331,7 +3494,7 @@ namespace ams::mitm::fs::vgc::usb {
                                 }
                             }
                             if (!still_present) {
-                                CloseDeviceLocked(static_cast<int>(i));
+                                CloseDeviceLocked(static_cast<int>(i), false, std::addressof(evict_vgc_sd));
                                 state_changed = true;
                             }
                         }
@@ -3363,9 +3526,39 @@ namespace ams::mitm::fs::vgc::usb {
                     }
                 }
 
-                if (state_changed) {
+                /* Verificar recuperacion o expiracion de la ventana de gracia Sleep/Wake para XCI USB montado */
+                if (g_usb_sleep_suspended.load(std::memory_order_acquire)) {
                     std::scoped_lock lk(g_usb_lock);
-                    PublishUsbStateSnapshotLocked();
+                    if (g_sleep_vgc_xci_path[0] == '\0') {
+                        g_usb_sleep_suspended.store(false, std::memory_order_release);
+                        g_sleep_wake_grace_deadline_tick = 0;
+                    } else if (OpenUsbFileCachedLocked(g_sleep_vgc_xci_path) != nullptr) {
+                        VgcLog("[mitm][USB] XCI USB reconectado tras Sleep/Wake ('%s') -> reanudando lecturas", g_sleep_vgc_xci_path);
+                        g_sleep_vgc_xci_path[0] = '\0';
+                        g_sleep_wake_grace_deadline_tick = 0;
+                        g_usb_sleep_suspended.store(false, std::memory_order_release);
+                    } else if (g_sleep_wake_grace_deadline_tick != 0 &&
+                               os::GetSystemTick().GetInt64Value() >= g_sleep_wake_grace_deadline_tick) {
+                        VgcLog("[mitm][USB][WARN] Disco USB no volvio tras 5s de despertar -> expulsando '%s'", g_sleep_vgc_xci_path);
+                        g_sleep_vgc_xci_path[0] = '\0';
+                        g_sleep_wake_grace_deadline_tick = 0;
+                        g_usb_sleep_suspended.store(false, std::memory_order_release);
+                        vgc::ClearRamMountedStateFromUsbDrop();
+                        evict_vgc_sd = true;
+                    }
+                }
+
+                if (evict_vgc_sd) {
+                    EvictVgcMountedFilesFromSd();
+                }
+
+                if (state_changed) {
+                    UsbPublishedSnapshots pub;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        pub = BuildUsbStateSnapshotsLocked();
+                    }
+                    WriteUsbStateSnapshotsToSd(pub);
                 }
 
                 os::SleepThread(TimeSpan::FromMilliSeconds(250));
@@ -4362,21 +4555,25 @@ namespace ams::mitm::fs::vgc::usb {
                       m_reopen_failed_gen(0) {}
 
                 virtual ~VgcUsbFile() override {
-                    std::scoped_lock lk(g_usb_lock);
-                    if (m_vol_idx >= 0 && m_vol_idx < static_cast<int>(MaxUsbVolumes)) {
-                        UsbVolume &vol = g_volumes[m_vol_idx];
-                        if (m_dirty_meta) {
-                            FlushMetaLocked(vol);
-                        }
-                        if (m_xci_state_dirty && m_file_size >= 0x10000 &&
-                            vol.active && vol.usable && vol.generation == m_vol_gen) {
-                            if (vol.dev_index >= 0 && vol.dev_index < static_cast<int>(MaxUsbDevices)) {
-                                ScsiSyncCache(g_devices[vol.dev_index], vol.lun);
+                    UsbPublishedSnapshots pub;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        if (m_vol_idx >= 0 && m_vol_idx < static_cast<int>(MaxUsbVolumes)) {
+                            UsbVolume &vol = g_volumes[m_vol_idx];
+                            if (m_dirty_meta) {
+                                FlushMetaLocked(vol);
                             }
-                            m_xci_state_dirty = false;
-                            PublishUsbStateSnapshotLocked();
+                            if (m_xci_state_dirty && m_file_size >= 0x10000 &&
+                                vol.active && vol.usable && vol.generation == m_vol_gen) {
+                                if (vol.dev_index >= 0 && vol.dev_index < static_cast<int>(MaxUsbDevices)) {
+                                    ScsiSyncCache(g_devices[vol.dev_index], vol.lun);
+                                }
+                                m_xci_state_dirty = false;
+                                pub = BuildUsbStateSnapshotsLocked();
+                            }
                         }
                     }
+                    WriteUsbStateSnapshotsToSd(pub);
                 }
 
                 virtual ams::sf::cmif::DomainObjectId GetDomainObjectId() const override {
@@ -4447,18 +4644,22 @@ namespace ams::mitm::fs::vgc::usb {
                 }
 
                 virtual Result DoFlush() override {
-                    std::scoped_lock lk(g_usb_lock);
-                    R_UNLESS(m_vol_idx >= 0 && m_vol_idx < static_cast<int>(MaxUsbVolumes), ams::fs::ResultTargetNotFound());
-                    UsbVolume &vol = g_volumes[m_vol_idx];
-                    R_UNLESS(vol.active && vol.usable && vol.generation == m_vol_gen, ams::fs::ResultTargetNotFound());
-                    FlushMetaLocked(vol);
-                    if (vol.dev_index >= 0 && vol.dev_index < static_cast<int>(MaxUsbDevices)) {
-                        ScsiSyncCache(g_devices[vol.dev_index], vol.lun);
+                    UsbPublishedSnapshots pub;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        R_UNLESS(m_vol_idx >= 0 && m_vol_idx < static_cast<int>(MaxUsbVolumes), ams::fs::ResultTargetNotFound());
+                        UsbVolume &vol = g_volumes[m_vol_idx];
+                        R_UNLESS(vol.active && vol.usable && vol.generation == m_vol_gen, ams::fs::ResultTargetNotFound());
+                        FlushMetaLocked(vol);
+                        if (vol.dev_index >= 0 && vol.dev_index < static_cast<int>(MaxUsbDevices)) {
+                            ScsiSyncCache(g_devices[vol.dev_index], vol.lun);
+                        }
+                        if (m_xci_state_dirty && m_file_size >= 0x10000) {
+                            m_xci_state_dirty = false;
+                            pub = BuildUsbStateSnapshotsLocked();
+                        }
                     }
-                    if (m_xci_state_dirty && m_file_size >= 0x10000) {
-                        m_xci_state_dirty = false;
-                        PublishUsbStateSnapshotLocked();
-                    }
+                    WriteUsbStateSnapshotsToSd(pub);
                     R_SUCCEED();
                 }
 
@@ -4610,29 +4811,33 @@ namespace ams::mitm::fs::vgc::usb {
                 }
 
                 virtual Result DoDeleteFile(const ams::fs::Path &path) override {
-                    std::scoped_lock lk(g_usb_lock);
-                    UsbVolume *vol = GetVolLocked();
-                    R_UNLESS(vol != nullptr, ams::fs::ResultTargetNotFound());
-                    R_UNLESS(vol->fs_type == UsbFsType_ExFat, ams::fs::ResultUnsupportedOperation());
+                    UsbPublishedSnapshots pub;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        UsbVolume *vol = GetVolLocked();
+                        R_UNLESS(vol != nullptr, ams::fs::ResultTargetNotFound());
+                        R_UNLESS(vol->fs_type == UsbFsType_ExFat, ams::fs::ResultUnsupportedOperation());
 
-                    u32 p_clu = 0; u64 p_sz = 0; bool p_nf = false;
-                    char leaf[256] = {};
-                    R_UNLESS(ExFatResolveParentAndLeafLocked(*vol, path.GetString(), std::addressof(p_clu), std::addressof(p_sz),
-                                                             std::addressof(p_nf), nullptr, nullptr, leaf, sizeof(leaf)),
-                             ams::fs::ResultPathNotFound());
+                        u32 p_clu = 0; u64 p_sz = 0; bool p_nf = false;
+                        char leaf[256] = {};
+                        R_UNLESS(ExFatResolveParentAndLeafLocked(*vol, path.GetString(), std::addressof(p_clu), std::addressof(p_sz),
+                                                                 std::addressof(p_nf), nullptr, nullptr, leaf, sizeof(leaf)),
+                                 ams::fs::ResultPathNotFound());
 
-                    ExFatEntryDetail det{};
-                    R_UNLESS(ExFatFindInDirLocked(*vol, p_clu, p_sz, p_nf, leaf, std::addressof(det)), ams::fs::ResultPathNotFound());
-                    R_UNLESS(!det.item.is_dir, ams::fs::ResultPathNotFound());
+                        ExFatEntryDetail det{};
+                        R_UNLESS(ExFatFindInDirLocked(*vol, p_clu, p_sz, p_nf, leaf, std::addressof(det)), ams::fs::ResultPathNotFound());
+                        R_UNLESS(!det.item.is_dir, ams::fs::ResultPathNotFound());
 
-                    R_UNLESS(ExFatDeleteEntryByDetailLocked(*vol, det, true), ams::fs::ResultTargetNotFound());
-                    if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
-                        ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                        R_UNLESS(ExFatDeleteEntryByDetailLocked(*vol, det, true), ams::fs::ResultTargetNotFound());
+                        if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
+                            ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                        }
+                        InvalidateOpenFileCacheForVolLocked(m_vol_idx);
+                        if (EndsWithXci(leaf)) {
+                            pub = BuildUsbStateSnapshotsLocked();
+                        }
                     }
-                    InvalidateOpenFileCacheForVolLocked(m_vol_idx);
-                    if (EndsWithXci(leaf)) {
-                        PublishUsbStateSnapshotLocked();
-                    }
+                    WriteUsbStateSnapshotsToSd(pub);
                     VgcLog("[mitm][USB][RW] Archivo eliminado: 'usb%d:%s'", m_vol_idx, path.GetString());
                     R_SUCCEED();
                 }
@@ -4784,46 +4989,50 @@ namespace ams::mitm::fs::vgc::usb {
                 }
 
                 virtual Result DoRenameFile(const ams::fs::Path &old_path, const ams::fs::Path &new_path) override {
-                    std::scoped_lock lk(g_usb_lock);
-                    UsbVolume *vol = GetVolLocked();
-                    R_UNLESS(vol != nullptr, ams::fs::ResultTargetNotFound());
-                    R_UNLESS(vol->fs_type == UsbFsType_ExFat, ams::fs::ResultUnsupportedOperation());
+                    UsbPublishedSnapshots pub;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        UsbVolume *vol = GetVolLocked();
+                        R_UNLESS(vol != nullptr, ams::fs::ResultTargetNotFound());
+                        R_UNLESS(vol->fs_type == UsbFsType_ExFat, ams::fs::ResultUnsupportedOperation());
 
-                    u32 sp_clu = 0; u64 sp_sz = 0; bool sp_nf = false;
-                    char src_leaf[256] = {};
-                    R_UNLESS(ExFatResolveParentAndLeafLocked(*vol, old_path.GetString(), std::addressof(sp_clu), std::addressof(sp_sz),
-                                                             std::addressof(sp_nf), nullptr, nullptr, src_leaf, sizeof(src_leaf)),
-                             ams::fs::ResultPathNotFound());
+                        u32 sp_clu = 0; u64 sp_sz = 0; bool sp_nf = false;
+                        char src_leaf[256] = {};
+                        R_UNLESS(ExFatResolveParentAndLeafLocked(*vol, old_path.GetString(), std::addressof(sp_clu), std::addressof(sp_sz),
+                                                                 std::addressof(sp_nf), nullptr, nullptr, src_leaf, sizeof(src_leaf)),
+                                 ams::fs::ResultPathNotFound());
 
-                    ExFatEntryDetail src_det{};
-                    R_UNLESS(ExFatFindInDirLocked(*vol, sp_clu, sp_sz, sp_nf, src_leaf, std::addressof(src_det)), ams::fs::ResultPathNotFound());
-                    R_UNLESS(!src_det.item.is_dir, ams::fs::ResultPathNotFound());
+                        ExFatEntryDetail src_det{};
+                        R_UNLESS(ExFatFindInDirLocked(*vol, sp_clu, sp_sz, sp_nf, src_leaf, std::addressof(src_det)), ams::fs::ResultPathNotFound());
+                        R_UNLESS(!src_det.item.is_dir, ams::fs::ResultPathNotFound());
 
-                    u32 dp_clu = 0; u64 dp_sz = 0; bool dp_nf = false; u64 dp_disk = UINT64_MAX; u8 dp_sec = 0;
-                    char dst_leaf[256] = {};
-                    R_UNLESS(ExFatResolveParentAndLeafLocked(*vol, new_path.GetString(), std::addressof(dp_clu), std::addressof(dp_sz),
-                                                             std::addressof(dp_nf), std::addressof(dp_disk), std::addressof(dp_sec),
-                                                             dst_leaf, sizeof(dst_leaf)),
-                             ams::fs::ResultPathNotFound());
+                        u32 dp_clu = 0; u64 dp_sz = 0; bool dp_nf = false; u64 dp_disk = UINT64_MAX; u8 dp_sec = 0;
+                        char dst_leaf[256] = {};
+                        R_UNLESS(ExFatResolveParentAndLeafLocked(*vol, new_path.GetString(), std::addressof(dp_clu), std::addressof(dp_sz),
+                                                                 std::addressof(dp_nf), std::addressof(dp_disk), std::addressof(dp_sec),
+                                                                 dst_leaf, sizeof(dst_leaf)),
+                                 ams::fs::ResultPathNotFound());
 
-                    if (ExFatFindInDirLocked(*vol, dp_clu, dp_sz, dp_nf, dst_leaf, nullptr)) {
-                        return ams::fs::ResultPathAlreadyExists();
+                        if (ExFatFindInDirLocked(*vol, dp_clu, dp_sz, dp_nf, dst_leaf, nullptr)) {
+                            return ams::fs::ResultPathAlreadyExists();
+                        }
+
+                        /* Crear nueva entrada apuntando exactamente a la misma cadena de clusters y luego marcar origen como borrado */
+                        R_UNLESS(ExFatCreateEntrySetLocked(*vol, dp_clu, dp_sz, dp_nf, dp_disk, dp_sec, dst_leaf, false,
+                                                           src_det.item.first_cluster, src_det.item.size, src_det.item.no_fat_chain,
+                                                           nullptr, nullptr),
+                                 ams::fs::ResultTargetNotFound());
+
+                        R_UNLESS(ExFatDeleteEntryByDetailLocked(*vol, src_det, false), ams::fs::ResultTargetNotFound());
+                        if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
+                            ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                        }
+                        InvalidateOpenFileCacheForVolLocked(m_vol_idx);
+                        if (EndsWithXci(dst_leaf) || EndsWithXci(src_leaf)) {
+                            pub = BuildUsbStateSnapshotsLocked();
+                        }
                     }
-
-                    /* Crear nueva entrada apuntando exactamente a la misma cadena de clusters y luego marcar origen como borrado */
-                    R_UNLESS(ExFatCreateEntrySetLocked(*vol, dp_clu, dp_sz, dp_nf, dp_disk, dp_sec, dst_leaf, false,
-                                                       src_det.item.first_cluster, src_det.item.size, src_det.item.no_fat_chain,
-                                                       nullptr, nullptr),
-                             ams::fs::ResultTargetNotFound());
-
-                    R_UNLESS(ExFatDeleteEntryByDetailLocked(*vol, src_det, false), ams::fs::ResultTargetNotFound());
-                    if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
-                        ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
-                    }
-                    InvalidateOpenFileCacheForVolLocked(m_vol_idx);
-                    if (EndsWithXci(dst_leaf) || EndsWithXci(src_leaf)) {
-                        PublishUsbStateSnapshotLocked();
-                    }
+                    WriteUsbStateSnapshotsToSd(pub);
                     VgcLog("[mitm][USB][RW] Archivo renombrado: 'usb%d:%s' -> 'usb%d:%s'", m_vol_idx, old_path.GetString(), m_vol_idx, new_path.GetString());
                     R_SUCCEED();
                 }
@@ -4955,15 +5164,19 @@ namespace ams::mitm::fs::vgc::usb {
                 }
 
                 virtual Result DoCommit() override {
-                    std::scoped_lock lk(g_usb_lock);
-                    UsbVolume *vol = GetVolLocked();
-                    if (vol) {
-                        if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
-                            ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                    UsbPublishedSnapshots pub;
+                    {
+                        std::scoped_lock lk(g_usb_lock);
+                        UsbVolume *vol = GetVolLocked();
+                        if (vol) {
+                            if (vol->dev_index >= 0 && vol->dev_index < static_cast<int>(MaxUsbDevices)) {
+                                ScsiSyncCache(g_devices[vol->dev_index], vol->lun);
+                            }
+                            InvalidateOpenFileCacheForVolLocked(m_vol_idx);
+                            pub = BuildUsbStateSnapshotsLocked();
                         }
-                        InvalidateOpenFileCacheForVolLocked(m_vol_idx);
-                        PublishUsbStateSnapshotLocked();
                     }
+                    WriteUsbStateSnapshotsToSd(pub);
                     R_SUCCEED();
                 }
 
@@ -5033,6 +5246,10 @@ namespace ams::mitm::fs::vgc::usb {
     bool HasExposedUsbDirs() {
         return g_has_usable_usb.load(std::memory_order_acquire) &&
                g_has_exposed_usb_dirs.load(std::memory_order_acquire);
+    }
+
+    bool IsUsbSleepSuspended() {
+        return g_usb_sleep_suspended.load(std::memory_order_acquire);
     }
 
     u32 GetLatestUsbNotifySeq() {

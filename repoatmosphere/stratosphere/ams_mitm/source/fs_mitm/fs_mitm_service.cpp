@@ -577,13 +577,14 @@ namespace ams::mitm::fs {
         }
 
         /* Solo titulos comerciales reales (01..., no HBL, no forwarders 05..., no applets del sistema)
-         * pueden residir en un XCI montado. Evita que Tinfoil, HBMenu, Qlaunch o PhotoViewer toquen
-         * g_nca_index_lock / g_xci_meta_lock / USB al abrir su propio RomFS. */
+         * lanzados efectivamente desde VGC (no desde SD/NAND instalado) pueden residir en un XCI montado. */
         bool CanClientProgramLiveInMountedXci(const sm::MitmProcessInfo &client_info) {
             const u64 pid = client_info.program_id.value;
             if (client_info.override_status.IsHbl()) return false;
             if ((pid >> 56) == 0x05u) return false;
-            return ncm::IsApplicationId(client_info.program_id);
+            if (!ncm::IsApplicationId(client_info.program_id)) return false;
+            if (vgc::IsProgramLaunchedNonVgc(pid)) return false;
+            return true;
         }
 
     }
@@ -621,6 +622,9 @@ namespace ams::mitm::fs {
                             static_cast<unsigned long long>(program_id.value),
                             file_system_proxy_type, base_path[0] ? base_path : "(none)", patch_path[0] ? patch_path : "(none)", rc.GetValue());
                 R_TRY(rc);
+                if (file_system_proxy_type == 0 && m_client_info.program_id == ncm::SystemProgramId::Loader) {
+                    vgc::ClearProgramLaunchedNonVgc(program_id.value);
+                }
                 SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(nca_fs), !ncm::IsSystemProgramId(m_client_info.program_id));
                 R_SUCCEED();
             }
@@ -680,7 +684,38 @@ namespace ams::mitm::fs {
                         static_cast<unsigned long long>(m_client_info.program_id.value), path.str,
                         static_cast<unsigned long long>(program_id.value), file_system_proxy_type, rc.GetValue());
             R_TRY(rc);
+            if (file_system_proxy_type == 0 && m_client_info.program_id == ncm::SystemProgramId::Loader && program_id.value != 0) {
+                vgc::ClearProgramLaunchedNonVgc(program_id.value);
+            }
             SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(nca_fs), !ncm::IsSystemProgramId(m_client_info.program_id));
+            R_SUCCEED();
+        }
+        /* Composicion hibrida: Loader solicita ExeFS de un Patch instalado en SD (@SdCardContent:/) para un titulo Base XCI montado */
+        if (m_client_info.program_id == ncm::SystemProgramId::Loader &&
+            file_system_proxy_type == 0 &&
+            std::strncmp(path.str, "@SdCardContent:/", 16) == 0 &&
+            vgc::IsVirtualGameCardMounted()) {
+            std::shared_ptr<fs::fsa::IFileSystem> ext_fs;
+            const Result ext_rc = vgc::TryOpenExternalPatchFileSystemForMountedXci(path.str, program_id.value, file_system_proxy_type, std::addressof(ext_fs));
+            if (R_SUCCEEDED(ext_rc)) {
+                SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(ext_fs), false);
+                R_SUCCEED();
+            }
+        }
+        if (vgc::IsVgcCtrlPath(path.str)) {
+            Result ctrl_rc = ResultSuccess();
+            if (vgc::TryHandleVgcCtrlPath(path.str, program_id.value, std::addressof(ctrl_rc))) {
+                R_RETURN(ctrl_rc);
+            }
+            std::shared_ptr<fs::fsa::IFileSystem> ctrl_fs;
+            R_TRY(vgc::OpenVgcCtrlFileSystem(path.str, std::addressof(ctrl_fs)));
+            SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(ctrl_fs), true);
+            R_SUCCEED();
+        }
+        if (vgc::IsVgcProbePath(path.str)) {
+            std::shared_ptr<fs::fsa::IFileSystem> probe_fs;
+            R_TRY(vgc::OpenVgcProbeNcaFileSystem(path.str, file_system_proxy_type, std::addressof(probe_fs)));
+            SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(probe_fs), true);
             R_SUCCEED();
         }
         if (std::strcmp(path.str, "@VgcPoke:/") == 0 || std::strcmp(path.str, "@VgcPoke:") == 0) {
@@ -939,9 +974,8 @@ namespace ams::mitm::fs {
         R_UNLESS(found, ams::fs::ResultTargetNotFound());
 
         vgc::SyncActiveVirtualHandle(active_handle);
-        auto vgc_storage = std::make_shared<vgc::VirtualGameCardStorage>(state.xci_path, base_offset, part_size, active_handle);
-        auto pfs         = std::make_shared<fssystem::Sha256PartitionFileSystem>();
-        const Result init_rc = pfs->Initialize(std::move(vgc_storage));
+        std::shared_ptr<ams::fs::fsa::IFileSystem> pfs;
+        const Result init_rc = vgc::OpenGameCardHfs0FileSystem(state.xci_path, base_offset, part_size, active_handle, std::addressof(pfs));
         if (R_FAILED(init_rc)) {
             vgc::VgcLog("[mitm] fsp-srv 31 HFS0 Initialize FAILED rc=0x%X", init_rc.GetValue());
             R_RETURN(init_rc);
@@ -1113,23 +1147,25 @@ namespace ams::mitm::fs {
     }
     
     Result FsMitmService::OpenDataStorageByProgramId(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorage>> out, ncm::ProgramId program_id) {
-        char base_path[0x100] = {};
-        char patch_path[0x100] = {};
-        if (vgc::FindProgramNcaPairInMountedXci(program_id.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
-            std::shared_ptr<fs::IStorage> rom_storage;
-            const Result rc = vgc::OpenVirtualNcaDataStorageWithOptionalPatch(base_path, patch_path, 1 /* Rom */, std::addressof(rom_storage));
-            const bool apply_layered = R_SUCCEEDED(rc) && m_client_info.override_status.IsProgramSpecific() && mitm::fs::HasSdRomfsContent(program_id);
-            vgc::VgcLog("[mitm] fsp-srv 201 OpenDataStorageByProgramId(cli=0x%016llX, pid=0x%016llX, base='%s', patch='%s') -> rc=0x%X (%s)",
-                        static_cast<unsigned long long>(m_client_info.program_id.value),
-                        static_cast<unsigned long long>(program_id.value),
-                        base_path[0] ? base_path : "(none)", patch_path[0] ? patch_path : "(none)", rc.GetValue(),
-                        apply_layered ? "VGC+LAYEREDFS" : "VGC-NATIVE");
-            R_TRY(rc);
-            if (apply_layered) {
-                rom_storage = GetLayeredRomfsStorageFromVirtualStorage(program_id, std::move(rom_storage), true);
+        if (!vgc::IsProgramLaunchedNonVgc(program_id.value)) {
+            char base_path[0x100] = {};
+            char patch_path[0x100] = {};
+            if (vgc::FindProgramNcaPairInMountedXci(program_id.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
+                std::shared_ptr<fs::IStorage> rom_storage;
+                const Result rc = vgc::OpenVirtualNcaDataStorageWithOptionalPatch(base_path, patch_path, 1 /* Rom */, std::addressof(rom_storage));
+                const bool apply_layered = R_SUCCEEDED(rc) && m_client_info.override_status.IsProgramSpecific() && mitm::fs::HasSdRomfsContent(program_id);
+                vgc::VgcLog("[mitm] fsp-srv 201 OpenDataStorageByProgramId(cli=0x%016llX, pid=0x%016llX, base='%s', patch='%s') -> rc=0x%X (%s)",
+                            static_cast<unsigned long long>(m_client_info.program_id.value),
+                            static_cast<unsigned long long>(program_id.value),
+                            base_path[0] ? base_path : "(none)", patch_path[0] ? patch_path : "(none)", rc.GetValue(),
+                            apply_layered ? "VGC+LAYEREDFS" : "VGC-NATIVE");
+                R_TRY(rc);
+                if (apply_layered) {
+                    rom_storage = GetLayeredRomfsStorageFromVirtualStorage(program_id, std::move(rom_storage), true);
+                }
+                SetAnchoredVirtualStorage(out, m_forward_service.get(), std::move(rom_storage), !ncm::IsSystemProgramId(m_client_info.program_id));
+                R_SUCCEED();
             }
-            SetAnchoredVirtualStorage(out, m_forward_service.get(), std::move(rom_storage), !ncm::IsSystemProgramId(m_client_info.program_id));
-            R_SUCCEED();
         }
 
         /* Only mitm if we should override contents for the current process. */
@@ -1151,9 +1187,12 @@ namespace ams::mitm::fs {
     Result FsMitmService::OpenDataStorageByDataId(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorage>> out, ncm::DataId data_id, u8 storage_id) {
         const auto sid = static_cast<ncm::StorageId>(storage_id);
         /* nn::fs::QueryMountAddOnContentCacheSize / MountAddOnContent llaman cmd 202 con StorageId::None (0)
-         * (o StorageId::Any (6) / StorageId::GameCard (2)) para resolver DLCs via lr/ncm. */
+         * (o StorageId::Any (6) / StorageId::GameCard (2)) para resolver DLCs via lr/ncm.
+         * Si el proceso cliente fue lanzado desde almacenamiento instalado (SD/NAND), no sobreescribir DLCs con el XCI. */
+        const bool client_non_vgc = vgc::IsProgramLaunchedNonVgc(m_client_info.program_id.value);
         const bool check_vgc = (sid == ncm::StorageId::GameCard) ||
-                               (vgc::IsVirtualGameCardActiveFast() &&
+                               (!client_non_vgc &&
+                                vgc::IsVirtualGameCardActiveFast() &&
                                 (sid == ncm::StorageId::None || sid == ncm::StorageId::Any) &&
                                 data_id.value >= 0x0100000000010000ULL);
         if (check_vgc) {
@@ -1328,23 +1367,25 @@ namespace ams::mitm::fs {
     }
     
     Result FsMitmService::OpenDataStorageByProgramIdForBatchRead(sf::Out<sf::SharedPointer<ams::fssrv::sf::IStorageForBatchRead>> out, ncm::ProgramId program_id) {
-        char base_path[0x100] = {};
-        char patch_path[0x100] = {};
-        if (vgc::FindProgramNcaPairInMountedXci(program_id.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
-            std::shared_ptr<fs::IStorage> rom_storage;
-            const Result rc = vgc::OpenVirtualNcaDataStorageWithOptionalPatch(base_path, patch_path, 1 /* Rom */, std::addressof(rom_storage));
-            const bool apply_layered = R_SUCCEEDED(rc) && m_client_info.override_status.IsProgramSpecific() && mitm::fs::HasSdRomfsContent(program_id);
-            vgc::VgcLog("[mitm] fsp-srv 211 OpenDataStorageByProgramIdForBatchRead(cli=0x%016llX, pid=0x%016llX, base='%s', patch='%s') -> rc=0x%X (%s)",
-                        static_cast<unsigned long long>(m_client_info.program_id.value),
-                        static_cast<unsigned long long>(program_id.value),
-                        base_path[0] ? base_path : "(none)", patch_path[0] ? patch_path : "(none)", rc.GetValue(),
-                        apply_layered ? "VGC+LAYEREDFS" : "VGC-NATIVE");
-            R_TRY(rc);
-            std::shared_ptr<fs::IStorageForBatchRead> batch_storage = apply_layered
-                ? GetLayeredRomfsStorageForBatchReadFromVirtualStorage(program_id, std::move(rom_storage), true)
-                : std::static_pointer_cast<fs::IStorageForBatchRead>(std::make_shared<vgc::VgcBatchReadStorageAdapter>(std::move(rom_storage)));
-            SetAnchoredVirtualStorageForBatchRead(out, m_forward_service.get(), std::move(batch_storage), !ncm::IsSystemProgramId(m_client_info.program_id));
-            R_SUCCEED();
+        if (!vgc::IsProgramLaunchedNonVgc(program_id.value)) {
+            char base_path[0x100] = {};
+            char patch_path[0x100] = {};
+            if (vgc::FindProgramNcaPairInMountedXci(program_id.value, base_path, sizeof(base_path), patch_path, sizeof(patch_path))) {
+                std::shared_ptr<fs::IStorage> rom_storage;
+                const Result rc = vgc::OpenVirtualNcaDataStorageWithOptionalPatch(base_path, patch_path, 1 /* Rom */, std::addressof(rom_storage));
+                const bool apply_layered = R_SUCCEEDED(rc) && m_client_info.override_status.IsProgramSpecific() && mitm::fs::HasSdRomfsContent(program_id);
+                vgc::VgcLog("[mitm] fsp-srv 211 OpenDataStorageByProgramIdForBatchRead(cli=0x%016llX, pid=0x%016llX, base='%s', patch='%s') -> rc=0x%X (%s)",
+                            static_cast<unsigned long long>(m_client_info.program_id.value),
+                            static_cast<unsigned long long>(program_id.value),
+                            base_path[0] ? base_path : "(none)", patch_path[0] ? patch_path : "(none)", rc.GetValue(),
+                            apply_layered ? "VGC+LAYEREDFS" : "VGC-NATIVE");
+                R_TRY(rc);
+                std::shared_ptr<fs::IStorageForBatchRead> batch_storage = apply_layered
+                    ? GetLayeredRomfsStorageForBatchReadFromVirtualStorage(program_id, std::move(rom_storage), true)
+                    : std::static_pointer_cast<fs::IStorageForBatchRead>(std::make_shared<vgc::VgcBatchReadStorageAdapter>(std::move(rom_storage)));
+                SetAnchoredVirtualStorageForBatchRead(out, m_forward_service.get(), std::move(batch_storage), !ncm::IsSystemProgramId(m_client_info.program_id));
+                R_SUCCEED();
+            }
         }
 
         /* Only mitm if we should override contents for the current process. */
@@ -1537,6 +1578,12 @@ namespace ams::mitm::fs {
 
     Result FsMitmService::GetProgramId(sf::Out<ncm::ProgramId> out_program_id, const fssrv::sf::Path &path, u8 content_attributes) {
         AMS_UNUSED(content_attributes);
+        if (vgc::IsVgcProbePath(path.str)) {
+            u64 pid = 0;
+            R_TRY(vgc::GetVgcProbeProgramId(path.str, std::addressof(pid)));
+            *out_program_id = ncm::ProgramId{pid};
+            R_SUCCEED();
+        }
         if (vgc::IsVgcNcaInterceptPath(path.str)) {
             std::shared_ptr<fssystem::NcaReader> reader;
             const Result rc = vgc::OpenVirtualNcaReader(path.str, std::addressof(reader));

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdio.h>
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -120,9 +121,15 @@ typedef struct {
     FsStorage usb_storage;
 #endif
     bool is_split;
+    bool is_split_dir;
     uint32_t split_count;
     VgcSplitPart split_parts[VGC_MAX_SPLIT_FILES];
     uint64_t total_xci_size;
+    uint64_t xci_base_offset;       /* 0 para XCI estandar ("HEAD" en 0x100), 0x1000 para XCI con Key Area ("HEAD" en 0x1100) */
+
+    /* Handle de lectura persistente para evitar fopen/fclose en cada lectura */
+    FILE    *open_fp;
+    int32_t  open_part_idx;
 
     VgcXciHeader header;
 
@@ -177,8 +184,8 @@ VgcResult vgcExtractMetadata(const VgcContext *ctx, VgcGameMetadata *out_meta);
 /* Calcula una clave unica de 64 bits derivada del contenido XCI (evita colisiones en Super-XCIs con package_id repetido) */
 uint64_t  vgcComputeContentCacheKey(const VgcContext *ctx);
 
-/* Pre-cachea los NCAs ligeros de metadatos (.cnmt.nca y .control.nca <= 32 MB) en sdmc:/atmosphere/vgc_cache/ */
-uint32_t  vgcCacheMetadataNcas(const VgcContext *ctx);
+/* Comprueba si un directorio corresponde a un XCI dividido por carpeta (00, 01, ...) */
+bool      vgcIsSplitDirectory(const char *path);
 
 #ifdef __cplusplus
 }

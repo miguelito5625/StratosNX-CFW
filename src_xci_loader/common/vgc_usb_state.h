@@ -7,11 +7,17 @@
 extern "C" {
 #endif
 
-#define VGC_USB_STATE_PATH    "sdmc:/atmosphere/vgc_usb_state.bin"
-#define VGC_USB_STATE_MAGIC   0x55534256u /* 'VBSU' */
-#define VGC_USB_STATE_VERSION 1u
-#define VGC_USB_MAX_VOLUMES   8
-#define VGC_USB_MAX_FILES     64
+#define VGC_USB_STATE_PATH         "sdmc:/atmosphere/vgc_usb_state.bin"
+#define VGC_USB_STATE_MAGIC        0x55534256u /* 'VBSU' */
+#define VGC_USB_STATE_VERSION      1u
+#define VGC_USB_MAX_VOLUMES        8
+#define VGC_USB_MAX_FILES          64
+
+/* Lista extendida de archivos XCI USB (compatible hacia atras: vgc_usb_state.bin mantiene 64 entradas intactas) */
+#define VGC_USB_EXT_FILES_PATH     "sdmc:/atmosphere/vgc_usb_files.bin"
+#define VGC_USB_EXT_FILES_MAGIC    0x32464256u /* 'VBF2' */
+#define VGC_USB_EXT_FILES_VERSION  1u
+#define VGC_USB_EXT_MAX_FILES      256
 
 typedef enum {
     VGC_USB_FS_NONE        = 0,
@@ -56,6 +62,13 @@ typedef struct {
     VgcUsbVolumeInfo volumes[VGC_USB_MAX_VOLUMES];
     VgcUsbFileEntry  files[VGC_USB_MAX_FILES];
 } VgcUsbStateFile;
+
+typedef struct {
+    uint32_t magic;              /* VGC_USB_EXT_FILES_MAGIC ('VBF2') */
+    uint32_t version;            /* VGC_USB_EXT_FILES_VERSION (1) */
+    uint32_t generation;         /* Coincide con VgcUsbStateFile::generation */
+    uint32_t file_count;         /* Numero de entradas VgcUsbFileEntry que siguen a esta cabecera (<= 256) */
+} VgcUsbExtFilesHeader;
 
 #pragma pack(pop)
 

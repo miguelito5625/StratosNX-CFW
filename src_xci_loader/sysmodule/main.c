@@ -9,6 +9,7 @@
 
 #include "../common/vgc_core.h"
 #include "../common/vgc_debug.h"
+#include "../common/vgc_ipc.h"
 #include "../common/vgc_sdmon.h"
 #include "../common/vgc_usb_state.h"
 #include "../common/vgc_usb_notify.h"
@@ -74,41 +75,10 @@ void __appExit(void) {
     smExit();
 }
 
-#pragma pack(push, 1)
-typedef struct {
-    uint32_t magic;                 /* 'VGCM' (0x5647434D) */
-    uint32_t virtual_handle;        /* 0x56474301 */
-    uint64_t secure_offset;         /* Offset absoluto en bytes */
-    uint64_t secure_size;           /* Tamano en bytes */
-    uint64_t title_id;              /* Title ID / Program ID */
-    char     xci_path[512];         /* Ruta al archivo XCI */
-} VgcMountedState;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping, 4 = FastMount (offsets pre-parseados) */
-    char     target_path[512];      /* Ruta objetivo para comando Mount */
-} VgcCommandPacket;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 4 = FastMount */
-    char     target_path[512];      /* Ruta objetivo */
-    uint64_t secure_offset;         /* Offset absoluto particion secure */
-    uint64_t secure_size;           /* Tamano particion secure */
-    uint64_t title_id;              /* Title ID / Package ID */
-    char     title_name[128];       /* Nombre corto para banner OSD */
-} VgcFastCommandPacket;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCS' (0x56474353) */
-    uint32_t status;                /* 1 = Mounted, 2 = Unmounted, 0 = Error */
-    uint64_t secure_offset;
-    uint64_t secure_size;
-    uint64_t title_id;
-    char     xci_path[512];
-} VgcStatusPacket;
-#pragma pack(pop)
+typedef VgcIpcMountedState     VgcMountedState;
+typedef VgcIpcCommandPacket    VgcCommandPacket;
+typedef VgcIpcFastCommandPacket VgcFastCommandPacket;
+typedef VgcIpcStatusPacket     VgcStatusPacket;
 
 static VgcContext g_vgc_ctx;
 static bool g_mounted = false;
@@ -275,11 +245,14 @@ typedef struct {
 
 static UsbTrackedDevice     g_usb_tracked[USB_TRACK_CAP];
 static UsbPendingDisconnect g_usb_pending_disc;
-static uint32_t             g_usb_last_seq       = 0;
-static uint32_t             g_usb_poll_divider   = 0;
-static uint32_t             g_cmd_poll_divider   = 0;
-static uint32_t             g_cmd_burst_ticks    = 0;
-static bool                 g_sdmon_ram_seq_ok   = false;
+static uint32_t             g_usb_last_seq         = 0;
+static uint32_t             g_usb_poll_divider     = 0;
+static uint32_t             g_cmd_poll_divider     = 0;
+static uint32_t             g_cmd_burst_ticks      = 0;
+static uint32_t             g_ctrl_last_cmd_seq    = 0;
+static uint32_t             g_ctrl_cached_usb_seq  = 0;
+static bool                 g_ctrl_ram_avail       = false;
+static bool                 g_sdmon_ram_seq_ok     = false;
 static u64                  g_usb_toast_ticks[USB_STORM_MAX_TOASTS];
 static uint32_t             g_usb_toast_count    = 0;
 static u64                  g_usb_storm_mute_end = 0;
@@ -587,16 +560,23 @@ static void pollUsbNotifyFile(void) {
 
     usbFlushPendingDisconnect();
 
-    /* Comprobar cada ~500 ms (5 ciclos de 100 ms o 20 de 25 ms).
-     * Primero consultar la secuencia USB directamente en RAM de fs.mitm (@SdMon:/ -> 0 E/S microSD):
-     * solo abrir vgc_usb_notify.bin cuando realmente haya una notificacion nueva. */
+    /* Comprobar cada ~500 ms (5 ciclos de 100 ms o 16 de 25 ms).
+     * Reutiliza la secuencia USB leida en RAM desde @VgcCtrl:/seq.bin (o @SdMon:/ como respaldo -> 0 E/S SD). */
     g_usb_poll_divider++;
     const uint32_t usb_div = (g_cmd_burst_ticks > 0) ? 16u : 5u;
     if ((g_usb_poll_divider % usb_div) != 0u) return;
 
     uint32_t ram_seq = 0;
-    if (vgcPeekUsbNotifySeqFromRam(&ram_seq)) {
+    bool got_ram_seq = false;
+    if (g_ctrl_ram_avail) {
+        ram_seq     = g_ctrl_cached_usb_seq;
+        got_ram_seq = true;
+    } else if (vgcPeekUsbNotifySeqFromRam(&ram_seq)) {
         g_sdmon_ram_seq_ok = true;
+        got_ram_seq = true;
+    }
+
+    if (got_ram_seq) {
         if (ram_seq == 0) {
             if (g_usb_last_seq != 0) {
                 g_usb_last_seq = 0;
@@ -686,36 +666,7 @@ static bool removeFileWithRetry(const char *path) {
 }
 
 static bool writeBinaryFileAtomicWithRetry(const char *tmp_path, const char *dst_path, const void *data, size_t size) {
-    for (int attempt = 0; attempt < 12; attempt++) {
-        FILE *f = fopen(tmp_path, "wb");
-        if (f) {
-            size_t wr = fwrite(data, 1, size, f);
-            fflush(f);
-            fclose(f);
-            if (wr == size) {
-                remove(dst_path);
-                if (rename(tmp_path, dst_path) == 0) {
-                    return true;
-                }
-            }
-            remove(tmp_path);
-        }
-        svcSleepThread(25000000ULL); /* 25 ms */
-    }
-    /* Ultimo respaldo directo si rename fallo por bloqueo persistente */
-    for (int attempt = 0; attempt < 4; attempt++) {
-        FILE *f = fopen(dst_path, "wb");
-        if (f) {
-            size_t wr = fwrite(data, 1, size, f);
-            fflush(f);
-            fclose(f);
-            if (wr == size) {
-                return true;
-            }
-        }
-        svcSleepThread(25000000ULL);
-    }
-    return false;
+    return vgcIpcWriteFileAtomicSd(tmp_path, dst_path, data, size);
 }
 
 static void writeBootOkFlag(void) {
@@ -731,7 +682,7 @@ static void writeBootOkFlag(void) {
 static void writeStatusFile(uint32_t status, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *xci_path) {
     VgcStatusPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
-    pkt.magic = 0x56474353;
+    pkt.magic = VGC_IPC_STATUS_MAGIC;
     pkt.status = status;
     pkt.secure_offset = sec_offset;
     pkt.secure_size = sec_size;
@@ -739,8 +690,11 @@ static void writeStatusFile(uint32_t status, uint64_t sec_offset, uint64_t sec_s
     if (xci_path) {
         strncpy(pkt.xci_path, xci_path, sizeof(pkt.xci_path) - 1);
     }
-    if (!writeBinaryFileAtomicWithRetry("sdmc:/atmosphere/vgc_status.tmp", "sdmc:/atmosphere/vgc_status.bin", &pkt, sizeof(pkt))) {
-        vgcLog("[SYSMODULE][WARN] No se pudo escribir vgc_status.bin tras 12 reintentos (status=%u).", (unsigned)status);
+    /* Publicar primero en RAM (@VgcCtrl:/status.bin) y tambien en SD atomicamente (compatibilidad CardsNX/HomeNX) */
+    bool ram_ok = vgcIpcCtrlWriteRaw("/status.bin", &pkt, sizeof(pkt));
+    bool sd_ok  = writeBinaryFileAtomicWithRetry("sdmc:/atmosphere/vgc_status.tmp", "sdmc:/atmosphere/vgc_status.bin", &pkt, sizeof(pkt));
+    if (!ram_ok && !sd_ok) {
+        vgcLog("[SYSMODULE][WARN] No se pudo escribir estado VGC en RAM ni SD (status=%u).", (unsigned)status);
     }
 }
 
@@ -772,7 +726,7 @@ static void vgcSysmoduleKeepHardwareNeutral(const char *reason) {
 static bool writeMountedState(uint32_t virtual_handle, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *path) {
     VgcMountedState st;
     memset(&st, 0, sizeof(st));
-    st.magic = 0x5647434D;
+    st.magic = VGC_IPC_MOUNTED_MAGIC;
     st.virtual_handle = virtual_handle;
     st.secure_offset = sec_offset;
     st.secure_size = sec_size;
@@ -785,18 +739,15 @@ static bool writeMountedState(uint32_t virtual_handle, uint64_t sec_offset, uint
     }
     st.xci_path[i] = '\0';
 
-    /* Escritura atomica con reintentos para evitar carreras con el hilo watcher de fs.mitm */
-    if (!writeBinaryFileAtomicWithRetry("sdmc:/atmosphere/vgc_mounted.tmp", "sdmc:/atmosphere/vgc_mounted.bin", &st, sizeof(st))) {
-        vgcLog("[SYSMODULE][ERROR] No se pudo escribir vgc_mounted.bin tras 12 reintentos.");
+    if (!vgcIpcPublishMountedState(&st)) {
+        vgcLog("[SYSMODULE][ERROR] No se pudo publicar estado montado en RAM/SD.");
         return false;
     }
-    vgcPokeFsMitmState();
     return true;
 }
 
 static void clearMountedState(void) {
-    removeFileWithRetry("sdmc:/atmosphere/vgc_mounted.bin");
-    vgcPokeFsMitmState();
+    vgcIpcClearMountedState();
 }
 
 static void performCleanEjection(bool wait_for_ns_ack) {
@@ -1040,20 +991,30 @@ static bool sysIsMk8dVersion303(const char *xci_path) {
     return is_303;
 }
 
+static void sysResetLaunchRequiredVersionGeneric(uint64_t title_id) {
+    uint64_t base_tid = title_id & ~0xFFFULL;
+    if (!vgcIpcIsValidAppTitleId(base_tid)) return;
+
+    Result avm_rc = avmInitialize();
+    if (R_FAILED(avm_rc)) {
+        vgcLog("[SYSMODULE][AVM][WARN] avmInitialize fallo rc=0x%08X", (unsigned)avm_rc);
+        return;
+    }
+    u32 prev_req = 0;
+    Result get_rc = avmGetLaunchRequiredVersion(base_tid, &prev_req);
+    if (R_SUCCEEDED(get_rc) && prev_req > 0) {
+        u32 after_req = 0;
+        Result push_rc = avmPushLaunchVersion(base_tid, 0);
+        Result chk_rc  = avmGetLaunchRequiredVersion(base_tid, &after_req);
+        vgcLog("[SYSMODULE][AVM] Reset required version tid=0x%016llX: prev=%u push_rc=0x%X after=%u(0x%X)",
+               (unsigned long long)base_tid, (unsigned)prev_req, (unsigned)push_rc, (unsigned)after_req, (unsigned)chk_rc);
+    }
+    avmExit();
+}
+
 static void sysResetMk8dVersionAndCache(bool reset_required_version) {
     if (reset_required_version) {
-        Result avm_rc = avmInitialize();
-        if (R_SUCCEEDED(avm_rc)) {
-            u32 prev_req = 0, after_req = 0;
-            Result get_rc  = avmGetLaunchRequiredVersion(MK8D_BASE_TITLE_ID, &prev_req);
-            Result push_rc = avmPushLaunchVersion(MK8D_BASE_TITLE_ID, 0);
-            Result chk_rc  = avmGetLaunchRequiredVersion(MK8D_BASE_TITLE_ID, &after_req);
-            avmExit();
-            vgcLog("[SYSMODULE][AVM] Reset required version MK8D 3.0.3: prev=%u(0x%X) push_rc=0x%X after=%u(0x%X)",
-                   (unsigned)prev_req, (unsigned)get_rc, (unsigned)push_rc, (unsigned)after_req, (unsigned)chk_rc);
-        } else {
-            vgcLog("[SYSMODULE][AVM][WARN] avmInitialize fallo rc=0x%08X", (unsigned)avm_rc);
-        }
+        sysResetLaunchRequiredVersionGeneric(MK8D_BASE_TITLE_ID);
     }
 
     if (hosversionAtLeast(3, 0, 0) && R_SUCCEEDED(nsInitialize())) {
@@ -1137,7 +1098,13 @@ static Mk8dModPrepResult sysPrepareMk8dCtgpdxMod(const char *xci_path, uint64_t 
             }
         }
 
-        /* Mod CTGPDX no instalado en ninguna de las dos rutas */
+        /* Mod CTGPDX no instalado en ninguna de las dos rutas:
+         * solo abortar si el nombre del archivo pide explicitamente CTGPDX;
+         * si es un MK8D v3.0.3 vanilla sin el mod instalado, permitir montarlo normalmente. */
+        if (!sysContainsAsciiCI(xci_path, "ctgpdx")) {
+            vgcLog("[SYSMODULE][CTGPDX] MK8D 3.0.3 sin mod CTGPDX instalado -> montando en modo vanilla.");
+            return MK8D_MOD_READY_VANILLA;
+        }
         vgcLog("[SYSMODULE][CTGPDX][ERROR] Mod CTGPDX no encontrado en /mods/Mario Kart 8 Deluxe/ ni en /atmosphere/contents/0100152000022000.");
         OsdNotification n;
         memset(&n, 0, sizeof(n));
@@ -1209,7 +1176,10 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
     if (mk8d_res == MK8D_MOD_READY_CTGPDX) {
         sysResetMk8dVersionAndCache(true);
     } else if (mk8d_res == MK8D_MOD_READY_VANILLA) {
-        sysResetMk8dVersionAndCache(false);
+        sysResetMk8dVersionAndCache(sysIsMk8dVersion303(xci_path));
+    } else {
+        /* Evitar avisos de "actualizacion requerida" al cambiar a un XCI de version menor en cualquier juego */
+        sysResetLaunchRequiredVersionGeneric(title_id);
     }
 
     writeStatusFile(1, sec_offset, sec_size, title_id, xci_path);
@@ -1294,11 +1264,52 @@ static void handleUnmountRequest(void) {
     }
 }
 
+static void dispatchCommandPacket(const VgcFastCommandPacket *pkt, size_t read_bytes) {
+    if (!pkt || read_bytes < sizeof(VgcCommandPacket) || pkt->magic != VGC_IPC_COMMAND_MAGIC) return;
+    VgcFastCommandPacket copy = *pkt;
+    copy.target_path[sizeof(copy.target_path) - 1] = '\0';
+    copy.title_name[sizeof(copy.title_name) - 1]   = '\0';
+    if (copy.command == VGC_IPC_CMD_FAST_MOUNT && read_bytes == sizeof(VgcFastCommandPacket) &&
+        copy.secure_offset >= 0x200 && copy.secure_size >= 0x10) {
+        handleFastMountRequest(copy.target_path, copy.secure_offset, copy.secure_size, copy.title_id, copy.title_name);
+    } else if (copy.command == VGC_IPC_CMD_MOUNT || copy.command == VGC_IPC_CMD_FAST_MOUNT) {
+        handleMountRequest(copy.target_path);
+    } else if (copy.command == VGC_IPC_CMD_UNMOUNT) {
+        handleUnmountRequest();
+    } else if (copy.command == VGC_IPC_CMD_PING) {
+        vgcLog("[SYSMODULE] Ping recibido. SYSMODULO XCI LOADER OK y respondiendo.");
+    }
+}
+
 static void pollCommandFile(void) {
-    /* En reposo sondear cada 200 ms (5 Hz en lugar de 40 Hz); durante rafaga activa sondear cada 25 ms */
     g_cmd_poll_divider++;
-    if (g_cmd_burst_ticks == 0 && (g_cmd_poll_divider & 1u) != 0u) {
-        return;
+
+    /* 1. Via rapida en RAM (@VgcCtrl:/seq.bin + /cmd.bin -> 0 E/S microSD en reposo) */
+    VgcIpcCtrlSeq cseq;
+    memset(&cseq, 0, sizeof(cseq));
+    if (vgcIpcReadSeqRam(&cseq)) {
+        g_ctrl_ram_avail      = true;
+        g_ctrl_cached_usb_seq = cseq.usb_notify_seq;
+        if (cseq.cmd_seq != g_ctrl_last_cmd_seq) {
+            g_ctrl_last_cmd_seq = cseq.cmd_seq;
+            VgcFastCommandPacket pkt;
+            memset(&pkt, 0, sizeof(pkt));
+            size_t read_bytes = 0;
+            if (vgcIpcPollCommandRam(&pkt, sizeof(pkt), &read_bytes) && read_bytes >= sizeof(VgcCommandPacket)) {
+                g_cmd_burst_ticks = 120u;
+                dispatchCommandPacket(&pkt, read_bytes);
+                return;
+            }
+        }
+    }
+
+    /* 2. Compatibilidad con clientes externos que escriben sdmc:/atmosphere/vgc_cmd.bin (CardsNX/HomeNX):
+     * Si el canal RAM esta activo y estamos en reposo, reducir el sondeo SD a ~1 Hz (cada 10 ciclos de 100 ms). */
+    if (g_cmd_burst_ticks == 0) {
+        uint32_t sd_div = g_ctrl_ram_avail ? 10u : 2u;
+        if ((g_cmd_poll_divider % sd_div) != 0u) {
+            return;
+        }
     }
 
     const char *cmd_path = "sdmc:/atmosphere/vgc_cmd.bin";
@@ -1313,20 +1324,7 @@ static void pollCommandFile(void) {
     fclose(f);
     remove(cmd_path);
 
-    if (read_bytes >= sizeof(VgcCommandPacket) && pkt.magic == 0x56474343) {
-        pkt.target_path[sizeof(pkt.target_path) - 1] = '\0';
-        pkt.title_name[sizeof(pkt.title_name) - 1]   = '\0';
-        if (pkt.command == 4 && read_bytes == sizeof(VgcFastCommandPacket) &&
-            pkt.secure_offset >= 0x200 && pkt.secure_size >= 0x10) {
-            handleFastMountRequest(pkt.target_path, pkt.secure_offset, pkt.secure_size, pkt.title_id, pkt.title_name);
-        } else if (pkt.command == 1 || pkt.command == 4) {
-            handleMountRequest(pkt.target_path);
-        } else if (pkt.command == 2) {
-            handleUnmountRequest();
-        } else if (pkt.command == 3) {
-            vgcLog("[SYSMODULE] Ping recibido. SYSMODULO XCI LOADER OK y respondiendo.");
-        }
-    }
+    dispatchCommandPacket(&pkt, read_bytes);
 }
 
 static bool isQlaunchRunning(u64 *out_pid) {
@@ -1366,7 +1364,10 @@ int main(int argc, char* argv[]) {
     /* 2. Asegurar estado neutro en hardware al arrancar la consola */
     vgcSysmoduleInitNeutralState();
 
-    /* 3. Limpiar cualquier estado residual de la sesion anterior y escribir flag de boot OK */
+    /* 3. Limpiar cualquier estado residual de la sesion anterior (RAM y SD) y escribir flag de boot OK */
+    vgcIpcCtrlDelete("/mounted.bin");
+    vgcIpcCtrlDelete("/cmd.bin");
+    vgcIpcCtrlDelete("/status.bin");
     remove("sdmc:/atmosphere/vgc_mounted.bin");
     remove("sdmc:/atmosphere/vgc_mounted.tmp");
     remove("sdmc:/atmosphere/vgc_cmd.bin");

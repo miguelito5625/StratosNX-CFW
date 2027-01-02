@@ -24,6 +24,7 @@ namespace ams::fs {
         void VgcLoaderDiagLog(const char *fmt, ...);
         Result OpenCodeFileSystemViaFreshFsp(std::unique_ptr<fsa::IFileSystem> *out, const char *path, ContentAttributes attr, u64 program_id);
         Result OpenCodeFileSystemWithPatchViaFreshFsp(std::unique_ptr<fsa::IFileSystem> *out, u64 program_id);
+        void NotifyProgramLaunchedNonVgcViaFreshFsp(u64 program_id);
     }
 
     namespace {
@@ -97,10 +98,21 @@ namespace ams::fs {
                 R_RETURN(impl::OpenCodeFileSystemViaFreshFsp(out, path, attr, program_id.value));
             }
 
-            /* Si el juego es StorageId::GameCard pero lr devolvio @SdCardContent:/... (ej. update mas reciente en SD */
-            /* mientras el Base+Patch reside en un Super-XCI virtual montado), priorizar ExeFS del XCI via fs.mitm */
-            /* para mantener coherencia exacta ExeFS <-> RomFS (cmd 200) sin afectar cartuchos fisicos reales. */
+            /* Si el juego es StorageId::GameCard pero lr devolvio @SdCardContent:/... (update instalado en SD
+             * sobre un juego base montado desde XCI), intentar primero componer Base XCI + Update SD via cmd 10
+             * (TryOpenExternalPatchFileSystemForMountedXci); solo si falla, caer al ExeFS embebido en el XCI (cmd 7). */
             if (storage_id == ncm::StorageId::GameCard) {
+                if (path != nullptr && std::strncmp(path, "@SdCardContent:/", 16) == 0) {
+                    const Result ext_rc = impl::OpenCodeFileSystemViaFreshFsp(out, path, attr, program_id.value);
+                    if (R_SUCCEEDED(ext_rc)) {
+                        if (out_verification_data != nullptr) {
+                            std::memset(out_verification_data, 0, sizeof(*out_verification_data));
+                        }
+                        impl::VgcLoaderDiagLog("[ldr][VGC] OpenCodeFileSystem compuesto Base XCI + Update SD via cmd10 (pid=0x%016llX, lr_path='%s')",
+                                               static_cast<unsigned long long>(program_id.value), path);
+                        R_SUCCEED();
+                    }
+                }
                 const Result pre_vgc_rc = impl::OpenCodeFileSystemWithPatchViaFreshFsp(out, program_id.value);
                 if (R_SUCCEEDED(pre_vgc_rc)) {
                     if (out_verification_data != nullptr) {
@@ -110,6 +122,9 @@ namespace ams::fs {
                                            static_cast<unsigned long long>(program_id.value), path ? path : "(null)");
                     R_SUCCEED();
                 }
+            } else if (ncm::IsApplicationId(program_id)) {
+                /* Programa lanzado desde SD/NAND real: avisar a fs.mitm para no colisionar con un XCI montado del mismo TitleID. */
+                impl::NotifyProgramLaunchedNonVgcViaFreshFsp(program_id.value);
             }
 
             /* Print a path suitable for the remote service. */

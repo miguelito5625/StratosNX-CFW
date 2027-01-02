@@ -6,10 +6,13 @@
 
 namespace ams::mitm::fs::vgc::usb {
 
-    constexpr u32 UsbStateMagic   = 0x55534256u; /* 'VBSU' */
-    constexpr u32 UsbStateVersion = 1u;
-    constexpr size_t MaxUsbVolumes = 8;
-    constexpr size_t MaxUsbFiles   = 64;
+    constexpr u32 UsbStateMagic      = 0x55534256u; /* 'VBSU' */
+    constexpr u32 UsbStateVersion    = 1u;
+    constexpr size_t MaxUsbVolumes   = 8;
+    constexpr size_t MaxUsbFiles     = 64;
+    constexpr u32 UsbExtFilesMagic   = 0x32464256u; /* 'VBF2' */
+    constexpr u32 UsbExtFilesVersion = 1u;
+    constexpr size_t MaxUsbExtFiles  = 256;
 
     enum UsbFsType : u8 {
         UsbFsType_None        = 0,
@@ -46,6 +49,8 @@ namespace ams::mitm::fs::vgc::usb {
     bool HasUsableVolume();
     /* Fast-path atomico (sin locks): true si hay al menos una carpeta raiz no reservada expuesta en USB. */
     bool HasExposedUsbDirs();
+    /* True mientras el subsistema USB esta suspendido por reposo (PSC) o esperando reconexion tras despertar. */
+    bool IsUsbSleepSuspended();
     /* Secuencia atomica de la ultima notificacion USB publicada (permite sondeo en RAM sin leer SD). */
     u32 GetLatestUsbNotifySeq();
 

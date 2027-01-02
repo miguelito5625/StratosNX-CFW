@@ -9,11 +9,12 @@
 #include "../common/vgc_core.h"
 #include "../common/vgc_debug.h"
 #include "../common/vgc_home_marker.h"
+#include "../common/vgc_ipc.h"
 #include "../common/vgc_usb_state.h"
 #include "nanojpeg.h"
 #include "gui_render.h"
 
-#define MAX_GAMES          64
+#define MAX_GAMES          256
 #define MAX_PREVIEW_NCA    8
 #define VISIBLE_LIST_ROWS  7
 
@@ -74,41 +75,12 @@ typedef struct {
     uint32_t *thumb_rgba; /* THUMB_SIZE x THUMB_SIZE (48x48) */
 } GameEntry;
 
+typedef VgcIpcMountedState      VgcMountedState;
+typedef VgcIpcCommandPacket     VgcCommandPacket;
+typedef VgcIpcFastCommandPacket VgcFastCommandPacket;
+typedef VgcIpcStatusPacket      VgcStatusPacket;
+
 #pragma pack(push, 1)
-typedef struct {
-    uint32_t magic;                 /* 'VGCM' (0x5647434D) */
-    uint32_t virtual_handle;        /* 0x56474301 */
-    uint64_t secure_offset;         /* Offset absoluto en bytes */
-    uint64_t secure_size;           /* Tamano en bytes */
-    uint64_t title_id;              /* Title ID / Program ID */
-    char     xci_path[512];         /* Ruta al archivo XCI */
-} VgcMountedState;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 1 = Mount, 2 = Unmount, 3 = Ping, 4 = FastMount */
-    char     target_path[512];      /* Ruta objetivo para comando Mount */
-} VgcCommandPacket;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCC' (0x56474343) */
-    uint32_t command;               /* 4 = FastMount */
-    char     target_path[512];      /* Ruta objetivo */
-    uint64_t secure_offset;
-    uint64_t secure_size;
-    uint64_t title_id;
-    char     title_name[128];
-} VgcFastCommandPacket;
-
-typedef struct {
-    uint32_t magic;                 /* 'VGCS' (0x56474353) */
-    uint32_t status;                /* 1 = Mounted, 2 = Unmounted, 0 = Error */
-    uint64_t secure_offset;
-    uint64_t secure_size;
-    uint64_t title_id;
-    char     xci_path[512];
-} VgcStatusPacket;
-
 /* Cache en SD v2 ('VGCB') para carga instantanea de metadatos NACP + caratula nativa 256x256 */
 #define VGC_COVER_CACHE_MAGIC 0x56474342u /* 'VGCB' */
 typedef struct {
@@ -172,19 +144,11 @@ static bool isSysmoduleBootOk(void) {
 }
 
 static bool readMountedState(VgcMountedState *out_state) {
-    FILE *f = fopen("sdmc:/atmosphere/vgc_mounted.bin", "rb");
-    if (!f) return false;
-    size_t rb = fread(out_state, 1, sizeof(VgcMountedState), f);
-    fclose(f);
-    return (rb == sizeof(VgcMountedState) && out_state->magic == 0x5647434D);
+    return vgcIpcReadMountedState(out_state);
 }
 
 static bool readStatusPacket(VgcStatusPacket *out_status) {
-    FILE *f = fopen("sdmc:/atmosphere/vgc_status.bin", "rb");
-    if (!f) return false;
-    size_t rb = fread(out_status, 1, sizeof(VgcStatusPacket), f);
-    fclose(f);
-    return (rb == sizeof(VgcStatusPacket) && out_status->magic == 0x56474353);
+    return vgcIpcReadStatus(out_status);
 }
 
 static bool readUsbStateFile(VgcUsbStateFile *out_state) {
@@ -418,41 +382,72 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, GameEntry *
         }
     }
 
-    /* 3. Sondear los NCAs ligeros (<= 32 MB) de la particion secure con fsp-srv (fs.mitm nativo) */
+    /* 3. Sondear los NCAs ligeros (<= 32 MB) de la particion secure via @VgcProbe:/ (0 E/S SD, respaldo a copia temporal) */
     const VgcPartitionInfo *sec = &ctx->partitions[ctx->secure_partition_idx];
     const char *probe_sd_path  = "sdmc:/atmosphere/vgc_cache/_probe_ctrl.nca";
     const char *probe_fsp_path = "@Sdcard:/atmosphere/vgc_cache/_probe_ctrl.nca";
 
-    uint8_t *io_buf = (sec->files && sec->num_files > 0) ? (uint8_t *)malloc(0x20000) : NULL;
-    if (io_buf) {
+    uint8_t *io_buf = NULL;
+    bool direct_probe_supported = true;
+    bool direct_probe_confirmed = false;
+    if (sec->files && sec->num_files > 0) {
         for (uint32_t i = 0; i < sec->num_files; i++) {
             const VgcFileEntryInfo *fe = &sec->files[i];
-            if (fe->size < 1024 || fe->size > (32ULL * 1024ULL * 1024ULL)) continue;
-            bool is_cnmt = (strstr(fe->name, ".cnmt.nca") != NULL);
+            size_t nlen = strlen(fe->name);
+            if (nlen < 5 || strcasecmp(fe->name + nlen - 4, ".nca") != 0) continue;
+            if (fe->size < 0xC00 || fe->size > (32ULL * 1024ULL * 1024ULL)) continue;
+            bool is_cnmt = (nlen >= 9 && strcasecmp(fe->name + nlen - 9, ".cnmt.nca") == 0);
 
-            FILE *pf = fopen(probe_sd_path, "wb");
-            if (!pf) continue;
-            uint64_t copied = 0;
-            bool copy_ok = true;
-            while (copied < fe->size) {
-                size_t chunk = (fe->size - copied > 0x20000) ? 0x20000 : (size_t)(fe->size - copied);
-                if (vgcReadAbsoluteBytes(ctx, fe->offset + copied, io_buf, chunk) != VGC_OK ||
-                    fwrite(io_buf, 1, chunk, pf) != chunk) {
-                    copy_ok = false;
-                    break;
-                }
-                copied += chunk;
-            }
-            fflush(pf);
-            fclose(pf);
-            if (!copy_ok) {
-                remove(probe_sd_path);
-                continue;
-            }
-
-            /* 3a. Consultar ProgramId / TitleId real del NCA via fsp-srv cmd 618 */
+            char probe_virt_path[FS_MAX_PATH];
+            memset(probe_virt_path, 0, sizeof(probe_virt_path));
+            const char *active_fsp_path = NULL;
+            bool used_sd_temp = false;
             u64 real_prog_id = 0;
-            Result pid_rc = fsGetProgramId(&real_prog_id, probe_fsp_path, FsContentAttributes_None);
+            Result pid_rc = 1;
+
+            if (direct_probe_supported) {
+                int pn = snprintf(probe_virt_path, sizeof(probe_virt_path), "@VgcProbe:/%llx:%llx:%s",
+                                  (unsigned long long)fe->offset, (unsigned long long)fe->size, g->path);
+                if (pn > 0 && (size_t)pn < sizeof(probe_virt_path)) {
+                    pid_rc = fsGetProgramId(&real_prog_id, probe_virt_path, FsContentAttributes_None);
+                    if (R_SUCCEEDED(pid_rc)) {
+                        direct_probe_confirmed = true;
+                        active_fsp_path = probe_virt_path;
+                    } else if (!direct_probe_confirmed) {
+                        direct_probe_supported = false;
+                    }
+                }
+            }
+
+            if (!active_fsp_path && !direct_probe_supported) {
+                if (!io_buf) io_buf = (uint8_t *)malloc(0x20000);
+                if (!io_buf) break;
+                FILE *pf = fopen(probe_sd_path, "wb");
+                if (!pf) continue;
+                uint64_t copied = 0;
+                bool copy_ok = true;
+                while (copied < fe->size) {
+                    size_t chunk = (fe->size - copied > 0x20000) ? 0x20000 : (size_t)(fe->size - copied);
+                    if (vgcReadAbsoluteBytes(ctx, fe->offset + copied, io_buf, chunk) != VGC_OK ||
+                        fwrite(io_buf, 1, chunk, pf) != chunk) {
+                        copy_ok = false;
+                        break;
+                    }
+                    copied += chunk;
+                }
+                fflush(pf);
+                fclose(pf);
+                if (!copy_ok) {
+                    remove(probe_sd_path);
+                    continue;
+                }
+                used_sd_temp = true;
+                active_fsp_path = probe_fsp_path;
+                pid_rc = fsGetProgramId(&real_prog_id, active_fsp_path, FsContentAttributes_None);
+            }
+
+            if (!active_fsp_path) continue;
+
             uint64_t pid_low = real_prog_id & 0xFFFULL;
             bool is_dlc_nca = (R_SUCCEEDED(pid_rc) && real_prog_id != 0 && pid_low != 0x000ULL && pid_low != 0x800ULL);
             if (R_SUCCEEDED(pid_rc) && real_prog_id != 0 && pid_low == 0x000ULL) {
@@ -460,17 +455,17 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, GameEntry *
             }
 
             if (is_cnmt || is_dlc_nca) {
-                remove(probe_sd_path);
+                if (used_sd_temp) remove(probe_sd_path);
                 continue;
             }
 
             /* 3b. Montar como ContentControl (RomFS del Control NCA) via fsp-srv */
             FsFileSystem ctrl_fs;
             Result mount_rc = fsOpenFileSystemWithId(&ctrl_fs, real_prog_id, FsFileSystemType_ContentControl,
-                                                     probe_fsp_path, FsContentAttributes_None);
+                                                     active_fsp_path, FsContentAttributes_None);
             if (R_FAILED(mount_rc) && real_prog_id != 0) {
                 mount_rc = fsOpenFileSystemWithId(&ctrl_fs, 0, FsFileSystemType_ContentControl,
-                                                  probe_fsp_path, FsContentAttributes_None);
+                                                  active_fsp_path, FsContentAttributes_None);
             }
 
             if (R_SUCCEEDED(mount_rc)) {
@@ -572,7 +567,7 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, GameEntry *
                 fsFsClose(&ctrl_fs);
             }
 
-            remove(probe_sd_path);
+            if (used_sd_temp) remove(probe_sd_path);
             if (g->has_real_nacp && g->has_real_cover) {
                 break;
             }
@@ -602,77 +597,6 @@ static void extractControlNcaMetadataAndCover(const VgcContext *ctx, GameEntry *
             free(out_cache);
         }
     }
-}
-
-static bool writeRawCommandAtomicWithRetry(const void *pkt, size_t pkt_size) {
-    if (!pkt || pkt_size == 0) return false;
-    const char *tmp_path = "sdmc:/atmosphere/vgc_cmd.tmp";
-    const char *dst_path = "sdmc:/atmosphere/vgc_cmd.bin";
-
-    for (int attempt = 0; attempt < 10; attempt++) {
-        FILE *tf = fopen(tmp_path, "wb");
-        if (tf) {
-            size_t wr = fwrite(pkt, 1, pkt_size, tf);
-            fflush(tf);
-            fclose(tf);
-            if (wr == pkt_size) {
-                remove(dst_path);
-                if (rename(tmp_path, dst_path) == 0) {
-                    return true;
-                }
-            }
-            remove(tmp_path);
-        }
-
-        FILE *cf = fopen(dst_path, "wb");
-        if (cf) {
-            size_t wr = fwrite(pkt, 1, pkt_size, cf);
-            fflush(cf);
-            fclose(cf);
-            if (wr == pkt_size) {
-                return true;
-            }
-        }
-        svcSleepThread(15000000ULL);
-    }
-    return false;
-}
-
-static bool writeCommandPacketAtomicWithRetry(const VgcCommandPacket *pkt) {
-    return writeRawCommandAtomicWithRetry(pkt, sizeof(*pkt));
-}
-
-static bool readMountedStateFile(VgcMountedState *out_state) {
-    if (!out_state) return false;
-    FILE *f = fopen("sdmc:/atmosphere/vgc_mounted.bin", "rb");
-    if (!f) return false;
-    size_t rb = fread(out_state, 1, sizeof(*out_state), f);
-    fclose(f);
-    return (rb == sizeof(*out_state) && out_state->magic == 0x5647434D);
-}
-
-static bool writeMountedStateAtomicWithRetry(const VgcMountedState *st) {
-    if (!st) return false;
-    const char *tmp_path = "sdmc:/atmosphere/vgc_mounted.tmp";
-    const char *dst_path = "sdmc:/atmosphere/vgc_mounted.bin";
-
-    for (int attempt = 0; attempt < 10; attempt++) {
-        FILE *tf = fopen(tmp_path, "wb");
-        if (tf) {
-            size_t wr = fwrite(st, 1, sizeof(*st), tf);
-            fflush(tf);
-            fclose(tf);
-            if (wr == sizeof(*st)) {
-                remove(dst_path);
-                if (rename(tmp_path, dst_path) == 0) {
-                    return true;
-                }
-            }
-            remove(tmp_path);
-        }
-        svcSleepThread(25000000ULL);
-    }
-    return false;
 }
 
 static bool sendMountCommand(const GameEntry *game) {
@@ -705,11 +629,11 @@ static bool sendMountCommand(const GameEntry *game) {
 
     /* fs.mitm lee y descifra los NCAs directamente en streaming desde el XCI (sin pre-copia a vgc_cache). */
     VgcMountedState prev_st;
-    bool had_prev = readMountedStateFile(&prev_st);
+    bool had_prev = readMountedState(&prev_st);
 
     VgcMountedState st;
     memset(&st, 0, sizeof(st));
-    st.magic = 0x5647434D;
+    st.magic = VGC_IPC_MOUNTED_MAGIC;
     st.virtual_handle = (had_prev && (prev_st.virtual_handle & 0xFFFF0000u) == 0x56470000u && prev_st.virtual_handle < 0x5647FFFFu)
                         ? (prev_st.virtual_handle + 1u) : 0x56474301u;
     st.secure_offset = sec_offset;
@@ -718,32 +642,31 @@ static bool sendMountCommand(const GameEntry *game) {
     strncpy(st.xci_path, path, sizeof(st.xci_path) - 1);
 
     vgcClose(&ctx);
-    remove("sdmc:/atmosphere/vgc_status.bin");
 
     bool sysmod_ok = isSysmoduleBootOk();
     if (!sysmod_ok) {
         /* Respaldo directo solo si el sysmodulo no esta activo */
         if (had_prev) {
-            remove("sdmc:/atmosphere/vgc_mounted.bin");
+            vgcIpcClearMountedState();
             svcSleepThread(1200000000ULL);
         }
-        writeMountedStateAtomicWithRetry(&st);
+        vgcIpcPublishMountedState(&st);
     }
 
     VgcFastCommandPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
-    pkt.magic = 0x56474343;
-    pkt.command = 4; /* FastMount con offsets ya validados */
+    pkt.magic = VGC_IPC_COMMAND_MAGIC;
+    pkt.command = VGC_IPC_CMD_FAST_MOUNT; /* FastMount con offsets ya validados */
     strncpy(pkt.target_path, path, sizeof(pkt.target_path) - 1);
     pkt.secure_offset = sec_offset;
     pkt.secure_size   = sec_size;
     pkt.title_id      = st.title_id;
     strncpy(pkt.title_name, game->title_name, sizeof(pkt.title_name) - 1);
 
-    if (writeRawCommandAtomicWithRetry(&pkt, sizeof(pkt))) {
-        vgcLog("[XCI-APP] Comando FastMount vgc_cmd.bin enviado al sysmodulo.");
+    if (vgcIpcSendCommand(&pkt, sizeof(pkt))) {
+        vgcLog("[XCI-APP] Comando FastMount enviado al sysmodulo (RAM/SD).");
     } else {
-        vgcLog("[XCI-APP][ERROR] No se pudo escribir vgc_cmd.bin tras 10 intentos");
+        vgcLog("[XCI-APP][ERROR] No se pudo enviar comando FastMount al sysmodulo.");
     }
 
     bool confirmed    = false;
@@ -768,28 +691,38 @@ static bool sendMountCommand(const GameEntry *game) {
         return false;
     }
 
+    uint32_t active_handle = st.virtual_handle;
     if (confirmed) {
-        setStatusBanner("CARTUCHO XCI INSERTADO OK! Regresando al Menu Home...", false);
-        vgcLog("[XCI-APP][OK] Sysmodulo confirmo insercion de cartucho virtual y GPIO 15 LOW.");
-    } else {
-        /* Nunca truncar vgc_mounted.bin si el sysmodulo ya lo escribio para este XCI */
         VgcMountedState cur_st;
-        if (readMountedStateFile(&cur_st) && strcasecmp(cur_st.xci_path, path) == 0) {
-            vgcLog("[XCI-APP][AVISO] Timeout esperando vgc_status.bin, pero vgc_mounted.bin ya coincide (h=0x%08X, sin sobrescribir).",
+        if (readMountedState(&cur_st) && strcasecmp(cur_st.xci_path, path) == 0) {
+            active_handle = cur_st.virtual_handle;
+        }
+        vgcLog("[XCI-APP][OK] Sysmodulo confirmo insercion de cartucho virtual (h=0x%08X).", (unsigned)active_handle);
+    } else {
+        VgcMountedState cur_st;
+        if (readMountedState(&cur_st) && strcasecmp(cur_st.xci_path, path) == 0) {
+            active_handle = cur_st.virtual_handle;
+            vgcLog("[XCI-APP][AVISO] Timeout esperando estado, pero montaje ya coincide (h=0x%08X, sin sobrescribir).",
                    (unsigned)cur_st.virtual_handle);
         } else {
-            if (readMountedStateFile(&cur_st)) {
+            if (readMountedState(&cur_st)) {
                 st.virtual_handle = ((cur_st.virtual_handle & 0xFFFF0000u) == 0x56470000u && cur_st.virtual_handle < 0x5647FFFFu)
                                     ? (cur_st.virtual_handle + 1u) : 0x56474302u;
-                remove("sdmc:/atmosphere/vgc_mounted.bin");
+                vgcIpcClearMountedState();
                 svcSleepThread(1200000000ULL);
             }
-            writeMountedStateAtomicWithRetry(&st);
-            vgcLog("[XCI-APP][AVISO] Timeout esperando vgc_status.bin -> vgc_mounted.bin escrito atomicamente (h=0x%08X).",
+            vgcIpcPublishMountedState(&st);
+            active_handle = st.virtual_handle;
+            vgcLog("[XCI-APP][AVISO] Timeout esperando estado -> montaje publicado directamente (h=0x%08X).",
                    (unsigned)st.virtual_handle);
         }
-        setStatusBanner("Cartucho XCI registrado en fs.mitm. Regresando al Menu Home...", false);
     }
+
+    setStatusBanner("Sincronizando cartucho con Horizon OS...", false);
+    renderGUI();
+    vgcIpcWaitForHorizonMountComplete("[XCI-APP]", path, active_handle, st.title_id, 20000u, false);
+
+    setStatusBanner("CARTUCHO XCI INSERTADO OK! Regresando al Menu Home...", false);
     return true;
 }
 
@@ -797,14 +730,12 @@ static void sendUnmountCommand(void) {
     vgcInitLogging(VGC_UNIFIED_LOG_PATH);
     vgcLog("[XCI-APP] Usuario presiono Boton Y para expulsar cartucho virtual.");
 
-    remove("sdmc:/atmosphere/vgc_status.bin");
-
     VgcCommandPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
-    pkt.magic = 0x56474343;
-    pkt.command = 2;
+    pkt.magic = VGC_IPC_COMMAND_MAGIC;
+    pkt.command = VGC_IPC_CMD_UNMOUNT;
 
-    if (isSysmoduleBootOk() && writeCommandPacketAtomicWithRetry(&pkt)) {
+    if (isSysmoduleBootOk() && vgcIpcSendCommand(&pkt, sizeof(pkt))) {
         bool ack = false;
         for (int i = 0; i < 60; i++) {
             svcSleepThread(50000000ULL);
@@ -815,11 +746,11 @@ static void sendUnmountCommand(void) {
             }
         }
         if (!ack) {
-            remove("sdmc:/atmosphere/vgc_mounted.bin");
+            vgcIpcClearMountedState();
         }
     } else {
-        remove("sdmc:/atmosphere/vgc_mounted.bin");
-        writeCommandPacketAtomicWithRetry(&pkt);
+        vgcIpcClearMountedState();
+        vgcIpcSendCommand(&pkt, sizeof(pkt));
     }
 
     setStatusBanner("Cartucho virtual expulsado (Ranura Vacia, GPIO 15 INPUT).", false);
@@ -951,7 +882,7 @@ static void addGameEntryFromPath(const char *full_path, const char *display_file
     g_game_count++;
 }
 
-static void scanGamesDirectory(const char *dir_path, bool force_refresh_cache) {
+static void scanGamesDirectoryDepth(const char *dir_path, int max_depth, bool force_refresh_cache) {
     DIR *d = opendir(dir_path);
     if (!d) return;
 
@@ -959,21 +890,40 @@ static void scanGamesDirectory(const char *dir_path, bool force_refresh_cache) {
     while ((ent = readdir(d)) != NULL && g_game_count < MAX_GAMES) {
         if (ent->d_name[0] == '.') continue;
 
+        char full_path[512];
+        if (strcmp(dir_path, "sdmc:/") == 0) {
+            snprintf(full_path, sizeof(full_path), "sdmc:/%s", ent->d_name);
+        } else {
+            snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
+        }
+
         size_t len = strlen(ent->d_name);
         bool is_xci = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xci") == 0);
         bool is_xc0 = (len > 4 && strcasecmp(ent->d_name + len - 4, ".xc0") == 0);
 
         if (is_xci || is_xc0) {
-            char full_path[512];
-            if (strcmp(dir_path, "sdmc:/") == 0) {
-                snprintf(full_path, sizeof(full_path), "sdmc:/%s", ent->d_name);
-            } else {
-                snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
+            struct stat st;
+            if (stat(full_path, &st) != 0) continue;
+            bool is_split_dir = (is_xci && S_ISDIR(st.st_mode) && vgcIsSplitDirectory(full_path));
+            if (S_ISREG(st.st_mode) || is_split_dir) {
+                addGameEntryFromPath(full_path, ent->d_name, (is_xc0 || is_split_dir), false,
+                                     VGC_USB_FS_NONE, NULL, 0, force_refresh_cache);
+            } else if (S_ISDIR(st.st_mode) && max_depth > 0) {
+                scanGamesDirectoryDepth(full_path, max_depth - 1, force_refresh_cache);
             }
-            addGameEntryFromPath(full_path, ent->d_name, is_xc0, false, VGC_USB_FS_NONE, NULL, 0, force_refresh_cache);
+        } else if (max_depth > 0) {
+            struct stat st;
+            if (stat(full_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                scanGamesDirectoryDepth(full_path, max_depth - 1, force_refresh_cache);
+            }
         }
     }
     closedir(d);
+}
+
+static void scanGamesDirectory(const char *dir_path, bool force_refresh_cache) {
+    int depth = (strcmp(dir_path, "sdmc:/") == 0) ? 0 : 2;
+    scanGamesDirectoryDepth(dir_path, depth, force_refresh_cache);
 }
 
 static void scanUsbGamesFromState(bool force_refresh_cache) {
@@ -995,22 +945,52 @@ static void scanUsbGamesFromState(bool force_refresh_cache) {
         return;
     }
 
-    uint32_t fcnt = g_usb_state.file_count;
-    if (fcnt > VGC_USB_MAX_FILES) fcnt = VGC_USB_MAX_FILES;
-    for (uint32_t i = 0; i < fcnt && g_game_count < MAX_GAMES; i++) {
-        const VgcUsbFileEntry *fe = &g_usb_state.files[i];
-        if (fe->fs_type != VGC_USB_FS_EXFAT && fe->fs_type != VGC_USB_FS_NTFS) {
-            continue;
+    bool loaded_ext = false;
+    FILE *ef = fopen(VGC_USB_EXT_FILES_PATH, "rb");
+    if (ef) {
+        VgcUsbExtFilesHeader ehdr;
+        memset(&ehdr, 0, sizeof(ehdr));
+        if (fread(&ehdr, 1, sizeof(ehdr), ef) == sizeof(ehdr) &&
+            ehdr.magic == VGC_USB_EXT_FILES_MAGIC &&
+            ehdr.version == VGC_USB_EXT_FILES_VERSION &&
+            ehdr.generation == g_usb_state.generation) {
+            uint32_t ecnt = ehdr.file_count;
+            if (ecnt > VGC_USB_EXT_MAX_FILES) ecnt = VGC_USB_EXT_MAX_FILES;
+            loaded_ext = true;
+            for (uint32_t i = 0; i < ecnt && g_game_count < MAX_GAMES; i++) {
+                VgcUsbFileEntry fe;
+                if (fread(&fe, 1, sizeof(fe), ef) != sizeof(fe)) break;
+                if (fe.fs_type != VGC_USB_FS_EXFAT && fe.fs_type != VGC_USB_FS_NTFS) continue;
+                size_t flen = strlen(fe.filename);
+                if (flen <= 4 || strcasecmp(fe.filename + flen - 4, ".xci") != 0) continue;
+                const char *vol_lbl = NULL;
+                if (fe.vol_index < VGC_USB_MAX_VOLUMES && g_usb_state.volumes[fe.vol_index].label[0]) {
+                    vol_lbl = g_usb_state.volumes[fe.vol_index].label;
+                }
+                addGameEntryFromPath(fe.path, fe.filename, false, true, fe.fs_type, vol_lbl, fe.size_bytes, force_refresh_cache);
+            }
         }
-        size_t flen = strlen(fe->filename);
-        if (flen <= 4 || strcasecmp(fe->filename + flen - 4, ".xci") != 0) {
-            continue;
+        fclose(ef);
+    }
+
+    if (!loaded_ext) {
+        uint32_t fcnt = g_usb_state.file_count;
+        if (fcnt > VGC_USB_MAX_FILES) fcnt = VGC_USB_MAX_FILES;
+        for (uint32_t i = 0; i < fcnt && g_game_count < MAX_GAMES; i++) {
+            const VgcUsbFileEntry *fe = &g_usb_state.files[i];
+            if (fe->fs_type != VGC_USB_FS_EXFAT && fe->fs_type != VGC_USB_FS_NTFS) {
+                continue;
+            }
+            size_t flen = strlen(fe->filename);
+            if (flen <= 4 || strcasecmp(fe->filename + flen - 4, ".xci") != 0) {
+                continue;
+            }
+            const char *vol_lbl = NULL;
+            if (fe->vol_index < VGC_USB_MAX_VOLUMES && g_usb_state.volumes[fe->vol_index].label[0]) {
+                vol_lbl = g_usb_state.volumes[fe->vol_index].label;
+            }
+            addGameEntryFromPath(fe->path, fe->filename, false, true, fe->fs_type, vol_lbl, fe->size_bytes, force_refresh_cache);
         }
-        const char *vol_lbl = NULL;
-        if (fe->vol_index < VGC_USB_MAX_VOLUMES && g_usb_state.volumes[fe->vol_index].label[0]) {
-            vol_lbl = g_usb_state.volumes[fe->vol_index].label;
-        }
-        addGameEntryFromPath(fe->path, fe->filename, false, true, fe->fs_type, vol_lbl, fe->size_bytes, force_refresh_cache);
     }
 }
 

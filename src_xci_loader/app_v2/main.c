@@ -479,7 +479,7 @@ int main(int argc, char *argv[]) {
     padInitializeDefault(&pad);
     hidInitializeTouchScreen();
 
-    VgcV2Catalog catalog;
+    static VgcV2Catalog catalog;
     vgcV2CatalogInit(&catalog);
 
     VgcV2UiState ui;

@@ -484,9 +484,25 @@ namespace ams::fs {
                 if (opened) {
                     s64 sz = 0;
                     if (R_SUCCEEDED(::fsFileGetSize(std::addressof(f), std::addressof(sz)))) {
-                        ::fsFileWrite(std::addressof(f), sz, line, static_cast<u64>(total), FsWriteOption_Flush);
+                        constexpr s64 MaxLogBytes = 2LL * 1024LL * 1024LL;
+                        if (sz >= MaxLogBytes) {
+                            ::fsFileClose(std::addressof(f));
+                            ::fsFsDeleteFile(std::addressof(sd), "/atmosphere/logs/vgc_debug.log.1");
+                            ::fsFsRenameFile(std::addressof(sd), "/atmosphere/logs/vgc_debug.log", "/atmosphere/logs/vgc_debug.log.1");
+                            ::fsFsCreateFile(std::addressof(sd), "/atmosphere/logs/vgc_debug.log", 0, 0);
+                            if (R_SUCCEEDED(::fsFsOpenFile(std::addressof(sd), "/atmosphere/logs/vgc_debug.log", FsOpenMode_Write | FsOpenMode_Append, std::addressof(f)))) {
+                                sz = 0;
+                            } else {
+                                opened = false;
+                            }
+                        }
+                        if (opened) {
+                            ::fsFileWrite(std::addressof(f), sz, line, static_cast<u64>(total), FsWriteOption_Flush);
+                        }
                     }
-                    ::fsFileClose(std::addressof(f));
+                    if (opened) {
+                        ::fsFileClose(std::addressof(f));
+                    }
                 }
                 ::fsFsClose(std::addressof(sd));
             }
@@ -905,6 +921,55 @@ namespace ams::fs {
             #else
             AMS_UNUSED(out, program_id);
             R_THROW(fs::ResultUnsupportedOperation());
+            #endif
+        }
+
+        void NotifyProgramLaunchedNonVgcViaFreshFsp(u64 program_id) {
+            #if defined(ATMOSPHERE_OS_HORIZON)
+            /* Cero sobrecarga cuando no hay cartucho virtual montado. */
+            bool vgc_active = false;
+            {
+                ::FsFileSystem sd{};
+                if (R_SUCCEEDED(::fsOpenSdCardFileSystem(std::addressof(sd)))) {
+                    ::FsFile mf{};
+                    if (R_SUCCEEDED(::fsFsOpenFile(std::addressof(sd), "/atmosphere/vgc_mounted.bin", FsOpenMode_Read, std::addressof(mf)))) {
+                        u32 magic = 0;
+                        u64 rb = 0;
+                        if (R_SUCCEEDED(::fsFileRead(std::addressof(mf), 0, std::addressof(magic), sizeof(magic), FsReadOption_None, std::addressof(rb))) &&
+                            rb == sizeof(magic) && magic == 0x5647434Du) {
+                            vgc_active = true;
+                        }
+                        ::fsFileClose(std::addressof(mf));
+                    }
+                    ::fsFsClose(std::addressof(sd));
+                }
+            }
+            if (!vgc_active) return;
+
+            std::shared_ptr<::Service> scoped_sess;
+            if (R_FAILED(CreateScopedFreshFspService(std::addressof(scoped_sess), "ldr"))) return;
+
+            char path_buf[FS_MAX_PATH] = {};
+            std::strncpy(path_buf, "@VgcCtrl:non_vgc", FS_MAX_PATH - 1);
+            const struct {
+                u8  attributes;
+                u8  pad[3];
+                u32 fs_type;
+                u64 program_id;
+            } in = { 0u, {0, 0, 0}, 0u, program_id };
+            ::FsFileSystem dummy_fs{};
+            const Result rc = serviceDispatchIn(scoped_sess.get(), 10, in,
+                .buffer_attrs    = { SfBufferAttr_In | SfBufferAttr_HipcPointer | SfBufferAttr_FixedSize },
+                .buffers         = { { path_buf, FS_MAX_PATH } },
+                .out_num_objects = 1,
+                .out_objects     = std::addressof(dummy_fs.s),
+            );
+            if (R_SUCCEEDED(rc)) {
+                ::fsFsClose(std::addressof(dummy_fs));
+            }
+            NcmDiagLog("[ldr][VGC] NotifyProgramLaunchedNonVgc(pid=0x%016llX)", static_cast<unsigned long long>(program_id));
+            #else
+            AMS_UNUSED(program_id);
             #endif
         }
 
