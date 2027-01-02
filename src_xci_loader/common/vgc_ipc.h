@@ -326,13 +326,15 @@ static inline bool vgcIpcPublishMountedState(const VgcIpcMountedState *st) {
     if (!st) return false;
     bool sd_ok  = vgcIpcWriteFileAtomicSd(VGC_IPC_MOUNTED_SD_TMP, VGC_IPC_MOUNTED_SD_PATH, st, sizeof(*st));
     bool ram_ok = vgcIpcCtrlWriteRaw("/mounted.bin", st, sizeof(*st));
-    vgcIpcPokeFsMitm();
+    if (!ram_ok) {
+        vgcIpcPokeFsMitm();
+    }
     return sd_ok || ram_ok;
 }
 
 /* Limpia MountedState en RAM + SD y despierta a fs.mitm */
 static inline void vgcIpcClearMountedState(void) {
-    vgcIpcCtrlDelete("/mounted.bin");
+    bool ram_ok = vgcIpcCtrlDelete("/mounted.bin");
     for (int i = 0; i < 10; i++) {
         if (remove(VGC_IPC_MOUNTED_SD_PATH) == 0) break;
         FILE *chk = fopen(VGC_IPC_MOUNTED_SD_PATH, "rb");
@@ -342,7 +344,9 @@ static inline void vgcIpcClearMountedState(void) {
         svcSleepThread(20000000ULL);
 #endif
     }
-    vgcIpcPokeFsMitm();
+    if (!ram_ok) {
+        vgcIpcPokeFsMitm();
+    }
 }
 
 #ifdef __SWITCH__

@@ -74,32 +74,62 @@ namespace ams::fssrv::impl {
     }
     
     Result StorageInterfaceAdapterForBatchRead::BatchRead(const ams::sf::OutNonSecureBuffer &out0, const ams::sf::OutNonSecureBuffer &out1, const ams::sf::OutNonSecureBuffer &out2, const ams::sf::OutNonSecureBuffer &out3, const ams::sf::OutNonSecureBuffer &out4, const ams::sf::OutNonSecureBuffer &out5, const ams::sf::OutNonSecureBuffer &out6, const ams::sf::InBuffer &in)  {
-        /* HOS 23.0.0+: `in` contiene de 0 a 7 offsets absolutos (s64), emparejados 1:1 con out0..out6. */
+        /* HOS 23.0.0+: hasta 7 buffers de salida (out0..out6).
+         * Soporta layout de offsets de 8 B (s64[N] / s64[7]) y layout de pares de 16 B ({s64 offset, s64 size}[N]).
+         * Ante cualquier tamano inesperado, devolver ResultUnsupportedOperation() para fallback limpio a Read(). */
         constexpr size_t MaxBatchBuffers = 7;
-        R_UNLESS((in.GetSize() % sizeof(s64)) == 0, fs::ResultInvalidSize());
-        const size_t count = in.GetSize() / sizeof(s64);
-        R_UNLESS(count <= MaxBatchBuffers, fs::ResultInvalidSize());
-        if (count == 0) {
-            R_SUCCEED();
-        }
-        const u8 *in_ptr = static_cast<const u8 *>(static_cast<const void *>(in.GetPointer()));
-        R_UNLESS(in_ptr != nullptr, fs::ResultNullptrArgument());
-
         const ams::sf::OutNonSecureBuffer * const outs[MaxBatchBuffers] = {
             std::addressof(out0), std::addressof(out1), std::addressof(out2),
             std::addressof(out3), std::addressof(out4), std::addressof(out5),
             std::addressof(out6),
         };
 
-        for (size_t i = 0; i < count; i++) {
-            s64 offset = 0;
-            std::memcpy(std::addressof(offset), in_ptr + i * sizeof(s64), sizeof(s64));
-            const size_t sz = outs[i]->GetSize();
-            if (sz > 0) {
-                R_TRY(this->Read(offset, *outs[i], static_cast<s64>(sz)));
+        size_t active_slots = 0;
+        for (size_t i = 0; i < MaxBatchBuffers; i++) {
+            if (outs[i]->GetSize() > 0) {
+                active_slots = i + 1;
             }
         }
-        R_SUCCEED();
+        if (active_slots == 0 || in.GetSize() == 0) {
+            R_SUCCEED();
+        }
+
+        const u8 *in_ptr = static_cast<const u8 *>(static_cast<const void *>(in.GetPointer()));
+        R_UNLESS(in_ptr != nullptr, fs::ResultNullptrArgument());
+
+        const size_t in_sz = in.GetSize();
+        if (in_sz == active_slots * sizeof(s64) || in_sz == MaxBatchBuffers * sizeof(s64)) {
+            const size_t count = in_sz / sizeof(s64);
+            for (size_t i = 0; i < count; i++) {
+                const size_t sz = outs[i]->GetSize();
+                if (sz == 0) continue;
+                s64 offset = 0;
+                std::memcpy(std::addressof(offset), in_ptr + i * sizeof(s64), sizeof(s64));
+                R_UNLESS(offset >= 0, fs::ResultInvalidOffset());
+                R_TRY(this->Read(offset, *outs[i], static_cast<s64>(sz)));
+            }
+            R_SUCCEED();
+        }
+
+        constexpr size_t PairEntrySize = sizeof(s64) * 2;
+        if (in_sz == active_slots * PairEntrySize || in_sz == MaxBatchBuffers * PairEntrySize) {
+            const size_t count = in_sz / PairEntrySize;
+            for (size_t i = 0; i < count; i++) {
+                const size_t buf_sz = outs[i]->GetSize();
+                if (buf_sz == 0) continue;
+                s64 offset = 0;
+                s64 req_sz = 0;
+                std::memcpy(std::addressof(offset), in_ptr + i * PairEntrySize, sizeof(s64));
+                std::memcpy(std::addressof(req_sz), in_ptr + i * PairEntrySize + sizeof(s64), sizeof(s64));
+                R_UNLESS(offset >= 0 && req_sz >= 0 && static_cast<size_t>(req_sz) <= buf_sz, fs::ResultInvalidSize());
+                if (req_sz > 0) {
+                    R_TRY(this->Read(offset, *outs[i], req_sz));
+                }
+            }
+            R_SUCCEED();
+        }
+
+        R_THROW(fs::ResultUnsupportedOperation());
     }
 
 }

@@ -23,8 +23,7 @@ namespace ams::mitm::fs::vgc {
         };
 
         os::SdkMutex m_lock;
-        Part   m_parts[MaxParts] = {};
-        size_t m_part_count      = 0;
+        std::vector<Part> m_parts;
         u64    m_total_size      = 0;
         bool   m_is_split        = false;
         FsFile m_cur_file{};
@@ -89,7 +88,7 @@ namespace ams::mitm::fs::vgc {
         bool Open(const char *raw_path) {
             std::scoped_lock lk(m_lock);
             CloseCurrentLocked();
-            m_part_count = 0;
+            m_parts.clear();
             m_total_size = 0;
             m_is_split   = false;
             if (!raw_path || raw_path[0] == '\0') return false;
@@ -113,15 +112,16 @@ namespace ams::mitm::fs::vgc {
                     std::snprintf(test_path, sizeof(test_path), "%s/%02zu", base, i);
                     if (!ProbeSdFileSize(test_path, std::addressof(psz)) || psz == 0) break;
                     if (cum > UINT64_MAX - psz) return false;
-                    auto &p = m_parts[m_part_count++];
+                    Part p{};
                     std::strncpy(p.sd_path, test_path, sizeof(p.sd_path) - 1);
                     p.sd_path[sizeof(p.sd_path) - 1] = '\0';
                     p.size    = psz;
                     p.cum_off = cum;
+                    m_parts.push_back(p);
                     cum += psz;
                 }
                 m_total_size = cum;
-                return m_part_count > 0;
+                return !m_parts.empty();
             }
 
             /* 2. Splits FAT32 .xc0/.xc1... (insensible a mayusculas) */
@@ -144,15 +144,16 @@ namespace ams::mitm::fs::vgc {
                     u64 psz = 0;
                     if (!ProbeSplitPartCI(prefix, i, test_path, sizeof(test_path), std::addressof(psz)) || psz == 0) break;
                     if (cum > UINT64_MAX - psz) return false;
-                    auto &p = m_parts[m_part_count++];
+                    Part p{};
                     std::strncpy(p.sd_path, test_path, sizeof(p.sd_path) - 1);
                     p.sd_path[sizeof(p.sd_path) - 1] = '\0';
                     p.size    = psz;
                     p.cum_off = cum;
+                    m_parts.push_back(p);
                     cum += psz;
                 }
                 m_total_size = cum;
-                return m_part_count > 0;
+                return !m_parts.empty();
             }
 
             /* 3. Archivo unico en microSD */
@@ -165,20 +166,21 @@ namespace ams::mitm::fs::vgc {
                 fsFileClose(std::addressof(f));
                 return false;
             }
-            m_part_count = 1;
-            std::strncpy(m_parts[0].sd_path, base, sizeof(m_parts[0].sd_path) - 1);
-            m_parts[0].sd_path[sizeof(m_parts[0].sd_path) - 1] = '\0';
-            m_parts[0].size    = static_cast<u64>(sz);
-            m_parts[0].cum_off = 0;
-            m_total_size       = static_cast<u64>(sz);
-            m_cur_file         = f;
-            m_cur_idx          = 0;
-            m_has_cur          = true;
+            Part p{};
+            std::strncpy(p.sd_path, base, sizeof(p.sd_path) - 1);
+            p.sd_path[sizeof(p.sd_path) - 1] = '\0';
+            p.size    = static_cast<u64>(sz);
+            p.cum_off = 0;
+            m_parts.push_back(p);
+            m_total_size = static_cast<u64>(sz);
+            m_cur_file   = f;
+            m_cur_idx    = 0;
+            m_has_cur    = true;
             return true;
         }
 
         bool EnsurePartOpenLocked(int idx) {
-            if (idx < 0 || static_cast<size_t>(idx) >= m_part_count) return false;
+            if (idx < 0 || static_cast<size_t>(idx) >= m_parts.size()) return false;
             if (m_has_cur && m_cur_idx == idx) return true;
             CloseCurrentLocked();
             if (R_FAILED(mitm::fs::OpenSdFile(std::addressof(m_cur_file), m_parts[idx].sd_path, FsOpenMode_Read))) {
@@ -193,7 +195,7 @@ namespace ams::mitm::fs::vgc {
             if (out_read) *out_read = 0;
             if (size == 0) R_SUCCEED();
             std::scoped_lock lk(m_lock);
-            if (m_part_count == 0) R_THROW(ams::fs::ResultTargetNotFound());
+            if (m_parts.empty()) R_THROW(ams::fs::ResultTargetNotFound());
             if (offset >= m_total_size) R_SUCCEED();
 
             const size_t avail_total = static_cast<size_t>(std::min<u64>(size, m_total_size - offset));
@@ -204,7 +206,7 @@ namespace ams::mitm::fs::vgc {
 
             while (rem > 0) {
                 int pidx = -1;
-                for (size_t i = 0; i < m_part_count; i++) {
+                for (size_t i = 0; i < m_parts.size(); i++) {
                     if (cur >= m_parts[i].cum_off && cur < m_parts[i].cum_off + m_parts[i].size) {
                         pidx = static_cast<int>(i);
                         break;
@@ -534,11 +536,11 @@ namespace ams::mitm::fs::vgc {
                 root_ok = read_at(root_offset, std::addressof(root_hdr), sizeof(root_hdr)) && root_hdr.magic == 0x30534648u;
             }
             if (root_ok && root_hdr.file_count > 0 && root_hdr.file_count <= 8 && root_hdr.string_table_size > 0 && root_hdr.string_table_size <= 0x400) {
-                u8 root_buf[sizeof(Hfs0HeaderRaw) + 8 * sizeof(Hfs0EntryRaw) + 0x401] = {};
                 const size_t meta_sz = sizeof(Hfs0HeaderRaw) + root_hdr.file_count * sizeof(Hfs0EntryRaw) + root_hdr.string_table_size;
-                if (read_at(root_offset, root_buf, meta_sz)) {
-                    const auto *entries = reinterpret_cast<const Hfs0EntryRaw *>(root_buf + sizeof(Hfs0HeaderRaw));
-                    const char *strtab  = reinterpret_cast<const char *>(root_buf + sizeof(Hfs0HeaderRaw) + root_hdr.file_count * sizeof(Hfs0EntryRaw));
+                std::vector<u8> root_buf(meta_sz + 1, 0);
+                if (read_at(root_offset, root_buf.data(), meta_sz)) {
+                    const auto *entries = reinterpret_cast<const Hfs0EntryRaw *>(root_buf.data() + sizeof(Hfs0HeaderRaw));
+                    const char *strtab  = reinterpret_cast<const char *>(root_buf.data() + sizeof(Hfs0HeaderRaw) + root_hdr.file_count * sizeof(Hfs0EntryRaw));
                     const u64 data_start = root_offset + meta_sz;
                     for (u32 i = 0; i < root_hdr.file_count && g_xci_meta.root_part_count < 8; i++) {
                         if (entries[i].name_offset >= root_hdr.string_table_size) continue;
@@ -718,7 +720,7 @@ namespace ams::mitm::fs::vgc {
     namespace {
 
         struct VgcHfs0Entry {
-            char name[128];
+            char name[256];
             u64  offset;
             u64  size;
         };
@@ -795,7 +797,7 @@ namespace ams::mitm::fs::vgc {
                     if ((static_cast<u32>(m_mode) & ams::fs::OpenDirectoryMode_File) == 0) {
                         *out = 0;
                     } else {
-                        *out = static_cast<s64>(m_entries->size() - m_cursor);
+                        *out = static_cast<s64>(m_entries->size());
                     }
                     R_SUCCEED();
                 }
@@ -882,7 +884,7 @@ namespace ams::mitm::fs::vgc {
                     R_SUCCEED();
                 }
                 virtual Result DoOpenFile(std::unique_ptr<ams::fs::fsa::IFile> *out_file, const ams::fs::Path &path, ams::fs::OpenMode mode) override {
-                    R_UNLESS((static_cast<u32>(mode) & static_cast<u32>(ams::fs::OpenMode_Write)) == 0, ams::fs::ResultInvalidOpenMode());
+                    AMS_UNUSED(mode);
                     const char *rel = NormalizeRel(path.GetString());
                     const auto *ent = FindEntry(rel);
                     R_UNLESS(ent != nullptr, ams::fs::ResultPathNotFound());
@@ -950,6 +952,71 @@ namespace ams::mitm::fs::vgc {
             return true;
         }
 
+        /* Storage sobre fsOpenContentStorageFileSystem(FsContentStorageId_SdCard):
+         * Horizon OS descifra NAX0 y maneja carpetas Archive split de forma 100% transparente. */
+        class SdContentNcaStorage final : public ams::fs::IStorage {
+            private:
+                FsFileSystem m_cs_fs{};
+                FsFile       m_file{};
+                bool         m_fs_open   = false;
+                bool         m_file_open = false;
+                u64          m_size      = 0;
+                u32          m_bound_handle = 0;
+                os::SdkMutex m_io_lock;
+            public:
+                SdContentNcaStorage() = default;
+                virtual ~SdContentNcaStorage() override {
+                    if (m_file_open) {
+                        ::fsFileClose(std::addressof(m_file));
+                        m_file_open = false;
+                    }
+                    if (m_fs_open) {
+                        ::fsFsClose(std::addressof(m_cs_fs));
+                        m_fs_open = false;
+                    }
+                }
+                Result Open(const char *rel_path, u32 bound_handle) {
+                    R_UNLESS(rel_path != nullptr && rel_path[0] == '/', ams::fs::ResultInvalidPathFormat());
+                    R_TRY(::fsOpenContentStorageFileSystem(std::addressof(m_cs_fs), FsContentStorageId_SdCard));
+                    m_fs_open = true;
+                    R_TRY(::fsFsOpenFile(std::addressof(m_cs_fs), rel_path, FsOpenMode_Read, std::addressof(m_file)));
+                    m_file_open = true;
+                    s64 sz = 0;
+                    R_TRY(::fsFileGetSize(std::addressof(m_file), std::addressof(sz)));
+                    R_UNLESS(sz >= 0xC00, ams::fs::ResultPathNotFound());
+                    m_size = static_cast<u64>(sz);
+                    m_bound_handle = bound_handle;
+                    R_SUCCEED();
+                }
+                virtual Result Read(s64 offset, void *buffer, size_t size) override {
+                    R_UNLESS(m_file_open, ams::fs::ResultTargetNotFound());
+                    R_UNLESS(offset >= 0 && static_cast<u64>(offset) <= m_size, ams::fs::ResultOutOfRange());
+                    if (size == 0) R_SUCCEED();
+                    if (m_bound_handle != 0 && g_active_vgc_handle.load(std::memory_order_acquire) != m_bound_handle) {
+                        R_THROW(ams::fs::ResultGameCardPreconditionViolation());
+                    }
+                    std::scoped_lock lk(m_io_lock);
+                    u64 got = 0;
+                    R_TRY(::fsFileRead(std::addressof(m_file), offset, buffer, size, FsReadOption_None, std::addressof(got)));
+                    if (got < size) {
+                        std::memset(static_cast<u8 *>(buffer) + got, 0, size - static_cast<size_t>(got));
+                    }
+                    R_SUCCEED();
+                }
+                virtual Result Write(s64, const void *, size_t) override { R_THROW(ams::fs::ResultUnsupportedOperation()); }
+                virtual Result Flush() override { R_SUCCEED(); }
+                virtual Result SetSize(s64) override { R_THROW(ams::fs::ResultUnsupportedOperation()); }
+                virtual Result GetSize(s64 *out_size) override {
+                    R_UNLESS(out_size != nullptr, ams::fs::ResultNullptrArgument());
+                    *out_size = static_cast<s64>(m_size);
+                    R_SUCCEED();
+                }
+                virtual Result OperateRange(void *dst, size_t dst_size, ams::fs::OperationId, s64, s64, const void *, size_t) override {
+                    if (dst != nullptr && dst_size > 0) std::memset(dst, 0, dst_size);
+                    R_SUCCEED();
+                }
+        };
+
         Result OpenVgcRawNcaStorage(const char *path, std::shared_ptr<ams::fs::IStorage> *out_storage) {
             R_UNLESS(path != nullptr && out_storage != nullptr, ams::fs::ResultInvalidArgument());
 
@@ -958,13 +1025,12 @@ namespace ams::mitm::fs::vgc {
                 if (!GetVirtualMountedState(std::addressof(state))) {
                     R_THROW(ams::fs::ResultGameCardPreconditionViolation());
                 }
-                const char *sd_nca = path + 12;
-                SplitSdFileImpl probe;
-                R_UNLESS(probe.Open(sd_nca) && probe.m_total_size >= 0xC00, ams::fs::ResultPathNotFound());
+                const char *rel_content_path = path + 12;
                 const u32 active_handle = GetActiveVirtualHandle(state);
-                auto vgc_storage = std::make_shared<VirtualGameCardStorage>(sd_nca, 0, probe.m_total_size, active_handle);
-                R_UNLESS(vgc_storage != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
-                *out_storage = std::move(vgc_storage);
+                auto sd_cs_storage = std::make_shared<SdContentNcaStorage>();
+                R_UNLESS(sd_cs_storage != nullptr, ams::fs::ResultAllocationMemoryFailedNew());
+                R_TRY(sd_cs_storage->Open(rel_content_path, active_handle));
+                *out_storage = std::move(sd_cs_storage);
                 R_SUCCEED();
             }
 
@@ -1966,23 +2032,23 @@ namespace ams::mitm::fs::vgc {
             g_nca_index_entries.reserve(nca_files.size());
             u32 prog_base_cnt = 0;
             u32 prog_patch_cnt = 0;
-            u8 hdr_buf[0xC00];
+            std::vector<u8> hdr_buf(0xC00);
 
             for (const auto &ent : nca_files) {
                 bool read_ok = false;
                 if (is_usb) {
                     size_t got = 0;
-                    read_ok = R_SUCCEEDED(usb::ReadUsbFile(*usb_file, ent.abs_offset, hdr_buf, sizeof(hdr_buf), std::addressof(got))) && got == sizeof(hdr_buf);
+                    read_ok = R_SUCCEEDED(usb::ReadUsbFile(*usb_file, ent.abs_offset, hdr_buf.data(), hdr_buf.size(), std::addressof(got))) && got == hdr_buf.size();
                 } else {
                     size_t got = 0;
-                    read_ok = R_SUCCEEDED(sd_split.Read(ent.abs_offset, hdr_buf, sizeof(hdr_buf), std::addressof(got))) && got == sizeof(hdr_buf);
+                    read_ok = R_SUCCEEDED(sd_split.Read(ent.abs_offset, hdr_buf.data(), hdr_buf.size(), std::addressof(got))) && got == hdr_buf.size();
                 }
                 if (!read_ok) {
                     continue;
                 }
 
                 auto hdr_storage = std::make_shared<NcaHeaderSliceStorage>(
-                    hdr_buf, sizeof(hdr_buf), ent.abs_offset, ent.size,
+                    hdr_buf.data(), hdr_buf.size(), ent.abs_offset, ent.size,
                     !is_usb ? std::addressof(sd_split) : nullptr,
                     usb_file != nullptr ? usb_file.get() : nullptr);
                 if (hdr_storage == nullptr) {
@@ -2082,7 +2148,15 @@ namespace ams::mitm::fs::vgc {
     Result TryOpenExternalPatchFileSystemForMountedXci(const char *sd_content_path, u64 program_id, u32 file_system_proxy_type, std::shared_ptr<ams::fs::fsa::IFileSystem> *out_fs) {
         R_UNLESS(sd_content_path != nullptr && out_fs != nullptr && program_id != 0, ams::fs::ResultInvalidArgument());
         R_UNLESS(file_system_proxy_type == 0 /* Code */, ams::fs::ResultInvalidArgument());
-        R_UNLESS(std::strncmp(sd_content_path, "@SdCardContent:/", 16) == 0, ams::fs::ResultPathNotFound());
+
+        const char *rel = nullptr;
+        if (std::strncmp(sd_content_path, "@VgcExtPatch:/", 14) == 0) {
+            rel = sd_content_path + 13; /* empieza por "/" (ej. "/registered/000000XX/xxxx.nca") */
+        } else if (std::strncmp(sd_content_path, "@SdCardContent:/", 16) == 0) {
+            rel = sd_content_path + 15;
+        } else {
+            R_THROW(ams::fs::ResultPathNotFound());
+        }
 
         MountedState state{};
         R_UNLESS(GetVirtualMountedState(std::addressof(state)), ams::fs::ResultTargetNotFound());
@@ -2095,18 +2169,18 @@ namespace ams::mitm::fs::vgc {
         R_UNLESS(FindProgramNcaPairInMountedXci(program_id, base_path, sizeof(base_path), xci_patch_path, sizeof(xci_patch_path)), ams::fs::ResultPathNotFound());
         R_UNLESS(base_path[0] != '\0', ams::fs::ResultPathNotFound());
 
-        /* Traducir @SdCardContent:/... -> <NintendoDir>/Contents/... (compatible con EmuMMC y SysMMC) */
-        const char *nintendo_dir = emummc::IsActive() ? emummc::GetNintendoDirPath() : "/Nintendo";
-        const char *rel = sd_content_path + 15; /* empieza por "/" */
-        char sd_nca_path[512] = {};
-        std::snprintf(sd_nca_path, sizeof(sd_nca_path), "%s/Contents%s", nintendo_dir, rel);
-
+        /* Abrir Patch NCA via FsContentStorageId_SdCard (Horizon descifra NAX0 y soporta Archive split) */
         char ext_spec[544] = {};
-        std::snprintf(ext_spec, sizeof(ext_spec), "@SdExtPatch:%s", sd_nca_path);
+        std::snprintf(ext_spec, sizeof(ext_spec), "@SdExtPatch:%s", rel);
 
         /* Abrir Patch NCA externo y verificar tanto ExeFS (seccion 0) como RomFS compuesto (seccion 1) antes de comprometerlo */
         std::shared_ptr<fssystem::NcaReader> patch_reader;
-        R_TRY(OpenVirtualNcaReader(ext_spec, std::addressof(patch_reader)));
+        const Result r_rc = OpenVirtualNcaReader(ext_spec, std::addressof(patch_reader));
+        if (R_FAILED(r_rc)) {
+            VgcLog("[mitm][NCA][WARN] Patch SD externo '%s' fallo OpenVirtualNcaReader (rc=0x%X) -> usando NCA del XCI",
+                   rel, r_rc.GetValue());
+            R_RETURN(r_rc);
+        }
         R_UNLESS(patch_reader->GetContentType() == fssystem::NcaHeader::ContentType::Program, ams::fs::ResultPreconditionViolation());
 
         if (patch_reader->HasFsInfo(1)) {
@@ -2114,7 +2188,7 @@ namespace ams::mitm::fs::vgc {
             const Result rom_rc = OpenVirtualNcaDataStorageWithOptionalPatch(base_path, ext_spec, 1 /* Rom */, std::addressof(rom_probe));
             if (R_FAILED(rom_rc)) {
                 VgcLog("[mitm][NCA][WARN] Patch SD externo '%s' no pudo componer RomFS sobre Base XCI (rc=0x%X) -> usando NCA del XCI",
-                       sd_nca_path, rom_rc.GetValue());
+                       rel, rom_rc.GetValue());
                 R_RETURN(rom_rc);
             }
         }
@@ -2122,10 +2196,10 @@ namespace ams::mitm::fs::vgc {
         std::shared_ptr<ams::fs::fsa::IFileSystem> exefs;
         R_TRY(OpenVirtualNcaFileSystemWithOptionalPatch(base_path, ext_spec, 0 /* Code */, std::addressof(exefs)));
 
-        RegisterExternalPatch(program_id, active_handle, sd_nca_path);
+        RegisterExternalPatch(program_id, active_handle, rel);
         ClearProgramLaunchedNonVgc(program_id);
-        VgcLog("[mitm][NCA][OK] Patch externo SD activo sobre Base XCI: pid=0x%016llX base='%s' ext='%s'",
-               static_cast<unsigned long long>(program_id), base_path, sd_nca_path);
+        VgcLog("[mitm][NCA][OK] Patch externo SD (NAX0) activo sobre Base XCI: pid=0x%016llX base='%s' ext='%s'",
+               static_cast<unsigned long long>(program_id), base_path, rel);
         *out_fs = std::move(exefs);
         R_SUCCEED();
     }
@@ -2154,6 +2228,9 @@ namespace ams::mitm::fs::vgc {
 
         for (const auto &e : g_nca_index_entries) {
             if (e.program_id != target_program_id || e.content_type != prog_ct) {
+                continue;
+            }
+            if (e.cnmt_content_type == static_cast<u8>(ncm::ContentType::DeltaFragment)) {
                 continue;
             }
             const bool is_patch = (e.cnmt_meta_type == static_cast<u8>(ncm::ContentMetaType::Patch)) ||
@@ -2266,6 +2343,9 @@ namespace ams::mitm::fs::vgc {
         const u8 want_ct = static_cast<u8>(target_ct);
         const CachedXciNcaEntry *best = nullptr;
         for (const auto &e : g_nca_index_entries) {
+            if (e.cnmt_content_type == static_cast<u8>(ncm::ContentType::DeltaFragment)) {
+                continue;
+            }
             if (e.program_id == target_program_id && e.content_type == want_ct) {
                 if (best == nullptr) {
                     best = std::addressof(e);
@@ -3481,9 +3561,10 @@ namespace ams::mitm::fs::vgc {
         VirtualGameCardEventNotifier *g_notifiers[MaxEventNotifiers] = {};
         bool g_watcher_started = false;
         os::ThreadType g_watcher_thread;
-        alignas(os::ThreadStackAlignment) u8 g_watcher_stack[8_KB];
+        alignas(os::ThreadStackAlignment) u8 g_watcher_stack[16_KB];
         os::Event g_vgc_reload_event(os::EventClearMode_AutoClear);
         constinit std::atomic<u32> g_vgc_burst_ticks{0};
+        constinit std::atomic<s64> g_vgc_last_ram_ctrl_tick{0};
 
     }
 
@@ -3522,6 +3603,7 @@ namespace ams::mitm::fs::vgc {
             u32  prev_handle  = 0;
             u64  prev_sec_off = 0;
             char prev_path[512] = {};
+            u32  sd_poll_div    = 0;
 
             /* Inicializar cache RAM de MountedState en estado vacio para evitar lecturas SD repetitivas. */
             UpdateMountedStateCache(false, nullptr);
@@ -3555,19 +3637,35 @@ namespace ams::mitm::fs::vgc {
                         cur_mounted = g_vgc_ctrl_mounted_has;
                         if (cur_mounted) st = g_vgc_ctrl_mounted;
                         used_ram_ctrl = true;
+                        g_vgc_last_ram_ctrl_tick.store(os::GetSystemTick().GetInt64Value(), std::memory_order_release);
                     }
                 }
                 if (!used_ram_ctrl) {
-                    /* Respaldo SD para clientes externos (CardsNX/HomeNX) y sincronizacion inicial */
-                    cur_mounted = ReadVirtualMountedStateFromSd(std::addressof(st));
-                    std::scoped_lock clk(g_vgc_ctrl_lock);
-                    if (!g_vgc_ctrl_mounted_dirty) {
-                        g_vgc_ctrl_mounted_has = cur_mounted;
-                        if (cur_mounted) {
-                            g_vgc_ctrl_mounted = st;
-                        } else {
-                            std::memset(std::addressof(g_vgc_ctrl_mounted), 0, sizeof(g_vgc_ctrl_mounted));
+                    /* Evitar lecturas SD repetitivas cada 25 ms durante la ventana activa tras una actualizacion RAM
+                     * (elimina contencion SD con ns/ncm y evita sobrescribir RAM con SD aun en rename). */
+                    sd_poll_div++;
+                    const s64 last_ram_tick = g_vgc_last_ram_ctrl_tick.load(std::memory_order_acquire);
+                    const bool recent_ram_update = (last_ram_tick != 0) &&
+                        ((os::GetSystemTick() - os::Tick(last_ram_tick)).ToTimeSpan() < TimeSpan::FromSeconds(2));
+                    const bool do_sd_fallback = (poked && !recent_ram_update) ||
+                                                (!fast_poll) ||
+                                                (!recent_ram_update && (sd_poll_div % 20u) == 0u);
+                    if (do_sd_fallback) {
+                        /* Respaldo SD para clientes externos (CardsNX/HomeNX) y sincronizacion inicial */
+                        cur_mounted = ReadVirtualMountedStateFromSd(std::addressof(st));
+                        std::scoped_lock clk(g_vgc_ctrl_lock);
+                        if (!g_vgc_ctrl_mounted_dirty) {
+                            g_vgc_ctrl_mounted_has = cur_mounted;
+                            if (cur_mounted) {
+                                g_vgc_ctrl_mounted = st;
+                            } else {
+                                std::memset(std::addressof(g_vgc_ctrl_mounted), 0, sizeof(g_vgc_ctrl_mounted));
+                            }
                         }
+                    } else {
+                        std::scoped_lock clk(g_vgc_ctrl_lock);
+                        cur_mounted = g_vgc_ctrl_mounted_has;
+                        if (cur_mounted) st = g_vgc_ctrl_mounted;
                     }
                 }
 

@@ -690,17 +690,18 @@ namespace ams::mitm::fs {
             SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(nca_fs), !ncm::IsSystemProgramId(m_client_info.program_id));
             R_SUCCEED();
         }
-        /* Composicion hibrida: Loader solicita ExeFS de un Patch instalado en SD (@SdCardContent:/) para un titulo Base XCI montado */
-        if (m_client_info.program_id == ncm::SystemProgramId::Loader &&
-            file_system_proxy_type == 0 &&
-            std::strncmp(path.str, "@SdCardContent:/", 16) == 0 &&
-            vgc::IsVirtualGameCardMounted()) {
-            std::shared_ptr<fs::fsa::IFileSystem> ext_fs;
-            const Result ext_rc = vgc::TryOpenExternalPatchFileSystemForMountedXci(path.str, program_id.value, file_system_proxy_type, std::addressof(ext_fs));
-            if (R_SUCCEEDED(ext_rc)) {
-                SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(ext_fs), false);
-                R_SUCCEED();
+        /* Composicion hibrida: Loader solicita ExeFS de un Patch instalado en SD (@VgcExtPatch:/...) sobre Base XCI montado.
+         * Prefijo exclusivo @VgcExtPatch:/ para NUNCA reenviar a fsp-srv real si falla (evita desajuste ExeFS SD vs RomFS XCI). */
+        if (std::strncmp(path.str, "@VgcExtPatch:/", 14) == 0) {
+            if (m_client_info.program_id != ncm::SystemProgramId::Loader ||
+                file_system_proxy_type != 0 ||
+                !vgc::IsVirtualGameCardMounted()) {
+                R_THROW(ams::fs::ResultPathNotFound());
             }
+            std::shared_ptr<fs::fsa::IFileSystem> ext_fs;
+            R_TRY(vgc::TryOpenExternalPatchFileSystemForMountedXci(path.str, program_id.value, file_system_proxy_type, std::addressof(ext_fs)));
+            SetAnchoredVirtualFileSystem(out, m_forward_service.get(), std::move(ext_fs), false);
+            R_SUCCEED();
         }
         if (vgc::IsVgcCtrlPath(path.str)) {
             Result ctrl_rc = ResultSuccess();

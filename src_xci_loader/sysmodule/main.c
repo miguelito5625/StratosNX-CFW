@@ -1170,8 +1170,16 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
     }
     g_mounted = true;
 
-    /* Breve pausa (2 ciclos del watcher de 25 ms de fs.mitm) para detectar vgc_mounted.bin y senalizar a ns */
+    /* Breve pausa (2 ciclos del watcher de 25 ms de fs.mitm) para detectar montaje y senalizar a ns */
     svcSleepThread(50000000ULL); /* 50 ms */
+
+    /* Publicar confirmacion de estado (RAM + SD) ANTES de cualquier consulta IPC a avm/ns */
+    writeStatusFile(1, sec_offset, sec_size, title_id, xci_path);
+
+    const char *disp_name = (title_name && title_name[0]) ? title_name : xci_path;
+    vgcLog("[SYSMODULE][EXITO] Cartucho virtual montado (%s) h=0x%08X off=0x%llX sz=%llu tid=0x%016llX '%s'",
+           from_usb ? "USB" : "microSD", vhandle, (unsigned long long)sec_offset,
+           (unsigned long long)sec_size, (unsigned long long)title_id, disp_name);
 
     if (mk8d_res == MK8D_MOD_READY_CTGPDX) {
         sysResetMk8dVersionAndCache(true);
@@ -1181,13 +1189,6 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
         /* Evitar avisos de "actualizacion requerida" al cambiar a un XCI de version menor en cualquier juego */
         sysResetLaunchRequiredVersionGeneric(title_id);
     }
-
-    writeStatusFile(1, sec_offset, sec_size, title_id, xci_path);
-
-    const char *disp_name = (title_name && title_name[0]) ? title_name : xci_path;
-    vgcLog("[SYSMODULE][EXITO] Cartucho virtual montado (%s) h=0x%08X off=0x%llX sz=%llu tid=0x%016llX '%s'",
-           from_usb ? "USB" : "microSD", vhandle, (unsigned long long)sec_offset,
-           (unsigned long long)sec_size, (unsigned long long)title_id, disp_name);
 
     if (mk8d_res == MK8D_MOD_READY_CTGPDX) {
         vgcOsdEnqueueSimple(OSD_STYLE_SUCCESS,

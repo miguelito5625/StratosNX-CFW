@@ -3384,7 +3384,12 @@ namespace ams::mitm::fs::vgc::usb {
 
             StartUsbPscMonitor();
 
-            ::UsbHsInterface ifaces[8];
+            auto ifaces = std::make_unique<::UsbHsInterface[]>(8);
+            if (!ifaces) {
+                VgcLog("[mitm][USB][ERR] Sin memoria para buffer UsbHsInterface[8]");
+                return;
+            }
+            constexpr size_t IfacesBytes = sizeof(::UsbHsInterface) * 8;
             bool first_scan = true;
             bool was_asleep_loop = false;
             u32 poll_ticks = 0;
@@ -3481,8 +3486,8 @@ namespace ams::mitm::fs::vgc::usb {
 
                 if (check_removed) {
                     s32 acq_cnt = 0;
-                    std::memset(ifaces, 0, sizeof(ifaces));
-                    if (R_SUCCEEDED(::usbHsQueryAcquiredInterfaces(ifaces, sizeof(ifaces), std::addressof(acq_cnt)))) {
+                    std::memset(ifaces.get(), 0, IfacesBytes);
+                    if (R_SUCCEEDED(::usbHsQueryAcquiredInterfaces(ifaces.get(), IfacesBytes, std::addressof(acq_cnt)))) {
                         std::scoped_lock lk(g_usb_lock);
                         for (size_t i = 0; i < MaxUsbDevices; i++) {
                             if (!g_devices[i].active) continue;
@@ -3508,8 +3513,8 @@ namespace ams::mitm::fs::vgc::usb {
                     }
                     if (g_usb_full_awake.load(std::memory_order_acquire)) {
                         s32 avail_cnt = 0;
-                        std::memset(ifaces, 0, sizeof(ifaces));
-                        if (R_SUCCEEDED(::usbHsQueryAvailableInterfaces(std::addressof(filter), ifaces, sizeof(ifaces), std::addressof(avail_cnt))) && avail_cnt > 0) {
+                        std::memset(ifaces.get(), 0, IfacesBytes);
+                        if (R_SUCCEEDED(::usbHsQueryAvailableInterfaces(std::addressof(filter), ifaces.get(), IfacesBytes, std::addressof(avail_cnt))) && avail_cnt > 0) {
                             if (!from_event) {
                                 os::SleepThread(TimeSpan::FromMilliSeconds(250));
                             }

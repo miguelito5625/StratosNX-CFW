@@ -99,18 +99,23 @@ namespace ams::fs {
             }
 
             /* Si el juego es StorageId::GameCard pero lr devolvio @SdCardContent:/... (update instalado en SD
-             * sobre un juego base montado desde XCI), intentar primero componer Base XCI + Update SD via cmd 10
-             * (TryOpenExternalPatchFileSystemForMountedXci); solo si falla, caer al ExeFS embebido en el XCI (cmd 7). */
+             * sobre un juego base montado desde XCI), solicitar composicion hibrida Base XCI + Update SD a fs.mitm
+             * mediante el prefijo exclusivo @VgcExtPatch:/ (si falla, fs.mitm rechaza sin reenviar a fsp-srv real
+             * y caemos limpiamente al ExeFS embebido en el XCI via cmd 7, garantizando coherencia ExeFS <-> RomFS). */
             if (storage_id == ncm::StorageId::GameCard) {
                 if (path != nullptr && std::strncmp(path, "@SdCardContent:/", 16) == 0) {
-                    const Result ext_rc = impl::OpenCodeFileSystemViaFreshFsp(out, path, attr, program_id.value);
-                    if (R_SUCCEEDED(ext_rc)) {
-                        if (out_verification_data != nullptr) {
-                            std::memset(out_verification_data, 0, sizeof(*out_verification_data));
+                    char ext_path[FS_MAX_PATH] = {};
+                    const int pn = util::SNPrintf(ext_path, sizeof(ext_path), "@VgcExtPatch:/%s", path + 16);
+                    if (pn > 0 && static_cast<size_t>(pn) < sizeof(ext_path)) {
+                        const Result ext_rc = impl::OpenCodeFileSystemViaFreshFsp(out, ext_path, attr, program_id.value);
+                        if (R_SUCCEEDED(ext_rc)) {
+                            if (out_verification_data != nullptr) {
+                                std::memset(out_verification_data, 0, sizeof(*out_verification_data));
+                            }
+                            impl::VgcLoaderDiagLog("[ldr][VGC] OpenCodeFileSystem compuesto Base XCI + Update SD via cmd10 (pid=0x%016llX, lr_path='%s')",
+                                                   static_cast<unsigned long long>(program_id.value), path);
+                            R_SUCCEED();
                         }
-                        impl::VgcLoaderDiagLog("[ldr][VGC] OpenCodeFileSystem compuesto Base XCI + Update SD via cmd10 (pid=0x%016llX, lr_path='%s')",
-                                               static_cast<unsigned long long>(program_id.value), path);
-                        R_SUCCEED();
                     }
                 }
                 const Result pre_vgc_rc = impl::OpenCodeFileSystemWithPatchViaFreshFsp(out, program_id.value);
