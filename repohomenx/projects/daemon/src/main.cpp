@@ -142,10 +142,10 @@ extern "C" void __appInit(void) {
     if (R_FAILED(rc))
         svcOutputDebugString("[SwitchU-daemon] nssuInitialize FAIL", 37);
 
-    rc = avmInitialize();
-    g_avmReady = R_SUCCEEDED(rc);
-    if (R_FAILED(rc))
-        svcOutputDebugString("[SwitchU-daemon] avmInitialize FAIL", 36);
+    // No avm session here: the daemon never calls avm APIs, and avm has very
+    // few concurrent sessions. Holding one caused OutOfSessions (0x615) in
+    // XCI Loader's sysmodule when resetting required launch versions.
+    g_avmReady = false;
 
     rc = psmInitialize();
     g_psmReady = R_SUCCEEDED(rc);
@@ -195,7 +195,6 @@ extern "C" void __appExit(void) {
     revealWakeDisplay();
     if (g_viReady) viExit();
     if (g_psmReady) psmExit();
-    if (g_avmReady) avmExit();
     if (g_nssuReady) nssuExit();
     if (g_accountReady) accountExit();
     if (g_ldrShellReady) ldrShellExit();

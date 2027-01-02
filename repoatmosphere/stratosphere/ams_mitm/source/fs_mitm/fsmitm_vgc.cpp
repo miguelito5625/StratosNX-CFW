@@ -2714,24 +2714,29 @@ namespace ams::mitm::fs::vgc {
                 ? usb::ReadUsbFile(*m_usb_file, target_offset, buffer, size, std::addressof(read_bytes))
                 : ams::fs::ResultTargetNotFound();
 
-            /* Reapertura transparente tras despertar de Sleep Mode o micro-reset SCSI (evita expulsar juegos USB en reposo) */
+            /* Reapertura transparente tras despertar de Sleep Mode o micro-reset del puente USB (espera hasta 4.5-5s) */
             if (R_FAILED(usb_rc) && m_path[0] != '\0') {
-                const int max_wait_iters = usb::IsUsbSleepSuspended() ? 35 : 8;
-                for (int w = 0; w < max_wait_iters; w++) {
+                for (int w = 0; w < 45; w++) {
                     if (m_bound_handle != 0 && g_active_vgc_handle.load(std::memory_order_acquire) != m_bound_handle) {
                         R_THROW(ams::fs::ResultGameCardPreconditionViolation());
                     }
-                    auto reopened = usb::OpenUsbFileCached(m_path);
-                    if (reopened != nullptr) {
-                        m_usb_file = std::move(reopened);
-                        read_bytes = 0;
-                        usb_rc = usb::ReadUsbFile(*m_usb_file, target_offset, buffer, size, std::addressof(read_bytes));
-                        if (R_SUCCEEDED(usb_rc)) {
-                            VgcLog("[mitm][VGC] Reapertura USB transparente OK tras reanudacion ('%s', w=%d)", m_path, w);
-                            break;
+                    if (usb::HasUsableVolume()) {
+                        auto reopened = usb::OpenUsbFileCached(m_path);
+                        if (reopened != nullptr) {
+                            m_usb_file = std::move(reopened);
+                            read_bytes = 0;
+                            usb_rc = usb::ReadUsbFile(*m_usb_file, target_offset, buffer, size, std::addressof(read_bytes));
+                            if (R_SUCCEEDED(usb_rc)) {
+                                VgcLog("[mitm][VGC] Reapertura USB transparente OK tras reanudacion ('%s', w=%d)", m_path, w);
+                                break;
+                            }
                         }
                     }
-                    if (!usb::IsUsbSleepSuspended() && !usb::HasUsableVolume() && w >= 3) {
+                    const bool reconnecting = usb::IsUsbReconnecting();
+                    if (!reconnecting && !usb::HasUsableVolume() && w >= 4) {
+                        break;
+                    }
+                    if (!reconnecting && w >= 10) {
                         break;
                     }
                     os::SleepThread(TimeSpan::FromMilliSeconds(150));

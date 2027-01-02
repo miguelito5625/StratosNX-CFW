@@ -1205,11 +1205,35 @@ static void publishMountAndConfirm(const char *xci_path, uint64_t sec_offset, ui
     }
 }
 
+static bool isVirtualCartCurrentlyMounted(void) {
+    VgcIpcCtrlSeq cseq;
+    memset(&cseq, 0, sizeof(cseq));
+    if (vgcIpcReadSeqRam(&cseq)) {
+        if (cseq.active_handle == 0) {
+            if (g_mounted) {
+                vgcLog("[SYSMODULE] Cartucho virtual ya expulsado por fs.mitm (handle=0) -> omitiendo expulsion redundante.");
+                vgcClose(&g_vgc_ctx);
+                g_mounted = false;
+            }
+            return false;
+        }
+        return true;
+    }
+    if (!fileExists("sdmc:/atmosphere/vgc_mounted.bin")) {
+        if (g_mounted) {
+            vgcClose(&g_vgc_ctx);
+            g_mounted = false;
+        }
+        return false;
+    }
+    return true;
+}
+
 static void handleFastMountRequest(const char *xci_path, uint64_t sec_offset, uint64_t sec_size, uint64_t title_id, const char *title_name) {
     vgcLog("[SYSMODULE] Recibida peticion FastMount para: %s (off=0x%llX sz=%llu)",
            xci_path, (unsigned long long)sec_offset, (unsigned long long)sec_size);
 
-    if (g_mounted || fileExists("sdmc:/atmosphere/vgc_mounted.bin")) {
+    if (isVirtualCartCurrentlyMounted()) {
         vgcLog("[SYSMODULE] Desmontando cartucho virtual previo (handshake limpio con ns/ncm)...");
         performCleanEjection(true);
     }
@@ -1221,7 +1245,7 @@ static void handleFastMountRequest(const char *xci_path, uint64_t sec_offset, ui
 static void handleMountRequest(const char *xci_path) {
     vgcLog("[SYSMODULE] Recibida peticion de montaje para: %s", xci_path);
 
-    if (g_mounted || fileExists("sdmc:/atmosphere/vgc_mounted.bin")) {
+    if (isVirtualCartCurrentlyMounted()) {
         vgcLog("[SYSMODULE] Desmontando cartucho virtual previo (handshake limpio con ns/ncm)...");
         performCleanEjection(true);
     }
@@ -1255,7 +1279,7 @@ static void handleMountRequest(const char *xci_path) {
 
 static void handleUnmountRequest(void) {
     vgcLog("[SYSMODULE] Recibida peticion de desmontaje.");
-    if (g_mounted || fileExists("sdmc:/atmosphere/vgc_mounted.bin")) {
+    if (isVirtualCartCurrentlyMounted()) {
         performCleanEjection(true);
         writeStatusFile(2, 0, 0, 0, "");
         vgcLog("[SYSMODULE] Cartucho virtual desmontado.");
@@ -1291,6 +1315,11 @@ static void pollCommandFile(void) {
     if (vgcIpcReadSeqRam(&cseq)) {
         g_ctrl_ram_avail      = true;
         g_ctrl_cached_usb_seq = cseq.usb_notify_seq;
+        if (g_mounted && cseq.active_handle == 0) {
+            vgcLog("[SYSMODULE] Sincronizando estado: cartucho virtual expulsado externamente por fs.mitm (handle=0).");
+            vgcClose(&g_vgc_ctx);
+            g_mounted = false;
+        }
         if (cseq.cmd_seq != g_ctrl_last_cmd_seq) {
             g_ctrl_last_cmd_seq = cseq.cmd_seq;
             VgcFastCommandPacket pkt;

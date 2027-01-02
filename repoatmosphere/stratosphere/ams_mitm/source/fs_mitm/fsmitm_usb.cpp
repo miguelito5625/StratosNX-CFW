@@ -265,12 +265,39 @@ namespace ams::mitm::fs::vgc::usb {
         }
 
         /* ---------------- Contextos de Dispositivos USB y Volumenes ---------------- */
-        constexpr size_t MaxUsbDevices = 4;
-        constexpr size_t UsbDmaBufSize = 0x20000; /* 128 KB alineado a 0x1000 */
-        constexpr size_t MaxXferPerScsi = 0x20000; /* 128 KB por defecto (con fallback automatico a 64 KB si el puente USB falla) */
+        constexpr size_t MaxUsbDevices      = 4;
+        constexpr size_t UsbDmaBufSize      = 0x20000; /* 128 KB alineado a 0x1000 */
+        constexpr size_t MaxXferPerScsi     = 0x10000; /* 64 KB por defecto en USB 2.0 (maxima estabilidad en puentes NVMe/BOT como RTL9210) */
+        constexpr size_t MaxXferSuperSpeed  = 0x20000; /* 128 KB solo en SuperSpeed (ep >= 1024 B) si el VID:PID no ha fallado */
+
+        constexpr size_t MaxDowngradedUsbIds = 16;
+        struct UsbDowngradedId {
+            u16 vid;
+            u16 pid;
+        };
+        UsbDowngradedId g_downgraded_usb_ids[MaxDowngradedUsbIds] = {};
+        size_t          g_downgraded_usb_count = 0;
+
+        bool IsUsbIdDowngradedLocked(u16 vid, u16 pid) {
+            for (size_t i = 0; i < g_downgraded_usb_count; i++) {
+                if (g_downgraded_usb_ids[i].vid == vid && g_downgraded_usb_ids[i].pid == pid) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void MarkUsbIdDowngradedLocked(u16 vid, u16 pid) {
+            if (vid == 0 && pid == 0) return;
+            if (IsUsbIdDowngradedLocked(vid, pid)) return;
+            if (g_downgraded_usb_count < MaxDowngradedUsbIds) {
+                g_downgraded_usb_ids[g_downgraded_usb_count++] = UsbDowngradedId{ vid, pid };
+            }
+        }
 
         struct UsbDeviceCtx {
             bool active;
+            bool transport_dead;
             s32  if_id;
             u16  vid;
             u16  pid;
@@ -501,6 +528,20 @@ namespace ams::mitm::fs::vgc::usb {
         char g_sleep_vgc_xci_path[512] = {};
         s64  g_sleep_wake_grace_deadline_tick = 0;
 
+        /* Ventana de gracia (4.5 s) ante micro-cortes/reinicios del puente USB con un XCI montado */
+        struct DropGraceSavedUsbDevice {
+            bool valid;
+            s32  if_id;
+            u16  vid;
+            u16  pid;
+            bool was_notified;
+            char label[64];
+        };
+        DropGraceSavedUsbDevice    g_drop_grace_dev = {};
+        constinit std::atomic_bool g_usb_drop_grace_active{false};
+        char g_drop_grace_vgc_xci_path[512] = {};
+        s64  g_drop_grace_deadline_tick     = 0;
+
         void UsbPscThreadFunc(void *) {
             while (true) {
                 if (R_SUCCEEDED(::eventWait(std::addressof(g_usb_psc_mod.event), UINT64_MAX))) {
@@ -590,8 +631,13 @@ namespace ams::mitm::fs::vgc::usb {
         Result BotMassStorageReset(UsbDeviceCtx &dev) {
             u32 xfer = 0;
             Result rc = ::usbHsIfCtrlXfer(std::addressof(dev.if_sess), 0x21, 0xFF, 0, dev.if_num, 0, nullptr, std::addressof(xfer));
-            BotClearEndpointHalt(dev, dev.ep_in_addr);
-            BotClearEndpointHalt(dev, dev.ep_out_addr);
+            const Result h_in  = BotClearEndpointHalt(dev, dev.ep_in_addr);
+            const Result h_out = BotClearEndpointHalt(dev, dev.ep_out_addr);
+            if (R_FAILED(rc) && R_FAILED(h_in) && R_FAILED(h_out)) {
+                /* Los 3 comandos de control fallaron: el puente USB se desconecto/reinicio fisicamente */
+                dev.transport_dead = true;
+                return rc;
+            }
             os::SleepThread(TimeSpan::FromMilliSeconds(50));
             return rc;
         }
@@ -694,7 +740,7 @@ namespace ams::mitm::fs::vgc::usb {
         constexpr u64 UsbBotDataTimeoutNs = 4000000000ULL; /* 4.0 s para bloque Data-IN / Data-OUT */
 
         Result BotSendScsiCommand(UsbDeviceCtx &dev, u8 lun, const u8 *cdb, u8 cdb_len, void *data_in, u32 data_len, u8 *out_csw_status, u32 *out_xfer_len = nullptr) {
-            if (!dev.active || !dev.ep_in_open || !dev.ep_out_open || data_len > UsbDmaBufSize) {
+            if (!dev.active || dev.transport_dead || !dev.ep_in_open || !dev.ep_out_open || data_len > UsbDmaBufSize) {
                 return ams::fs::ResultTargetNotFound();
             }
 
@@ -719,6 +765,7 @@ namespace ams::mitm::fs::vgc::usb {
                     VgcLog("[mitm][USB][ERR] CBW cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), transferred, timed_out ? 1 : 0, attempt + 1);
                     if (timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                     BotMassStorageReset(dev);
+                    if (dev.transport_dead) return ams::fs::ResultTargetNotFound();
                     continue;
                 }
 
@@ -762,9 +809,10 @@ namespace ams::mitm::fs::vgc::usb {
                     rc = BotEpTransferWithTimeout(std::addressof(dev.ep_in), g_usb_cbw_buf, sizeof(BotCsw), std::addressof(csw_xfer), UsbBotCtrlTimeoutNs, std::addressof(csw_timed_out));
                 }
                 if (R_FAILED(rc) || csw_xfer != sizeof(BotCsw)) {
-                    VgcLog("[mitm][USB][ERR] CSW cmd=0x%02X fallido rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), csw_xfer, csw_timed_out ? 1 : 0, attempt + 1);
+                    VgcLog("[mitm][USB][ERR] CSW cmd=0x%02X fallido rc=0x%X data_rc=0x%X xfer=%u to=%d (intento %d)", cdb[0], rc.GetValue(), data_rc.GetValue(), csw_xfer, csw_timed_out ? 1 : 0, attempt + 1);
                     if (csw_timed_out) { RecoverDeviceAfterTimeoutLocked(dev); return ams::fs::ResultTargetNotFound(); }
                     BotMassStorageReset(dev);
+                    if (dev.transport_dead) return ams::fs::ResultTargetNotFound();
                     continue;
                 }
 
@@ -773,6 +821,7 @@ namespace ams::mitm::fs::vgc::usb {
                 if (csw.signature != 0x53425355u || csw.tag != tag || csw.status == 2) {
                     VgcLog("[mitm][USB][ERR] CSW invalido sig=0x%08X tag=0x%X/0x%X st=%u -> Reset", csw.signature, csw.tag, tag, csw.status);
                     BotMassStorageReset(dev);
+                    if (dev.transport_dead) return ams::fs::ResultTargetNotFound();
                     continue;
                 }
 
@@ -781,6 +830,7 @@ namespace ams::mitm::fs::vgc::usb {
                     VgcLog("[mitm][USB][ERR] Data-IN cmd=0x%02X fallo rc=0x%X (xfer=%u/%u) con CSW=0 -> Reset",
                            cdb[0], data_rc.GetValue(), data_transferred, data_len);
                     BotMassStorageReset(dev);
+                    if (dev.transport_dead) return ams::fs::ResultTargetNotFound();
                     continue;
                 }
 
@@ -1118,11 +1168,18 @@ namespace ams::mitm::fs::vgc::usb {
                     }
                     VgcLog("[mitm][USB][WARN] ScsiReadBlocks fallo lba=%llu blks=%u rc=0x%X st=%u xfer=%u/%u sk=0x%X asc=0x%02X (intento %d)",
                            static_cast<unsigned long long>(cur_lba), chunk, rc.GetValue(), st, xfer_len, bytes, sk, asc, retry + 1);
-                    /* Si el puente USB rechaza transferencias > 64 KB, degradar una vez a 64 KB y reintentar de inmediato */
+                    /* Si el puente USB rechaza transferencias > 64 KB, degradar permanentemente a 64 KB para ese VID:PID */
                     if (bytes > 0x10000u && dev.max_scsi_xfer > 0x10000u) {
                         dev.max_scsi_xfer = 0x10000u;
-                        downgrade_64k = true;
-                        VgcLog("[mitm][USB][WARN] Degradando MaxXfer SCSI a 64 KB para %04X:%04X tras fallo 128 KB", dev.vid, dev.pid);
+                        MarkUsbIdDowngradedLocked(dev.vid, dev.pid);
+                        VgcLog("[mitm][USB][WARN] Degradando MaxXfer SCSI a 64 KB (persistente) para %04X:%04X tras fallo 128 KB", dev.vid, dev.pid);
+                        if (!dev.transport_dead) {
+                            downgrade_64k = true;
+                        }
+                        break;
+                    }
+                    if (dev.transport_dead) {
+                        /* El dispositivo se desconecto/reinicio fisicamente: liberar g_usb_lock de inmediato para reconexion */
                         break;
                     }
                     if (retry < 2) {
@@ -1136,7 +1193,8 @@ namespace ams::mitm::fs::vgc::usb {
                     continue;
                 }
                 if (!chunk_ok) {
-                    VgcLog("[mitm][USB][ERR] ScsiReadBlocks abortado lba=%llu blks=%u", static_cast<unsigned long long>(cur_lba), chunk);
+                    VgcLog("[mitm][USB][ERR] ScsiReadBlocks abortado lba=%llu blks=%u (dead=%d)",
+                           static_cast<unsigned long long>(cur_lba), chunk, dev.transport_dead ? 1 : 0);
                     return false;
                 }
                 cur_lba += chunk;
@@ -1149,7 +1207,7 @@ namespace ams::mitm::fs::vgc::usb {
         /* Lectura arbitraria por byte en disco USB (usa cache LRU de 16 KB para lecturas pequenas/desalineadas) */
         bool DiskReadBytesLocked(int dev_index, u8 lun, u32 vol_gen, u32 block_size, u64 block_count, u64 byte_offset, void *dst, size_t size) {
             if (size == 0) return true;
-            if (dev_index < 0 || dev_index >= static_cast<int>(MaxUsbDevices) || !g_devices[dev_index].active) {
+            if (dev_index < 0 || dev_index >= static_cast<int>(MaxUsbDevices) || !g_devices[dev_index].active || g_devices[dev_index].transport_dead) {
                 return false;
             }
             const u64 disk_bytes = block_count * static_cast<u64>(block_size);
@@ -3054,6 +3112,7 @@ namespace ams::mitm::fs::vgc::usb {
         /* ---------------- Ciclo de vida de conexion / desconexion USB ---------------- */
 
         void CloseDeviceLocked(int idx, bool suppress_notify = false, bool *out_evict_vgc_sd = nullptr) {
+            AMS_UNUSED(out_evict_vgc_sd);
             if (idx < 0 || idx >= static_cast<int>(MaxUsbDevices) || !g_devices[idx].active) return;
 
             const bool awake_before = g_usb_full_awake.load(std::memory_order_acquire);
@@ -3063,7 +3122,9 @@ namespace ams::mitm::fs::vgc::usb {
 
             /* Comprobar si el XCI actualmente montado residia en este USB:
              * - Si es entrada a reposo (PSC): preservar el cartucho virtual para reconexion transparente al despertar.
-             * - Si es desconexion fisica real despierto: expulsar de inmediato en RAM y marcar limpieza SD. */
+             * - Si es desconexion despierto: iniciar ventana de gracia de 4.5 s por si es un micro-reset del puente USB
+             *   (p. ej. RTL9210CN que re-enumera en ~1.3-2.0 s). Solo expulsar si no vuelve al expirar la ventana. */
+            bool entered_drop_grace = false;
             MountedState mst{};
             if (GetVirtualMountedState(std::addressof(mst)) && IsUsbPath(mst.xci_path)) {
                 int mvol = -1;
@@ -3076,11 +3137,12 @@ namespace ams::mitm::fs::vgc::usb {
                         g_usb_sleep_suspended.store(true, std::memory_order_release);
                         VgcLog("[mitm][USB] Suspension por reposo con XCI USB montado ('%s') -> conservando cartucho virtual", mst.xci_path);
                     } else {
-                        VgcLog("[mitm][USB][WARN] USB desconectado con XCI montado ('%s') -> expulsando cartucho virtual", mst.xci_path);
-                        g_sleep_vgc_xci_path[0] = '\0';
-                        g_usb_sleep_suspended.store(false, std::memory_order_release);
-                        vgc::ClearRamMountedStateFromUsbDrop();
-                        if (out_evict_vgc_sd) *out_evict_vgc_sd = true;
+                        std::strncpy(g_drop_grace_vgc_xci_path, mst.xci_path, sizeof(g_drop_grace_vgc_xci_path) - 1);
+                        g_drop_grace_vgc_xci_path[sizeof(g_drop_grace_vgc_xci_path) - 1] = '\0';
+                        g_drop_grace_deadline_tick = (os::GetSystemTick() + os::ConvertToTick(TimeSpan::FromMilliSeconds(4500))).GetInt64Value();
+                        g_usb_drop_grace_active.store(true, std::memory_order_release);
+                        entered_drop_grace = true;
+                        VgcLog("[mitm][USB][WARN] Corte USB con XCI montado ('%s') -> esperando reconexion hasta 4.5s antes de expulsar", mst.xci_path);
                     }
                 }
             }
@@ -3117,6 +3179,7 @@ namespace ams::mitm::fs::vgc::usb {
             if (dev.ep_out_open) { ::usbHsEpClose(std::addressof(dev.ep_out)); dev.ep_out_open = false; }
             ::usbHsIfClose(std::addressof(dev.if_sess));
             dev.active             = false;
+            dev.transport_dead     = false;
             dev.notified_connected = false;
             dev.notify_label[0]    = '\0';
 
@@ -3127,6 +3190,16 @@ namespace ams::mitm::fs::vgc::usb {
                                       (epoch_after != epoch_before) || (close_ms >= 1500);
 
             if (due_to_sleep) {
+                if (entered_drop_grace) {
+                    /* Promover ventana de gracia a suspension por reposo */
+                    std::strncpy(g_sleep_vgc_xci_path, g_drop_grace_vgc_xci_path, sizeof(g_sleep_vgc_xci_path) - 1);
+                    g_sleep_vgc_xci_path[sizeof(g_sleep_vgc_xci_path) - 1] = '\0';
+                    g_usb_sleep_suspended.store(true, std::memory_order_release);
+                    g_drop_grace_vgc_xci_path[0] = '\0';
+                    g_drop_grace_deadline_tick   = 0;
+                    g_drop_grace_dev.valid       = false;
+                    g_usb_drop_grace_active.store(false, std::memory_order_release);
+                }
                 if (was_notified && closed_vid != 0) {
                     g_sleep_saved_dev.valid = true;
                     g_sleep_saved_dev.vid   = closed_vid;
@@ -3136,6 +3209,15 @@ namespace ams::mitm::fs::vgc::usb {
                 }
                 VgcLog("[mitm][USB] Cierre silencioso por reposo/transicion (if_id=%d, close_ms=%lld, psc=%u) -> sin notificacion",
                        closed_if_id, static_cast<long long>(close_ms), g_usb_psc_state.load(std::memory_order_acquire));
+            } else if (entered_drop_grace) {
+                /* Diferir el aviso de desconexion hasta saber si el disco vuelve en <= 4.5 s */
+                g_drop_grace_dev.valid        = true;
+                g_drop_grace_dev.if_id        = closed_if_id;
+                g_drop_grace_dev.vid          = closed_vid;
+                g_drop_grace_dev.pid          = closed_pid;
+                g_drop_grace_dev.was_notified = was_notified;
+                std::memset(g_drop_grace_dev.label, 0, sizeof(g_drop_grace_dev.label));
+                std::strncpy(g_drop_grace_dev.label, disc_label, sizeof(g_drop_grace_dev.label) - 1);
             } else if (was_notified) {
                 g_sleep_saved_dev.valid = false;
                 PushUsbNotifyEventLocked(UsbNotifyEvent_Disconnected, closed_if_id, UsbFsType_None,
@@ -3199,7 +3281,11 @@ namespace ams::mitm::fs::vgc::usb {
             dev.ep_out_addr    = out_desc->bEndpointAddress;
             dev.ep_in_max_pkt  = in_desc->wMaxPacketSize;
             dev.ep_out_max_pkt = out_desc->wMaxPacketSize;
-            dev.max_scsi_xfer  = static_cast<u32>(MaxXferPerScsi);
+            /* Usar 64 KB por defecto en USB 2.0 High-Speed (maxpkt <= 512) o VID:PID previamente degradado;
+             * permitir 128 KB solo en SuperSpeed (maxpkt >= 1024) sin fallos previos. */
+            const bool allow_128k = (in_desc->wMaxPacketSize >= 1024u) && !IsUsbIdDowngradedLocked(dev.vid, dev.pid);
+            dev.max_scsi_xfer  = static_cast<u32>(allow_128k ? MaxXferSuperSpeed : MaxXferPerScsi);
+            dev.transport_dead = false;
             dev.ep_in_desc     = *in_desc;
             dev.ep_out_desc    = *out_desc;
 
@@ -3282,6 +3368,11 @@ namespace ams::mitm::fs::vgc::usb {
             if (g_sleep_saved_dev.valid && (same_as_pre_sleep || since_wake_ms > 15000)) {
                 g_sleep_saved_dev.valid = false;
             }
+            const bool same_as_drop_grace = g_usb_drop_grace_active.load(std::memory_order_acquire) &&
+                                            g_drop_grace_dev.valid &&
+                                            g_drop_grace_dev.vid == dev.vid &&
+                                            g_drop_grace_dev.pid == dev.pid;
+            const bool suppress_reconnect_toast = !awake_now || same_as_pre_sleep || same_as_drop_grace;
 
             if (summary.usable_count > 0) {
                 dev.notified_connected = true;
@@ -3293,9 +3384,9 @@ namespace ams::mitm::fs::vgc::usb {
                     if (dev.notify_label[0] == '\0') {
                         std::strncpy(dev.notify_label, v.label, sizeof(dev.notify_label) - 1);
                     }
-                    if (!awake_now || same_as_pre_sleep) {
-                        VgcLog("[mitm][USB] Reconexion silenciosa '%s' (%04X:%04X, awake=%d, wake+%lldms) -> omitiendo notificacion repetida",
-                               v.label, dev.vid, dev.pid, awake_now ? 1 : 0, static_cast<long long>(since_wake_ms));
+                    if (suppress_reconnect_toast) {
+                        VgcLog("[mitm][USB] Reconexion silenciosa '%s' (%04X:%04X, awake=%d, grace=%d, wake+%lldms) -> omitiendo notificacion repetida",
+                               v.label, dev.vid, dev.pid, awake_now ? 1 : 0, same_as_drop_grace ? 1 : 0, static_cast<long long>(since_wake_ms));
                         continue;
                     }
                     const u64 tot_b  = v.space_valid ? v.total_space_bytes : v.part_size_bytes;
@@ -3308,7 +3399,7 @@ namespace ams::mitm::fs::vgc::usb {
                 dev.notified_connected = true;
                 std::strncpy(dev.notify_label, summary.access_err_label[0] ? summary.access_err_label : dev.label,
                              sizeof(dev.notify_label) - 1);
-                if (awake_now && !same_as_pre_sleep) {
+                if (!suppress_reconnect_toast) {
                     PushUsbNotifyEventLocked(UsbNotifyEvent_AccessError, dev.if_id, summary.access_err_type,
                                              summary.access_err_fs, dev.notify_label, false, 0, 0, 0);
                 }
@@ -3316,14 +3407,14 @@ namespace ams::mitm::fs::vgc::usb {
                 dev.notified_connected = true;
                 std::strncpy(dev.notify_label, summary.unsupported_label[0] ? summary.unsupported_label : dev.label,
                              sizeof(dev.notify_label) - 1);
-                if (awake_now && !same_as_pre_sleep) {
+                if (!suppress_reconnect_toast) {
                     PushUsbNotifyEventLocked(UsbNotifyEvent_UnsupportedFs, dev.if_id, summary.unsupported_fs_type,
                                              summary.unsupported_fs_name, dev.notify_label, false, 0, 0, 0);
                 }
             } else if (summary.ready_luns > 0) {
                 dev.notified_connected = true;
                 std::strncpy(dev.notify_label, dev.label, sizeof(dev.notify_label) - 1);
-                if (awake_now && !same_as_pre_sleep) {
+                if (!suppress_reconnect_toast) {
                     PushUsbNotifyEventLocked(UsbNotifyEvent_UnsupportedFs, dev.if_id, UsbFsType_Unsupported,
                                              "Desconocido", dev.notify_label, false, 0, 0, 0);
                 }
@@ -3409,6 +3500,16 @@ namespace ams::mitm::fs::vgc::usb {
                     UsbPublishedSnapshots sleep_pub;
                     {
                         std::scoped_lock lk(g_usb_lock);
+                        if (g_usb_drop_grace_active.load(std::memory_order_acquire)) {
+                            if (g_sleep_vgc_xci_path[0] == '\0' && g_drop_grace_vgc_xci_path[0] != '\0') {
+                                std::strncpy(g_sleep_vgc_xci_path, g_drop_grace_vgc_xci_path, sizeof(g_sleep_vgc_xci_path) - 1);
+                                g_sleep_vgc_xci_path[sizeof(g_sleep_vgc_xci_path) - 1] = '\0';
+                            }
+                            g_drop_grace_vgc_xci_path[0] = '\0';
+                            g_drop_grace_deadline_tick   = 0;
+                            g_drop_grace_dev.valid       = false;
+                            g_usb_drop_grace_active.store(false, std::memory_order_release);
+                        }
                         for (size_t i = 0; i < MaxUsbDevices; i++) {
                             if (g_devices[i].active) {
                                 CloseDeviceLocked(static_cast<int>(i), true, nullptr);
@@ -3467,17 +3568,28 @@ namespace ams::mitm::fs::vgc::usb {
                     from_event  = true;
                 }
 
-                /* Respaldo periodico ligero para no perder eventos hot-plug/hot-unplug en hubs/adaptadores USB */
-                if ((poll_ticks % 4u) == 0u) {
+                /* Respaldo periodico ligero y cierre inmediato si un dispositivo marco transporte caido */
+                bool has_dead_dev = false;
+                {
                     std::scoped_lock lk(g_usb_lock);
                     for (size_t i = 0; i < MaxUsbDevices; i++) {
-                        if (g_devices[i].active) {
-                            check_removed = true;
+                        if (!g_devices[i].active) continue;
+                        if (g_devices[i].transport_dead) {
+                            has_dead_dev = true;
                             break;
+                        }
+                        if ((poll_ticks % 4u) == 0u) {
+                            check_removed = true;
                         }
                     }
                 }
-                if ((poll_ticks % 8u) == 0u || g_usb_sleep_suspended.load(std::memory_order_acquire)) {
+                if (has_dead_dev) {
+                    check_removed = true;
+                    check_added   = true;
+                }
+                if ((poll_ticks % 8u) == 0u ||
+                    g_usb_sleep_suspended.load(std::memory_order_acquire) ||
+                    g_usb_drop_grace_active.load(std::memory_order_acquire)) {
                     check_added = true;
                 }
 
@@ -3487,15 +3599,18 @@ namespace ams::mitm::fs::vgc::usb {
                 if (check_removed) {
                     s32 acq_cnt = 0;
                     std::memset(ifaces.get(), 0, IfacesBytes);
-                    if (R_SUCCEEDED(::usbHsQueryAcquiredInterfaces(ifaces.get(), IfacesBytes, std::addressof(acq_cnt)))) {
+                    const bool q_ok = R_SUCCEEDED(::usbHsQueryAcquiredInterfaces(ifaces.get(), IfacesBytes, std::addressof(acq_cnt)));
+                    if (q_ok || has_dead_dev) {
                         std::scoped_lock lk(g_usb_lock);
                         for (size_t i = 0; i < MaxUsbDevices; i++) {
                             if (!g_devices[i].active) continue;
                             bool still_present = false;
-                            for (s32 k = 0; k < acq_cnt; k++) {
-                                if (ifaces[k].inf.ID == g_devices[i].if_id) {
-                                    still_present = true;
-                                    break;
+                            if (q_ok && !g_devices[i].transport_dead) {
+                                for (s32 k = 0; k < acq_cnt; k++) {
+                                    if (ifaces[k].inf.ID == g_devices[i].if_id) {
+                                        still_present = true;
+                                        break;
+                                    }
                                 }
                             }
                             if (!still_present) {
@@ -3507,16 +3622,18 @@ namespace ams::mitm::fs::vgc::usb {
                 }
 
                 if (check_added && g_usb_full_awake.load(std::memory_order_acquire)) {
+                    const bool fast_reconn = g_usb_drop_grace_active.load(std::memory_order_acquire) ||
+                                             g_usb_sleep_suspended.load(std::memory_order_acquire);
                     if (from_event) {
                         /* Breve estabilizacion fisica tras conexion USB */
-                        os::SleepThread(TimeSpan::FromMilliSeconds(250));
+                        os::SleepThread(TimeSpan::FromMilliSeconds(fast_reconn ? 120 : 250));
                     }
                     if (g_usb_full_awake.load(std::memory_order_acquire)) {
                         s32 avail_cnt = 0;
                         std::memset(ifaces.get(), 0, IfacesBytes);
                         if (R_SUCCEEDED(::usbHsQueryAvailableInterfaces(std::addressof(filter), ifaces.get(), IfacesBytes, std::addressof(avail_cnt))) && avail_cnt > 0) {
                             if (!from_event) {
-                                os::SleepThread(TimeSpan::FromMilliSeconds(250));
+                                os::SleepThread(TimeSpan::FromMilliSeconds(fast_reconn ? 100 : 250));
                             }
                             if (g_usb_full_awake.load(std::memory_order_acquire)) {
                                 std::scoped_lock lk(g_usb_lock);
@@ -3528,6 +3645,53 @@ namespace ams::mitm::fs::vgc::usb {
                                 }
                             }
                         }
+                    }
+                }
+
+                /* Verificar recuperacion o expiracion de la ventana de gracia (4.5 s) por micro-corte USB con XCI montado */
+                if (g_usb_drop_grace_active.load(std::memory_order_acquire)) {
+                    std::scoped_lock lk(g_usb_lock);
+                    MountedState cur_mst{};
+                    const bool still_same_mount =
+                        (g_drop_grace_vgc_xci_path[0] != '\0') &&
+                        GetVirtualMountedState(std::addressof(cur_mst)) &&
+                        StrCaseEq(cur_mst.xci_path, g_drop_grace_vgc_xci_path);
+
+                    if (!still_same_mount) {
+                        /* El usuario ya expulso o cambio de XCI manualmente durante la ventana de gracia */
+                        g_drop_grace_vgc_xci_path[0] = '\0';
+                        g_drop_grace_deadline_tick   = 0;
+                        g_usb_drop_grace_active.store(false, std::memory_order_release);
+                        if (!g_has_usable_usb.load(std::memory_order_acquire) &&
+                            g_drop_grace_dev.valid && g_drop_grace_dev.was_notified) {
+                            PushUsbNotifyEventLocked(UsbNotifyEvent_Disconnected, g_drop_grace_dev.if_id, UsbFsType_None,
+                                                     "", g_drop_grace_dev.label, false, 0, 0, 0);
+                            state_changed = true;
+                        }
+                        g_drop_grace_dev.valid = false;
+                    } else if (OpenUsbFileCachedLocked(g_drop_grace_vgc_xci_path) != nullptr) {
+                        VgcLog("[mitm][USB][OK] XCI USB recuperado tras micro-corte ('%s') -> reanudando lecturas sin expulsar cartucho",
+                               g_drop_grace_vgc_xci_path);
+                        g_drop_grace_vgc_xci_path[0] = '\0';
+                        g_drop_grace_deadline_tick   = 0;
+                        g_drop_grace_dev.valid       = false;
+                        g_usb_drop_grace_active.store(false, std::memory_order_release);
+                        state_changed = true;
+                    } else if (g_drop_grace_deadline_tick != 0 &&
+                               os::GetSystemTick().GetInt64Value() >= g_drop_grace_deadline_tick) {
+                        VgcLog("[mitm][USB][WARN] Disco USB no volvio tras 4.5s -> expulsando cartucho virtual ('%s')",
+                               g_drop_grace_vgc_xci_path);
+                        g_drop_grace_vgc_xci_path[0] = '\0';
+                        g_drop_grace_deadline_tick   = 0;
+                        g_usb_drop_grace_active.store(false, std::memory_order_release);
+                        vgc::ClearRamMountedStateFromUsbDrop();
+                        evict_vgc_sd  = true;
+                        state_changed = true;
+                        if (g_drop_grace_dev.valid && g_drop_grace_dev.was_notified) {
+                            PushUsbNotifyEventLocked(UsbNotifyEvent_Disconnected, g_drop_grace_dev.if_id, UsbFsType_None,
+                                                     "", g_drop_grace_dev.label, false, 0, 0, 0);
+                        }
+                        g_drop_grace_dev.valid = false;
                     }
                 }
 
@@ -3557,7 +3721,7 @@ namespace ams::mitm::fs::vgc::usb {
                     EvictVgcMountedFilesFromSd();
                 }
 
-                if (state_changed) {
+                if (state_changed && !g_usb_drop_grace_active.load(std::memory_order_acquire)) {
                     UsbPublishedSnapshots pub;
                     {
                         std::scoped_lock lk(g_usb_lock);
@@ -3566,7 +3730,9 @@ namespace ams::mitm::fs::vgc::usb {
                     WriteUsbStateSnapshotsToSd(pub);
                 }
 
-                os::SleepThread(TimeSpan::FromMilliSeconds(250));
+                const bool fast_poll = g_usb_drop_grace_active.load(std::memory_order_acquire) ||
+                                       g_usb_sleep_suspended.load(std::memory_order_acquire);
+                os::SleepThread(TimeSpan::FromMilliSeconds(fast_poll ? 100 : 250));
             }
         }
 
@@ -5255,6 +5421,11 @@ namespace ams::mitm::fs::vgc::usb {
 
     bool IsUsbSleepSuspended() {
         return g_usb_sleep_suspended.load(std::memory_order_acquire);
+    }
+
+    bool IsUsbReconnecting() {
+        return g_usb_sleep_suspended.load(std::memory_order_acquire) ||
+               g_usb_drop_grace_active.load(std::memory_order_acquire);
     }
 
     u32 GetLatestUsbNotifySeq() {

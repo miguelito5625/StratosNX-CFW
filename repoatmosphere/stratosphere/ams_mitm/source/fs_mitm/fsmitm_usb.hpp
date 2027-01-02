@@ -51,6 +51,8 @@ namespace ams::mitm::fs::vgc::usb {
     bool HasExposedUsbDirs();
     /* True mientras el subsistema USB esta suspendido por reposo (PSC) o esperando reconexion tras despertar. */
     bool IsUsbSleepSuspended();
+    /* True mientras el subsistema USB espera reconexion transparente (reposo PSC o ventana de gracia por micro-corte). */
+    bool IsUsbReconnecting();
     /* Secuencia atomica de la ultima notificacion USB publicada (permite sondeo en RAM sin leer SD). */
     u32 GetLatestUsbNotifySeq();
 
